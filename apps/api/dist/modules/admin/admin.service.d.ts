@@ -40,4 +40,5 @@ export declare class AdminService {
     getDashboardStats(): Promise<DashboardStats>;
     listPendingRunners(): Promise<RunnerProfile[]>;
     listPendingVendors(): Promise<Vendor[]>;
+    verifyVendor(adminId: string, vendorId: string, isVerified: boolean, note?: string): Promise<Vendor>;
 }

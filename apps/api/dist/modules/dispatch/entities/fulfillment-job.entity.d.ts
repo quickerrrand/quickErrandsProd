@@ -18,6 +18,8 @@ export declare class FulfillmentJob {
     requiresGasCapability: boolean;
     pickupPinHash?: string;
     deliveryPinHash?: string;
+    pickupPin?: string;
+    deliveryPin?: string;
     version: number;
     order: Order;
     offers: DispatchOffer[];

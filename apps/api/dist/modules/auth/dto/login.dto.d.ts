@@ -3,5 +3,5 @@ export declare class LoginDto {
     password: string;
 }
 export declare class RefreshTokenDto {
-    refreshToken: string;
+    refreshToken?: string;
 }

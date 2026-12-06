@@ -29,12 +29,36 @@ export class CatalogService {
     private readonly vendorRepo: Repository<Vendor>,
   ) {}
 
-  async getCatalog(vendorId: string, includeUnavailable = false): Promise<CatalogItem[]> {
+  private async resolveVendorId(vendorIdOrSlug: string): Promise<string> {
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(vendorIdOrSlug);
+    if (isUuid) return vendorIdOrSlug;
+
+    let normalizedSlug = vendorIdOrSlug;
+    if (vendorIdOrSlug === "mamat-kitchen" || vendorIdOrSlug === "mamat") normalizedSlug = "mama-iya-delicacies";
+    if (vendorIdOrSlug === "samaru-provisions" || vendorIdOrSlug === "samaru") normalizedSlug = "samaru-fresh-mart";
+
+    const vendor = await this.vendorRepo.findOne({
+      where: [{ slug: vendorIdOrSlug }, { slug: normalizedSlug }],
+    });
+    if (!vendor) {
+      throw new NotFoundException(`Vendor with slug or id ${vendorIdOrSlug} not found`);
+    }
+    return vendor.id;
+  }
+
+  async getCatalog(vendorIdOrSlug: string, includeUnavailable = false): Promise<CatalogItem[]> {
+    let resolvedVendorId = vendorIdOrSlug;
+    try {
+      resolvedVendorId = await this.resolveVendorId(vendorIdOrSlug);
+    } catch {
+      return [];
+    }
+
     const qb = this.itemRepo
       .createQueryBuilder("item")
       .leftJoinAndSelect("item.optionGroups", "group")
       .leftJoinAndSelect("group.options", "option")
-      .where("item.vendor_id = :vendorId", { vendorId });
+      .where("item.vendor_id = :vendorId", { vendorId: resolvedVendorId });
 
     if (!includeUnavailable) {
       qb.andWhere("item.is_available = TRUE");
@@ -48,17 +72,14 @@ export class CatalogService {
   }
 
   async addItem(vendorId: string, dto: CreateCatalogItemDto): Promise<CatalogItem> {
-    const vendor = await this.vendorRepo.findOne({ where: { id: vendorId } });
-    if (!vendor) {
-      throw new NotFoundException(`Vendor with id ${vendorId} not found`);
-    }
+    const resolvedVendorId = await this.resolveVendorId(vendorId);
 
     if (dto.priceKobo < 0) {
       throw new BadRequestException("Price in kobo must be greater than or equal to 0");
     }
 
     const item = this.itemRepo.create({
-      vendorId,
+      vendorId: resolvedVendorId,
       name: dto.name,
       description: dto.description,
       priceKobo: dto.priceKobo,
@@ -74,8 +95,9 @@ export class CatalogService {
     itemId: string,
     dto: UpdateCatalogItemDto,
   ): Promise<CatalogItem> {
+    const resolvedVendorId = await this.resolveVendorId(vendorId);
     const item = await this.itemRepo.findOne({
-      where: { id: itemId, vendorId },
+      where: { id: itemId, vendorId: resolvedVendorId },
     });
     if (!item) {
       throw new NotFoundException(`Catalog item ${itemId} not found for vendor`);
@@ -97,8 +119,9 @@ export class CatalogService {
   }
 
   async deleteItem(vendorId: string, itemId: string): Promise<void> {
+    const resolvedVendorId = await this.resolveVendorId(vendorId);
     const item = await this.itemRepo.findOne({
-      where: { id: itemId, vendorId },
+      where: { id: itemId, vendorId: resolvedVendorId },
     });
     if (!item) {
       throw new NotFoundException(`Catalog item ${itemId} not found for vendor`);
@@ -112,8 +135,9 @@ export class CatalogService {
     itemId: string,
     dto: CreateCatalogOptionGroupDto,
   ): Promise<CatalogOptionGroup> {
+    const resolvedVendorId = await this.resolveVendorId(vendorId);
     const item = await this.itemRepo.findOne({
-      where: { id: itemId, vendorId },
+      where: { id: itemId, vendorId: resolvedVendorId },
     });
     if (!item) {
       throw new NotFoundException(`Catalog item ${itemId} not found for vendor`);
@@ -138,12 +162,13 @@ export class CatalogService {
     groupId: string,
     dto: CreateCatalogOptionDto,
   ): Promise<CatalogOption> {
+    const resolvedVendorId = await this.resolveVendorId(vendorId);
     const group = await this.groupRepo.findOne({
       where: { id: groupId },
       relations: ["catalogItem"],
     });
 
-    if (!group || group.catalogItem?.vendorId !== vendorId) {
+    if (!group || group.catalogItem?.vendorId !== resolvedVendorId) {
       throw new NotFoundException(`Option group ${groupId} not found for vendor`);
     }
 

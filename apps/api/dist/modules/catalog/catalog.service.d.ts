@@ -10,7 +10,8 @@ export declare class CatalogService {
     private readonly optionRepo;
     private readonly vendorRepo;
     constructor(itemRepo: Repository<CatalogItem>, groupRepo: Repository<CatalogOptionGroup>, optionRepo: Repository<CatalogOption>, vendorRepo: Repository<Vendor>);
-    getCatalog(vendorId: string, includeUnavailable?: boolean): Promise<CatalogItem[]>;
+    private resolveVendorId;
+    getCatalog(vendorIdOrSlug: string, includeUnavailable?: boolean): Promise<CatalogItem[]>;
     addItem(vendorId: string, dto: CreateCatalogItemDto): Promise<CatalogItem>;
     updateItem(vendorId: string, itemId: string, dto: UpdateCatalogItemDto): Promise<CatalogItem>;
     deleteItem(vendorId: string, itemId: string): Promise<void>;

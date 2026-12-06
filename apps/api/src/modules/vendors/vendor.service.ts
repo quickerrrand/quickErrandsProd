@@ -60,6 +60,7 @@ export class VendorService {
       bannerUrl: dto.bannerUrl,
       location: () => `ST_SetSRID(ST_MakePoint(${dto.longitude}, ${dto.latitude}), 4326)`,
       isOpen: true,
+      autoAcceptOrders: dto.autoAcceptOrders ?? false,
       isVerified: false,
     });
 
@@ -106,6 +107,7 @@ export class VendorService {
     if (dto.logoUrl !== undefined) vendor.logoUrl = dto.logoUrl;
     if (dto.bannerUrl !== undefined) vendor.bannerUrl = dto.bannerUrl;
     if (dto.isOpen !== undefined) vendor.isOpen = dto.isOpen;
+    if (dto.autoAcceptOrders !== undefined) vendor.autoAcceptOrders = dto.autoAcceptOrders;
 
     if (dto.latitude !== undefined && dto.longitude !== undefined) {
       vendor.location = () => `ST_SetSRID(ST_MakePoint(${dto.longitude}, ${dto.latitude}), 4326)`;
@@ -136,13 +138,30 @@ export class VendorService {
     return this.hoursRepo.save(newHours);
   }
 
-  async getVendorById(vendorId: string): Promise<Vendor & { isOpenNow: boolean }> {
+  async getVendorById(idOrSlug: string): Promise<Vendor & { isOpenNow: boolean }> {
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(idOrSlug);
+    let normalizedSlug = idOrSlug;
+    if (idOrSlug === "mamat-kitchen" || idOrSlug === "mamat") normalizedSlug = "mama-iya-delicacies";
+    if (idOrSlug === "samaru-provisions" || idOrSlug === "samaru") normalizedSlug = "samaru-fresh-mart";
+    if (idOrSlug === "wellcare") normalizedSlug = "wellcare-campus-pharmacy";
+    if (idOrSlug === "green-cross") normalizedSlug = "green-cross-health";
+    if (idOrSlug === "unity") normalizedSlug = "unity-care-pharmacy";
+    if (
+      idOrSlug === "samaru-gas" ||
+      idOrSlug === "abu-gas-depot-samaru" ||
+      idOrSlug === "kongo-gas-depot" ||
+      idOrSlug === "safe-gas" ||
+      idOrSlug === "VD-404"
+    ) {
+      normalizedSlug = "samaru-gas";
+    }
+
     const vendor = await this.vendorRepo.findOne({
-      where: { id: vendorId },
+      where: isUuid ? { id: idOrSlug } : [{ slug: idOrSlug }, { slug: normalizedSlug }],
       relations: ["hours"],
     });
     if (!vendor) {
-      throw new NotFoundException(`Vendor with id ${vendorId} not found`);
+      throw new NotFoundException(`Vendor with id or slug ${idOrSlug} not found`);
     }
 
     const isOpenNow = vendor.isOpen && this.isVendorOpenAt(vendor.hours || [], new Date());
@@ -172,7 +191,9 @@ export class VendorService {
       });
     }
 
-    qb.orderBy("vendor.is_open", "DESC").addOrderBy("vendor.name", "ASC");
+    qb.orderBy("vendor.is_verified", "DESC")
+      .addOrderBy("vendor.is_open", "DESC")
+      .addOrderBy("vendor.name", "ASC");
 
     return qb.getMany();
   }

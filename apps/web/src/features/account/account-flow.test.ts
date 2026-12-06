@@ -5,11 +5,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { BuyerDemoProvider } from "@/features/buyer-state/buyer-demo-provider";
 import { initialBuyerDemoState } from "@/lib/buyer/fixtures";
 import { buyerDemoReducer } from "@/lib/buyer/reducer";
+import { authApi } from "@/lib/api";
 import { ProfileScreen } from "./profile-screen";
+
+const pushMock = vi.fn();
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/profile",
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: pushMock }),
 }));
 
 afterEach(() => cleanup());
@@ -304,4 +307,27 @@ describe("buyer account demo flows", () => {
       screen.getByText(/Your issue report has been submitted/),
     ).toBeVisible();
   });
+
+  it("logs out the user, triggers auth cleanup, and navigates to the login screen", async () => {
+    window.localStorage.clear();
+    const logoutSpy = vi.spyOn(authApi, "logout").mockResolvedValue(undefined);
+    pushMock.mockClear();
+
+    const user = userEvent.setup();
+    render(
+      createElement(
+        BuyerDemoProvider,
+        null,
+        createElement(ProfileScreen),
+      ),
+    );
+
+    const logoutBtn = screen.getByRole("button", { name: /Log out/ });
+    expect(logoutBtn).toBeVisible();
+    await user.click(logoutBtn);
+
+    expect(logoutSpy).toHaveBeenCalledTimes(1);
+    expect(pushMock).toHaveBeenCalledWith("/login");
+  });
 });
+

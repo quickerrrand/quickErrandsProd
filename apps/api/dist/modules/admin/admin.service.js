@@ -88,6 +88,26 @@ let AdminService = class AdminService {
             order: { createdAt: "ASC" },
         });
     }
+    async verifyVendor(adminId, vendorId, isVerified, note) {
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(vendorId);
+        const vendor = await this.vendorRepo.findOne({ where: isUuid ? { id: vendorId } : { slug: vendorId } });
+        if (!vendor) {
+            throw new (await Promise.resolve().then(() => require("@nestjs/common"))).NotFoundException(`Vendor ${vendorId} not found`);
+        }
+        const beforeState = { isVerified: vendor.isVerified };
+        vendor.isVerified = isVerified;
+        const saved = await this.vendorRepo.save(vendor);
+        await this.recordAuditLog({
+            actorId: adminId,
+            actorRole: "SUPER_ADMIN",
+            action: isVerified ? "VENDOR_VERIFIED" : "VENDOR_REJECTED",
+            resourceType: "VENDOR",
+            resourceId: vendor.id,
+            beforeState,
+            afterState: { isVerified: saved.isVerified, note },
+        });
+        return saved;
+    }
 };
 exports.AdminService = AdminService;
 exports.AdminService = AdminService = __decorate([

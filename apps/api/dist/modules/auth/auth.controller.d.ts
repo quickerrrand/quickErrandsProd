@@ -1,13 +1,14 @@
+import type { Request, Response } from "express";
 import { AuthService, AuthTokensResult } from "./auth.service";
 import { RegisterDto } from "./dto/register.dto";
 import { LoginDto, RefreshTokenDto } from "./dto/login.dto";
 export declare class AuthController {
     private readonly authService;
     constructor(authService: AuthService);
-    register(dto: RegisterDto): Promise<AuthTokensResult>;
-    login(dto: LoginDto): Promise<AuthTokensResult>;
-    refresh(dto: RefreshTokenDto): Promise<AuthTokensResult>;
-    logout(dto: RefreshTokenDto): Promise<{
+    register(dto: RegisterDto, res: Response): Promise<AuthTokensResult>;
+    login(dto: LoginDto, res: Response): Promise<AuthTokensResult>;
+    refresh(dto: RefreshTokenDto, req: Request, res: Response): Promise<AuthTokensResult>;
+    logout(dto: RefreshTokenDto, req: Request, res: Response): Promise<{
         success: boolean;
     }>;
     getProfile(user: any): {

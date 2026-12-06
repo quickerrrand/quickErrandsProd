@@ -1,4 +1,4 @@
-import { Module } from "@nestjs/common";
+import { Module, forwardRef } from "@nestjs/common";
 import { TypeOrmModule } from "@nestjs/typeorm";
 import { Order } from "./entities/order.entity";
 import { OrderLineSnapshot } from "./entities/order-line-snapshot.entity";
@@ -11,6 +11,7 @@ import { OrderService } from "./order.service";
 import { PricingService } from "./pricing.service";
 import { OrderController, VendorOrderController } from "./order.controller";
 import { VendorModule } from "../vendors/vendor.module";
+import { DispatchModule } from "../dispatch/dispatch.module";
 
 @Module({
   imports: [
@@ -24,6 +25,7 @@ import { VendorModule } from "../vendors/vendor.module";
       Campus,
     ]),
     VendorModule,
+    forwardRef(() => DispatchModule),
   ],
   controllers: [OrderController, VendorOrderController],
   providers: [OrderService, PricingService],

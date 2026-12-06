@@ -1,26 +1,48 @@
 "use client";
 
 import { Search, SlidersHorizontal } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { BuyerPage } from "@/components/layout/buyer-page";
 import { Button } from "@/components/ui/button";
 import { SelectInput } from "@/components/ui/form-field";
 import { SegmentedTab, SegmentedTabs } from "@/components/ui/segmented-tabs";
 import { useBuyerDemo } from "@/features/buyer-state/buyer-demo-provider";
-import type { BuyerService, OrderStatus } from "@/lib/buyer/types";
+import type { BuyerService, DemoOrder, OrderStatus } from "@/lib/buyer/types";
+import { orderApi, mapBackendOrderToDemoOrder } from "@/lib/api/order.api";
 import { OrderCard } from "./order-card";
 
 type StatusFilter = "all" | OrderStatus;
 
 export function OrdersScreen() {
   const { state } = useBuyerDemo();
+  const [liveOrders, setLiveOrders] = useState<DemoOrder[] | null>(null);
   const [status, setStatus] = useState<StatusFilter>("all");
   const [service, setService] = useState<"all" | BuyerService>("all");
   const [query, setQuery] = useState("");
   const [showFilters, setShowFilters] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function fetchOrders() {
+      try {
+        const backendOrders = await orderApi.listMyOrders();
+        if (!cancelled) {
+          setLiveOrders(backendOrders.map(mapBackendOrderToDemoOrder));
+        }
+      } catch (err) {
+        console.warn("Failed to fetch live orders:", err);
+      }
+    }
+    fetchOrders();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const allOrders = liveOrders ?? state.orders;
   const orders = useMemo(() => {
     const term = query.trim().toLowerCase();
-    return state.orders.filter(
+    return allOrders.filter(
       (order) =>
         (status === "all" || order.status === status) &&
         (service === "all" || order.service === service) &&
@@ -29,7 +51,7 @@ export function OrdersScreen() {
             .filter(Boolean)
             .some((value) => value?.toLowerCase().includes(term))),
     );
-  }, [query, service, state.orders, status]);
+  }, [allOrders, query, service, status]);
   const clearFilters = () => {
     setStatus("all");
     setService("all");

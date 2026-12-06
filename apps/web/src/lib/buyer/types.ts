@@ -58,6 +58,7 @@ export interface CartItem {
   unitPriceMinor: number;
   quantity: number;
   options: string[];
+  optionsDetails?: Array<{ name: string; priceDeltaKobo: number }>;
   service?: BuyerService;
   regulated?: boolean;
   deliveryEligible?: boolean;
@@ -65,6 +66,9 @@ export interface CartItem {
 
 export interface DemoOrder {
   id: string;
+  orderNumber?: string;
+  deliveryPin?: string;
+  pickupPin?: string;
   service: BuyerService;
   title: string;
   vendor?: string;
@@ -139,6 +143,7 @@ export interface Conversation {
   unread: boolean;
   messages: ChatMessage[];
   quote?: Quote;
+  orderId?: string;
 }
 
 export interface SavedPlace {
@@ -415,4 +420,6 @@ export type BuyerDemoAction =
   | { type: "UPDATE_PLACE"; place: SavedPlace }
   | { type: "REMOVE_PLACE"; placeId: string }
   | { type: "SET_DEFAULT_PLACE"; placeId: string }
+  | { type: "ENSURE_CONVERSATION"; conversation: Conversation }
+  | { type: "SYNC_CONVERSATION_MESSAGES"; conversationId: string; messages: ChatMessage[]; quote?: Quote }
   | { type: "RESET_DEMO" };

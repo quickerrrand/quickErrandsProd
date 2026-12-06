@@ -23,16 +23,46 @@ let StorageController = class StorageController {
     constructor(storageService) {
         this.storageService = storageService;
     }
+    getImageKitAuth() {
+        return this.storageService.getImageKitAuth();
+    }
+    async uploadToImageKit(dto) {
+        return this.storageService.uploadToImageKit({
+            file: dto.file,
+            fileName: dto.fileName,
+            folder: dto.folder,
+            tags: dto.tags,
+        });
+    }
     async getPresignedUrl(dto) {
         return this.storageService.getPresignedUploadUrl(dto);
     }
 };
 exports.StorageController = StorageController;
 __decorate([
+    (0, common_1.Get)("imagekit-auth"),
+    (0, swagger_1.ApiOperation)({ summary: "Get authentication parameters for client-side direct upload to ImageKit" }),
+    (0, swagger_1.ApiResponse)({ status: 200, description: "ImageKit auth parameters generated successfully" }),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", []),
+    __metadata("design:returntype", Object)
+], StorageController.prototype, "getImageKitAuth", null);
+__decorate([
+    (0, common_1.Post)("imagekit-upload"),
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard),
+    (0, swagger_1.ApiBearerAuth)(),
+    (0, swagger_1.ApiOperation)({ summary: "Direct server-side upload to ImageKit" }),
+    (0, swagger_1.ApiResponse)({ status: 201, description: "File uploaded to ImageKit successfully" }),
+    __param(0, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [upload_dto_1.ImageKitUploadDto]),
+    __metadata("design:returntype", Promise)
+], StorageController.prototype, "uploadToImageKit", null);
+__decorate([
     (0, common_1.Post)("presigned-url"),
     (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard),
     (0, swagger_1.ApiBearerAuth)(),
-    (0, swagger_1.ApiOperation)({ summary: "Get presigned PUT upload URL for Cloudflare R2" }),
+    (0, swagger_1.ApiOperation)({ summary: "Get presigned PUT upload URL for S3 / Cloudflare R2" }),
     (0, swagger_1.ApiResponse)({ status: 201, description: "Presigned URL generated successfully" }),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),

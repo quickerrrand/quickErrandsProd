@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { determineCheckoutMode } from "./checkout-eligibility";
-import { deriveOrderLifecycle, canPayOrder } from "@/features/account/order-lifecycle";
+import {
+  deriveOrderLifecycle,
+  canPayOrder,
+  currentOrderMessage,
+} from "@/features/account/order-lifecycle";
 import { buyerDemoReducer } from "@/lib/buyer/reducer";
 import { initialBuyerDemoState } from "@/lib/buyer/fixtures";
 import type { CartItem, DemoOrder } from "@/lib/buyer/types";
@@ -317,6 +321,82 @@ describe("Hybrid Checkout & Dynamic Order Progress", () => {
       const labels = steps.map((s) => s.label.toLowerCase());
       expect(labels.some((l) => l.includes("runner"))).toBe(false);
       expect(labels.some((l) => l.includes("delivery"))).toBe(false);
+    });
+
+    it("keeps delivery progress intact when vendor marks order ready_for_pickup", () => {
+      const deliveryOrderReady: DemoOrder = {
+        id: "QE-DELIV-READY",
+        service: "food",
+        title: "Pounded Yam & Egusi",
+        vendor: "Mama Iya Delicacies",
+        placedAt: new Date().toISOString(),
+        status: "active",
+        stage: "Ready for pickup",
+        nextStep: "Awaiting runner pickup",
+        totalMinor: 350000,
+        fulfillment: "delivery",
+        checkoutMode: "manual",
+        lifecycleStage: "ready_for_pickup",
+        paymentStatus: "confirmed",
+      };
+
+      const steps = deriveOrderLifecycle(deliveryOrderReady);
+
+      // 7 steps in delivery flow
+      expect(steps).toHaveLength(7);
+      // Steps before runner assignment must be completed with green checkmarks
+      expect(steps[0].state).toBe("completed"); // Request submitted
+      expect(steps[1].state).toBe("completed"); // Kitchen confirmation
+      expect(steps[2].state).toBe("completed"); // Payment
+      expect(steps[3].state).toBe("completed"); // Preparing order
+      // Runner assignment is current
+      expect(steps[4].state).toBe("current"); // Runner assignment
+      expect(steps[4].label).toBe("Runner assignment");
+      // Subsequent steps are upcoming
+      expect(steps[5].state).toBe("upcoming"); // Pickup & delivery
+      expect(steps[6].state).toBe("upcoming"); // Delivered
+
+      // Banner message is context-aware for delivery
+      const msg = currentOrderMessage(deliveryOrderReady);
+      expect(msg.title).toBe("Order prepared — awaiting runner pickup");
+    });
+
+    it("displays assigned runner name and details when runner accepts delivery", () => {
+      const deliveryOrderWithRunner: DemoOrder = {
+        id: "QE-DELIV-RUNNER",
+        service: "food",
+        title: "Pounded Yam & Egusi",
+        vendor: "Mama Iya Delicacies",
+        placedAt: new Date().toISOString(),
+        status: "active",
+        stage: "Runner assigned",
+        nextStep: "Runner collecting order",
+        totalMinor: 350000,
+        fulfillment: "delivery",
+        checkoutMode: "manual",
+        lifecycleStage: "runner_assignment",
+        paymentStatus: "confirmed",
+        runner: {
+          id: "RN-101",
+          name: "Sulaiman A.",
+          avatar: "/avatars/runner.jpg",
+          phone: "08067719021",
+          rating: 4.8,
+          verified: true,
+          status: "Accepted",
+          eta: "5–7 mins",
+        },
+      };
+
+      const steps = deriveOrderLifecycle(deliveryOrderWithRunner);
+
+      expect(steps[4].state).toBe("current");
+      expect(steps[4].label).toBe("Runner assigned");
+      expect(steps[4].description).toContain("Sulaiman A.");
+
+      const msg = currentOrderMessage(deliveryOrderWithRunner);
+      expect(msg.title).toBe("Sulaiman A. is on the way");
+      expect(msg.body).toContain("Sulaiman A. is heading to Mama Iya Delicacies");
     });
 
     it("prevents double payment: canPayOrder returns false for confirmed express orders", () => {

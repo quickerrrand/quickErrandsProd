@@ -5,3 +5,9 @@ export declare class PresignedUploadDto {
     contentType: string;
     fileSizeBytes?: number;
 }
+export declare class ImageKitUploadDto {
+    file: string;
+    fileName: string;
+    folder?: string;
+    tags?: string[];
+}

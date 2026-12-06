@@ -14,21 +14,58 @@ import {
 } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BuyerPage } from "@/components/layout/buyer-page";
 import { Button, ButtonLink } from "@/components/ui/button";
 import { useBuyerDemo } from "@/features/buyer-state/buyer-demo-provider";
 import { formatNaira } from "@/lib/buyer/format";
 import { routes } from "@/lib/routes";
 import type { Product, Vendor } from "./catalog";
+import { vendorApi, mapBackendItemToProduct } from "@/lib/api/vendor.api";
 
 export function Storefront({
-  vendor,
+  vendor: initialVendor,
   origin,
 }: {
   vendor: Vendor;
   origin?: string;
 }) {
+  const [vendor, setVendor] = useState<Vendor>(initialVendor);
+
+  useEffect(() => {
+    setVendor(initialVendor);
+  }, [initialVendor]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const vendorLookupId =
+      initialVendor.id === "mamat" || initialVendor.slug === "mama-iya-delicacies" || initialVendor.slug === "mamat-kitchen"
+        ? "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b01"
+        : initialVendor.id === "samaru" || initialVendor.slug === "samaru-fresh-mart" || initialVendor.slug === "samaru-provisions"
+          ? "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b02"
+          : initialVendor.id;
+
+    async function fetchLiveCatalog() {
+      try {
+        const liveCatalog = await vendorApi.getVendorCatalog(vendorLookupId);
+        if (!cancelled && liveCatalog && liveCatalog.length > 0) {
+          const liveProducts = liveCatalog.map(mapBackendItemToProduct);
+          setVendor((prev) => ({
+            ...prev,
+            products: liveProducts,
+          }));
+        }
+      } catch (err) {
+        console.warn("Client live catalog fetch notice:", err);
+      }
+    }
+
+    fetchLiveCatalog();
+    return () => {
+      cancelled = true;
+    };
+  }, [initialVendor.id, initialVendor.slug]);
+
   const { state, addCartItem, setCartQuantity, cartSubtotalMinor, cartCount } =
     useBuyerDemo();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -42,12 +79,9 @@ export function Storefront({
   const categories = [
     ...new Set(vendor.products.map((product) => product.category)),
   ];
-  const conversationId =
-    vendor.id === "mamat"
-      ? "conversation-mamat"
-      : vendor.id === "shawarma"
-        ? "conversation-shawarma"
-        : "conversation-store";
+  const targetVendorKey = vendor.slug || vendor.id;
+  const conversationId = `inquiry-${targetVendorKey}`;
+  const inquiryHref = `${routes.messages}?conversation=${conversationId}&vendorId=${encodeURIComponent(targetVendorKey)}&vendorName=${encodeURIComponent(vendor.name)}&vendorKind=${encodeURIComponent(vendor.kind || "store")}`;
   const ownCart = state.cart.filter((item) => item.vendorId === vendor.id);
   const openProduct = (product: Product) => {
     setSelected(product);
@@ -56,13 +90,19 @@ export function Storefront({
     dialog.current?.showModal();
   };
   const add = (product: Product, choices: string[] = []) => {
+    const allOptions = [
+      ...(product.variants ?? []),
+      ...(product.addOns ?? product.options ?? []),
+    ];
+    const matchedOptions = allOptions.filter((option) =>
+      choices.includes(option.name),
+    );
     const optionTotal =
-      [
-        ...(product.variants ?? []),
-        ...(product.addOns ?? product.options ?? []),
-      ]
-        .filter((option) => choices.includes(option.name))
-        .reduce((total, option) => total + option.priceMinor, 0) ?? 0;
+      matchedOptions.reduce((total, option) => total + option.priceMinor, 0) ?? 0;
+    const optionsDetails = matchedOptions.map((opt) => ({
+      name: opt.name,
+      priceDeltaKobo: opt.priceMinor,
+    }));
     addCartItem({
       id: `${product.id}-${choices.join("-") || "standard"}`,
       productId: product.id,
@@ -73,6 +113,7 @@ export function Storefront({
       unitPriceMinor: product.priceMinor + optionTotal,
       quantity: 1,
       options: choices,
+      optionsDetails,
     });
     setNotice(`${product.name} added to cart.`);
     dialog.current?.close();
@@ -170,7 +211,7 @@ export function Storefront({
           </div>
         </div>
         <ButtonLink
-          href={`${routes.messages}?conversation=${conversationId}`}
+          href={inquiryHref}
           variant="secondary"
           className="w-full shrink-0 sm:w-auto"
         >
@@ -272,7 +313,7 @@ export function Storefront({
             quote.
           </p>
           <ButtonLink
-            href={`${routes.messages}?conversation=${conversationId}`}
+            href={inquiryHref}
             className="mt-4"
           >
             {inquiryLabel}
@@ -351,12 +392,17 @@ export function Storefront({
                 </div>
               </fieldset>
             ) : null}
-            {(selected?.addOns ?? selected?.options)?.length ? (
-              <fieldset className={selected?.variants?.length ? "mt-5" : ""}>
-                <legend className="font-medium">Choose optional add-ons</legend>
-                <div className="mt-3 space-y-2">
-                  {(selected?.addOns ?? selected?.options ?? []).map(
-                    (option) => (
+            {(() => {
+              const rawAddOns = selected?.addOns ?? selected?.options ?? [];
+              const uniqueAddOns = Array.from(
+                new Map(rawAddOns.map((opt) => [opt.name, opt])).values(),
+              );
+              if (!uniqueAddOns.length) return null;
+              return (
+                <fieldset className={selected?.variants?.length ? "mt-5" : ""}>
+                  <legend className="font-medium">Choose optional add-ons</legend>
+                  <div className="mt-3 space-y-2">
+                    {uniqueAddOns.map((option) => (
                       <label
                         key={option.name}
                         className="flex cursor-pointer items-center justify-between rounded-xl border border-border p-3 sm:p-4"
@@ -384,11 +430,11 @@ export function Storefront({
                           className="size-5 accent-action"
                         />
                       </label>
-                    ),
-                  )}
-                </div>
-              </fieldset>
-            ) : null}
+                    ))}
+                  </div>
+                </fieldset>
+              );
+            })()}
             <Button
               type="button"
               className="mt-5 w-full"

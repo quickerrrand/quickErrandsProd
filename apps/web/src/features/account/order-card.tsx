@@ -96,7 +96,7 @@ export function OrderCard({ order }: { order: DemoOrder }) {
             </h2>
             <p className="mt-1 wrap-break-word text-[10px] leading-4 text-text-muted">
               {order.vendor ? `${order.vendor} · ` : ""}
-              {order.id}
+              {order.orderNumber ? `#${order.orderNumber}` : order.id}
             </p>
           </div>
         </div>

@@ -43,7 +43,7 @@ let ChatService = class ChatService {
             where: {
                 job: { orderId },
                 runner: { accountId: actorId },
-                status: runner_assignment_entity_1.AssignmentStatus.ACCEPTED,
+                status: (0, typeorm_2.In)([runner_assignment_entity_1.AssignmentStatus.ACCEPTED, runner_assignment_entity_1.AssignmentStatus.COMPLETED]),
             },
             relations: ["job", "runner"],
         });
@@ -54,6 +54,10 @@ let ChatService = class ChatService {
     }
     async sendMessage(senderId, orderId, text, attachmentUrl) {
         await this.validateParticipant(senderId, orderId);
+        const order = await this.orderRepo.findOne({
+            where: { id: orderId },
+            relations: ["vendor"],
+        });
         const msg = this.chatRepo.create({
             orderId,
             senderId,
@@ -61,14 +65,28 @@ let ChatService = class ChatService {
             attachmentUrl,
             isRead: false,
         });
-        return this.chatRepo.save(msg);
+        const saved = await this.chatRepo.save(msg);
+        const isBuyer = order ? saved.senderId === order.buyerId : false;
+        const isVendor = order?.vendor ? saved.senderId === order.vendor.ownerId : false;
+        const senderRole = isBuyer ? "buyer" : isVendor ? "vendor" : "runner";
+        return Object.assign(saved, { senderRole });
     }
     async getMessages(actorId, orderId) {
         await this.validateParticipant(actorId, orderId);
-        return this.chatRepo.find({
+        const order = await this.orderRepo.findOne({
+            where: { id: orderId },
+            relations: ["vendor"],
+        });
+        const messages = await this.chatRepo.find({
             where: { orderId },
             relations: ["sender"],
             order: { createdAt: "ASC" },
+        });
+        return messages.map((m) => {
+            const isBuyer = order ? m.senderId === order.buyerId : false;
+            const isVendor = order?.vendor ? m.senderId === order.vendor.ownerId : false;
+            const senderRole = isBuyer ? "buyer" : isVendor ? "vendor" : "runner";
+            return Object.assign(m, { senderRole });
         });
     }
 };

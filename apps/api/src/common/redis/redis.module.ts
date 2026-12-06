@@ -11,9 +11,16 @@ import { RedisService } from "./redis.service";
       provide: "REDIS_CLIENT",
       inject: [ConfigService],
       useFactory: (config: ConfigService) => {
+        const redisUrl = config.get<string>("REDIS_URL");
+        if (redisUrl) {
+          return new Redis(redisUrl, {
+            maxRetriesPerRequest: null,
+          });
+        }
         return new Redis({
           host: config.get<string>("REDIS_HOST", "localhost"),
           port: config.get<number>("REDIS_PORT", 6379),
+          password: config.get<string>("REDIS_PASSWORD") || undefined,
           maxRetriesPerRequest: null, // Required by BullMQ
         });
       },

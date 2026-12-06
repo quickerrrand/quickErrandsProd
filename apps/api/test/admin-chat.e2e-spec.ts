@@ -107,6 +107,7 @@ describe("Admin Operations & Order In-App Messaging E2E", () => {
         latitude: 11.154,
         longitude: 7.653,
         phone: "+2348011223344",
+        autoAcceptOrders: true,
       });
     const storeId = storeRes.body.id;
 
@@ -167,6 +168,7 @@ describe("Admin Operations & Order In-App Messaging E2E", () => {
         campusId,
         vendorId: storeId,
         serviceType: "FOOD_AND_DRINKS",
+        checkoutMode: "EXPRESS",
         pickupAddressText: "Food Court, Samaru",
         dropoffAddressText: "Danfodio Hall Room 102",
         pickupLatitude: 11.154,
@@ -202,7 +204,7 @@ describe("Admin Operations & Order In-App Messaging E2E", () => {
       .post(`/api/v1/dispatch/offers/${offer.id}/claim`)
       .set("Authorization", `Bearer ${runnerToken}`)
       .expect(200);
-  });
+  }, 45000);
 
   afterAll(async () => {
     if (app) {

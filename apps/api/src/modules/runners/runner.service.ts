@@ -95,6 +95,13 @@ export class RunnerService {
     return runner;
   }
 
+  async getProfileById(runnerId: string): Promise<RunnerProfile | null> {
+    return this.runnerRepo.findOne({
+      where: { id: runnerId },
+      relations: ["presence", "account"],
+    });
+  }
+
   async setOnlineStatus(accountId: string, isOnline: boolean): Promise<{ isOnline: boolean }> {
     const runner = await this.runnerRepo.findOne({ where: { accountId } });
     if (!runner) {
@@ -158,7 +165,9 @@ export class RunnerService {
     runnerId: string,
     isEligible: boolean,
   ): Promise<RunnerProfile> {
-    const runner = await this.runnerRepo.findOne({ where: { id: runnerId } });
+    const runner = await this.runnerRepo.findOne({
+      where: [{ id: runnerId }, { accountId: runnerId }],
+    });
     if (!runner) {
       throw new NotFoundException(`Runner ${runnerId} not found`);
     }
@@ -171,7 +180,9 @@ export class RunnerService {
   }
 
   async setRunnerStatus(runnerId: string, status: RunnerStatus): Promise<RunnerProfile> {
-    const runner = await this.runnerRepo.findOne({ where: { id: runnerId } });
+    const runner = await this.runnerRepo.findOne({
+      where: [{ id: runnerId }, { accountId: runnerId }],
+    });
     if (!runner) {
       throw new NotFoundException(`Runner ${runnerId} not found`);
     }
@@ -201,7 +212,10 @@ export class RunnerService {
       );
 
     // SAFETY INVARIANT: If cooking gas refill, strictly restrict to gas-approved runners
-    if (serviceType === "COOKING_GAS_REFILL") {
+    if (
+      serviceType === "COOKING_GAS_REFILL" ||
+      serviceType === "COOKING_GAS"
+    ) {
       qb.andWhere("runner.is_gas_eligible = TRUE");
     }
 

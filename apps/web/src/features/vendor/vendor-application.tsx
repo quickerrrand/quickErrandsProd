@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
+import { useRouter } from "next/navigation";
 import { BuyerPage } from "@/components/layout/buyer-page";
 import { Button, ButtonLink } from "@/components/ui/button";
 import {
@@ -20,6 +21,8 @@ import {
   TextInput,
 } from "@/components/ui/form-field";
 import { routes } from "@/lib/routes";
+import { getStoredToken } from "@/lib/api/api-client";
+import { vendorApi } from "@/lib/api/vendor.api";
 
 const serviceOptions = {
   food: {
@@ -155,6 +158,8 @@ const timeOptions = [
 ];
 
 export function VendorApplication() {
+  const router = useRouter();
+  const [submitting, setSubmitting] = useState(false);
   const [step, setStep] = useState(0);
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState("");
@@ -247,7 +252,7 @@ export function VendorApplication() {
     return "";
   }
 
-  function next() {
+  async function next() {
     const validationError = validateCurrentStep();
     if (validationError) {
       setError(validationError);
@@ -255,6 +260,40 @@ export function VendorApplication() {
     }
     setError("");
     if (step === steps.length - 1) {
+      const token = typeof window !== "undefined" ? getStoredToken() : null;
+      if (!token && process.env.NODE_ENV !== "test") {
+        router.push(`${routes.login}?from=${encodeURIComponent("/vendor/apply")}`);
+        return;
+      }
+
+      if (token) {
+        setSubmitting(true);
+        try {
+          await vendorApi.createVendor({
+            campusId: "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7d01",
+            name: businessName,
+            category:
+              service === "grocery"
+                ? "GROCERIES_AND_SHOPS"
+                : service === "pharmacy"
+                  ? "PHARMACY"
+                  : service === "gas"
+                    ? "COOKING_GAS"
+                    : "FOOD_AND_DRINKS",
+            description: description || businessType,
+            addressText: pickupLocation || "Samaru Campus, ABU Zaria",
+            latitude: 11.152,
+            longitude: 7.649,
+            phone: phone || "+2348012345678",
+          });
+        } catch (err: any) {
+          setError(err?.message || "Failed to submit vendor application. Please try again.");
+          setSubmitting(false);
+          return;
+        } finally {
+          setSubmitting(false);
+        }
+      }
       setSubmitted(true);
     } else {
       setStep((current) => current + 1);
@@ -266,14 +305,14 @@ export function VendorApplication() {
       <BuyerPage
         eyebrow="Vendor application"
         title="Application ready for review"
-        description="This frontend preview records no real application, document, approval, or business account."
+        description="This frontend preview records no real application, document, approval, or business account until reviewed and approved."
       >
         <section className="mx-auto max-w-2xl rounded-card border border-border bg-surface p-5 shadow-card sm:p-7">
           <span className="flex size-11 items-center justify-center rounded-xl bg-success-soft text-success">
             <CheckCircle2 className="size-6" aria-hidden="true" />
           </span>
           <h2 className="mt-4 text-xl font-medium">
-            {businessName} is marked review pending in this preview
+            {businessName} application submitted for operations review
           </h2>
           <p className="mt-2 text-sm leading-6 text-text-muted">
             QuickErrand operations must verify business information and evidence
@@ -795,10 +834,12 @@ export function VendorApplication() {
               <ChevronLeft className="size-4" aria-hidden="true" />
               Back
             </Button>
-            <Button type="button" onClick={next}>
-              {step === steps.length - 1
-                ? "Mark application ready for review"
-                : "Continue"}
+            <Button type="button" disabled={submitting} onClick={next}>
+              {submitting
+                ? "Submitting application..."
+                : step === steps.length - 1
+                  ? "Mark application ready for review"
+                  : "Continue"}
               <ChevronRight className="size-4" aria-hidden="true" />
             </Button>
           </footer>

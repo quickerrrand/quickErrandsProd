@@ -20,6 +20,7 @@ const order_service_1 = require("./order.service");
 const pricing_service_1 = require("./pricing.service");
 const order_controller_1 = require("./order.controller");
 const vendor_module_1 = require("../vendors/vendor.module");
+const dispatch_module_1 = require("../dispatch/dispatch.module");
 let OrderModule = class OrderModule {
 };
 exports.OrderModule = OrderModule;
@@ -36,6 +37,7 @@ exports.OrderModule = OrderModule = __decorate([
                 campus_entity_1.Campus,
             ]),
             vendor_module_1.VendorModule,
+            (0, common_1.forwardRef)(() => dispatch_module_1.DispatchModule),
         ],
         controllers: [order_controller_1.OrderController, order_controller_1.VendorOrderController],
         providers: [order_service_1.OrderService, pricing_service_1.PricingService],

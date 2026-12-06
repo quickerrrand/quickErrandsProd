@@ -22,11 +22,15 @@ var Environment;
 class EnvironmentVariables {
     NODE_ENV = Environment.Development;
     PORT = 4000;
+    DATABASE_URL;
+    DB_SSL;
     DB_HOST = "localhost";
     DB_PORT = 5433;
     DB_USER = "postgres";
     DB_PASSWORD;
     DB_NAME = "quickerrand";
+    REDIS_URL;
+    REDIS_PASSWORD;
     REDIS_HOST = "localhost";
     REDIS_PORT = 6379;
     JWT_SECRET;
@@ -39,6 +43,19 @@ class EnvironmentVariables {
     S3_PUBLIC_BUCKET = "quickerrand-public";
     S3_PRIVATE_BUCKET = "quickerrand-private";
     CDN_BASE_URL = "http://localhost:9000/quickerrand-public";
+    IMAGEKIT_PUBLIC_KEY = "public_quickerrand_demo";
+    IMAGEKIT_PRIVATE_KEY = "private_quickerrand_demo";
+    IMAGEKIT_URL_ENDPOINT = "https://ik.imagekit.io/quickerrand";
+    PAYSTACK_SECRET_KEY = "sk_test_quickerrand_demo_secret_key";
+    PAYSTACK_PUBLIC_KEY = "pk_test_quickerrand_demo_public_key";
+    PAYSTACK_WEBHOOK_SECRET = "sk_test_quickerrand_demo_secret_key";
+    PAYSTACK_BASE_URL = "https://api.paystack.co";
+    VAPID_PUBLIC_KEY = "BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSPOSnf3jfGl8FjXV16n-UjgZNf0hEcON27o";
+    VAPID_PRIVATE_KEY = "UUxlPoKGFrjhUivxIkv69yViEuiBIa-Ib9-SkvMeAtA";
+    VAPID_SUBJECT = "mailto:ops@quickerrand.ng";
+    TERMII_API_KEY = "termii_test_api_key_placeholder";
+    TERMII_SENDER_ID = "QuickErrand";
+    TERMII_BASE_URL = "https://api.ng.termii.com";
 }
 exports.EnvironmentVariables = EnvironmentVariables;
 __decorate([
@@ -51,6 +68,16 @@ __decorate([
     (0, class_validator_1.IsOptional)(),
     __metadata("design:type", Number)
 ], EnvironmentVariables.prototype, "PORT", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsOptional)(),
+    __metadata("design:type", String)
+], EnvironmentVariables.prototype, "DATABASE_URL", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsOptional)(),
+    __metadata("design:type", String)
+], EnvironmentVariables.prototype, "DB_SSL", void 0);
 __decorate([
     (0, class_validator_1.IsString)(),
     (0, class_validator_1.IsOptional)(),
@@ -75,6 +102,16 @@ __decorate([
     (0, class_validator_1.IsOptional)(),
     __metadata("design:type", String)
 ], EnvironmentVariables.prototype, "DB_NAME", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsOptional)(),
+    __metadata("design:type", String)
+], EnvironmentVariables.prototype, "REDIS_URL", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsOptional)(),
+    __metadata("design:type", String)
+], EnvironmentVariables.prototype, "REDIS_PASSWORD", void 0);
 __decorate([
     (0, class_validator_1.IsString)(),
     (0, class_validator_1.IsOptional)(),
@@ -135,6 +172,71 @@ __decorate([
     (0, class_validator_1.IsOptional)(),
     __metadata("design:type", String)
 ], EnvironmentVariables.prototype, "CDN_BASE_URL", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsOptional)(),
+    __metadata("design:type", String)
+], EnvironmentVariables.prototype, "IMAGEKIT_PUBLIC_KEY", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsOptional)(),
+    __metadata("design:type", String)
+], EnvironmentVariables.prototype, "IMAGEKIT_PRIVATE_KEY", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsOptional)(),
+    __metadata("design:type", String)
+], EnvironmentVariables.prototype, "IMAGEKIT_URL_ENDPOINT", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsOptional)(),
+    __metadata("design:type", String)
+], EnvironmentVariables.prototype, "PAYSTACK_SECRET_KEY", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsOptional)(),
+    __metadata("design:type", String)
+], EnvironmentVariables.prototype, "PAYSTACK_PUBLIC_KEY", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsOptional)(),
+    __metadata("design:type", String)
+], EnvironmentVariables.prototype, "PAYSTACK_WEBHOOK_SECRET", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsOptional)(),
+    __metadata("design:type", String)
+], EnvironmentVariables.prototype, "PAYSTACK_BASE_URL", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsOptional)(),
+    __metadata("design:type", String)
+], EnvironmentVariables.prototype, "VAPID_PUBLIC_KEY", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsOptional)(),
+    __metadata("design:type", String)
+], EnvironmentVariables.prototype, "VAPID_PRIVATE_KEY", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsOptional)(),
+    __metadata("design:type", String)
+], EnvironmentVariables.prototype, "VAPID_SUBJECT", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsOptional)(),
+    __metadata("design:type", String)
+], EnvironmentVariables.prototype, "TERMII_API_KEY", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsOptional)(),
+    __metadata("design:type", String)
+], EnvironmentVariables.prototype, "TERMII_SENDER_ID", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsOptional)(),
+    __metadata("design:type", String)
+], EnvironmentVariables.prototype, "TERMII_BASE_URL", void 0);
 function validateConfig(config) {
     const validatedConfig = (0, class_transformer_1.plainToInstance)(EnvironmentVariables, config, {
         enableImplicitConversion: true,

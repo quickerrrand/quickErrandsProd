@@ -23,9 +23,16 @@ exports.RedisModule = RedisModule = __decorate([
                 provide: "REDIS_CLIENT",
                 inject: [config_1.ConfigService],
                 useFactory: (config) => {
+                    const redisUrl = config.get("REDIS_URL");
+                    if (redisUrl) {
+                        return new ioredis_1.default(redisUrl, {
+                            maxRetriesPerRequest: null,
+                        });
+                    }
                     return new ioredis_1.default({
                         host: config.get("REDIS_HOST", "localhost"),
                         port: config.get("REDIS_PORT", 6379),
+                        password: config.get("REDIS_PASSWORD") || undefined,
                         maxRetriesPerRequest: null,
                     });
                 },

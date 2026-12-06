@@ -1,3 +1,5 @@
+import { pharmacies } from "../pharmacy/catalog";
+
 export type VendorKind = "food" | "grocery";
 
 export interface ProductOption {
@@ -16,14 +18,24 @@ export interface FoodCategory {
 }
 
 export const foodCategories: FoodCategory[] = [
-  { id: "quick-bites", label: "Quick Bites", localRecommendation: true },
-  { id: "bread-bakery", label: "Bread & Bakery" },
-  { id: "snacks-pastries", label: "Snacks & Pastries" },
-  { id: "drinks", label: "Drinks" },
-  { id: "ice-cream-desserts", label: "Ice Cream & Desserts" },
-  { id: "shawarma-wraps", label: "Shawarma & Wraps" },
   { id: "meals", label: "Meals" },
+  { id: "quick-bites", label: "Quick Bites", localRecommendation: true },
+  { id: "bakery", label: "Bakery" },
+  { id: "drinks", label: "Drinks" },
 ];
+
+const foodCategoryGroups: Record<string, readonly string[]> = {
+  meals: ["meals"],
+  "quick-bites": ["quick-bites", "shawarma-wraps", "snacks-pastries"],
+  bakery: ["bakery", "bread-bakery", "ice-cream-desserts"],
+  drinks: ["drinks"],
+};
+
+function productMatchesFoodCategory(product: Product, categoryId: string) {
+  return (foodCategoryGroups[categoryId] ?? [categoryId]).includes(
+    product.categoryId ?? "",
+  );
+}
 
 export interface Product {
   id: string;
@@ -65,7 +77,7 @@ export function productSearchText(product: Product) {
 export function vendorMatchesFoodCategory(vendor: Vendor, categoryId: string) {
   return vendor.products.some(
     (product) =>
-      product.available !== false && product.categoryId === categoryId,
+      product.available !== false && productMatchesFoodCategory(product, categoryId),
   );
 }
 
@@ -73,7 +85,7 @@ export function availableMenuPreview(vendor: Vendor, categoryId = "all") {
   return vendor.products.filter(
     (product) =>
       product.available !== false &&
-      (categoryId === "all" || product.categoryId === categoryId),
+      (categoryId === "all" || productMatchesFoodCategory(product, categoryId)),
   );
 }
 
@@ -312,5 +324,98 @@ export const vendors: Vendor[] = [
   },
 ];
 
-export const findVendor = (slug: string) =>
-  vendors.find((vendor) => vendor.slug === slug || vendor.id === slug);
+export const findVendor = (slug: string): Vendor | undefined => {
+  const direct = vendors.find((vendor) => vendor.slug === slug || vendor.id === slug);
+  if (direct) return direct;
+
+  // 1. Check Cooking Gas providers FIRST to prevent prefix shadowing (e.g. "samaru-gas" being caught by "samaru")
+  if (
+    slug === "samaru-gas" ||
+    slug === "abu-gas-depot-samaru" ||
+    slug === "kongo-gas-depot" ||
+    slug === "VD-404" ||
+    slug === "safe-gas" ||
+    slug === "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b06" ||
+    slug.includes("gas")
+  ) {
+    const isKongo = slug.includes("kongo");
+    return {
+      id: slug === "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b06" ? "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b06" : slug,
+      slug: slug,
+      kind: "grocery",
+      name: isKongo
+        ? "Zaria Gas Depot"
+        : slug.includes("abu-gas")
+          ? "ABU Energy & Cooking Gas Refill Station"
+          : "Samaru Gas Station Refill",
+      category: "Gas Refill",
+      image: "/brand/quickerrand-icon.png",
+      rating: 4.9,
+      status: "Open",
+      eta: "20–35 min",
+      deliveryMinor: 70000,
+      description: isKongo
+        ? "Certified Cooking Gas Depository, Tudun Wada / Kongo Axis"
+        : "Certified Cooking Gas Depository, Samaru Main Gate Axis",
+      products: [],
+      autoAcceptOrders: false,
+    };
+  }
+
+  // 2. Check Eateries
+  if (
+    slug === "mama-iya-delicacies" ||
+    slug.startsWith("mama-iya") ||
+    slug === "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b01"
+  ) {
+    return vendors.find((v) => v.id === "mamat") || vendors[0];
+  }
+
+  // 3. Check Groceries (ensuring we don't catch gas stations)
+  if (
+    slug === "samaru-fresh-mart" ||
+    slug === "samaru-provisions" ||
+    slug === "samaru" ||
+    slug === "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b02" ||
+    (slug.startsWith("samaru") && !slug.includes("gas"))
+  ) {
+    return vendors.find((v) => v.id === "samaru") || vendors[1];
+  }
+
+  // 4. Check Pharmacies
+  const pharmacy = pharmacies.find(
+    (p) => p.slug === slug || p.id === slug || (slug.startsWith("wellcare") && p.id === "wellcare") || (slug.startsWith("green-cross") && p.id === "green-cross") || (slug.startsWith("unity") && p.id === "unity")
+  );
+  if (pharmacy) {
+    return {
+      id: pharmacy.id,
+      slug: pharmacy.slug,
+      kind: "grocery",
+      name: pharmacy.name,
+      category: "Pharmacy & Wellness",
+      image: pharmacy.image,
+      rating: pharmacy.rating,
+      status: pharmacy.status,
+      eta: "15–25 min",
+      deliveryMinor: 50000,
+      description: pharmacy.description,
+      products: pharmacy.products.map(
+        (p): Product => ({
+          id: p.id,
+          name: p.name,
+          description: p.description,
+          category: p.category,
+          image: p.image,
+          priceMinor: p.priceMinor,
+          available: p.available,
+          options: [],
+          variants: [],
+          addOns: [],
+        }),
+      ),
+      autoAcceptOrders: false,
+    };
+  }
+
+  return undefined;
+};

@@ -14,6 +14,7 @@ const common_2 = require("@nestjs/common");
 const throttler_1 = require("@nestjs/throttler");
 const bullmq_1 = require("@nestjs/bullmq");
 const core_2 = require("@nestjs/core");
+const path = require("node:path");
 const env_validation_1 = require("./config/env.validation");
 const database_module_1 = require("./database/database.module");
 const redis_module_1 = require("./common/redis/redis.module");
@@ -31,6 +32,9 @@ const chat_module_1 = require("./modules/chat/chat.module");
 const admin_module_1 = require("./modules/admin/admin.module");
 const worker_module_1 = require("./modules/workers/worker.module");
 const ledger_module_1 = require("./modules/ledger/ledger.module");
+const inquiry_module_1 = require("./modules/inquiries/inquiry.module");
+const payments_module_1 = require("./modules/payments/payments.module");
+const notification_module_1 = require("./modules/notifications/notification.module");
 let AppModule = class AppModule {
 };
 exports.AppModule = AppModule;
@@ -39,6 +43,13 @@ exports.AppModule = AppModule = __decorate([
         imports: [
             config_1.ConfigModule.forRoot({
                 isGlobal: true,
+                envFilePath: [
+                    path.resolve(process.cwd(), ".env"),
+                    path.resolve(process.cwd(), "apps/api/.env"),
+                    path.resolve(process.cwd(), "../.env"),
+                    path.resolve(__dirname, "../../.env"),
+                    path.resolve(__dirname, "../../../.env"),
+                ],
                 validate: env_validation_1.validateConfig,
             }),
             database_module_1.DatabaseModule,
@@ -56,6 +67,9 @@ exports.AppModule = AppModule = __decorate([
             admin_module_1.AdminModule,
             worker_module_1.WorkerModule,
             ledger_module_1.LedgerModule,
+            inquiry_module_1.InquiryModule,
+            payments_module_1.PaymentsModule,
+            notification_module_1.NotificationModule,
             bullmq_1.BullModule.forRootAsync({
                 imports: [config_1.ConfigModule],
                 inject: [config_1.ConfigService],
@@ -72,7 +86,7 @@ exports.AppModule = AppModule = __decorate([
                 useFactory: () => [
                     {
                         ttl: 60000,
-                        limit: 100,
+                        limit: 300,
                     },
                 ],
             }),

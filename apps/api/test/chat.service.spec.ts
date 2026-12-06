@@ -66,4 +66,31 @@ describe("ChatService (Order-Scoped Messaging)", () => {
       chatService.sendMessage("intruder-uuid", "order-1", "Hacked"),
     ).rejects.toThrow(ForbiddenException);
   });
+
+  it("should allow assigned runner to send and view messages on order", async () => {
+    const mockOrder: Partial<Order> = {
+      id: "order-1",
+      buyerId: "buyer-uuid",
+      vendor: { ownerId: "vendor-uuid" } as any,
+    };
+    const mockAssignment = {
+      id: "assignment-1",
+      status: AssignmentStatus.ACCEPTED,
+      runner: { accountId: "runner-uuid" },
+    };
+    (orderRepo.findOne as any).mockResolvedValue(mockOrder);
+    (assignmentRepo.findOne as any).mockResolvedValue(mockAssignment);
+    (chatRepo.create as any).mockImplementation((dto: any) => ({ ...dto, id: "msg-runner-1" }));
+    (chatRepo.save as any).mockImplementation(async (m: any) => m);
+    (chatRepo.find as any).mockResolvedValue([
+      { id: "msg-runner-1", messageText: "I am at the hostel gate", senderId: "runner-uuid" },
+    ]);
+
+    const sent = await chatService.sendMessage("runner-uuid", "order-1", "I am at the hostel gate");
+    expect(sent).toHaveProperty("id", "msg-runner-1");
+
+    const messages = await chatService.getMessages("runner-uuid", "order-1");
+    expect(messages).toHaveLength(1);
+    expect(messages[0].messageText).toBe("I am at the hostel gate");
+  });
 });

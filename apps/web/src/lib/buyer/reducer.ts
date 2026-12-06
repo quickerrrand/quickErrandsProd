@@ -2,6 +2,7 @@ import { initialBuyerDemoState } from "./fixtures";
 import type {
   BuyerDemoAction,
   BuyerDemoState,
+  Conversation,
   RunnerPayoutFeePolicy,
   RunnerProfile,
   RunnerService,
@@ -431,7 +432,49 @@ export function buyerDemoReducer(
             : conversation,
         ),
       };
-    case "SEND_MESSAGE":
+    case "ENSURE_CONVERSATION": {
+      const exists = state.conversations.some((c) => c.id === action.conversation.id);
+      if (exists) {
+        return state;
+      }
+      return {
+        ...state,
+        conversations: [action.conversation, ...state.conversations],
+      };
+    }
+    case "SYNC_CONVERSATION_MESSAGES": {
+      return {
+        ...state,
+        conversations: state.conversations.map((c) =>
+          c.id === action.conversationId
+            ? {
+                ...c,
+                messages: action.messages,
+                quote: action.quote !== undefined ? action.quote : c.quote,
+              }
+            : c,
+        ),
+      };
+    }
+    case "SEND_MESSAGE": {
+      const exists = state.conversations.some(
+        (conversation) => conversation.id === action.conversationId,
+      );
+      if (!exists) {
+        const isRunner = action.conversationId.startsWith("runner-");
+        const newConversation: Conversation = {
+          id: action.conversationId,
+          type: isRunner ? "runner" : "vendor",
+          title: isRunner ? "Assigned Runner" : "Store Partner",
+          subtitle: "Direct Order Communication",
+          unread: false,
+          messages: [action.message],
+        };
+        return {
+          ...state,
+          conversations: [newConversation, ...state.conversations],
+        };
+      }
       return {
         ...state,
         conversations: state.conversations.map((conversation) =>
@@ -444,6 +487,7 @@ export function buyerDemoReducer(
             : conversation,
         ),
       };
+    }
     case "UPDATE_PROFILE":
       return { ...state, profile: { ...state.profile, ...action.profile } };
     case "SUBMIT_RUNNER_APPLICATION":

@@ -1,6 +1,6 @@
 "use client";
 
-import { Search, Star } from "lucide-react";
+import { Search, SlidersHorizontal, Star } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { useMemo, useState, useSyncExternalStore } from "react";
@@ -25,6 +25,8 @@ export function VendorDirectory({ kind }: { kind: VendorKind }) {
   const query = queryOverride ?? urlQuery;
   const [status, setStatus] = useState("All");
   const [category, setCategory] = useState("all");
+  const [showFilters, setShowFilters] = useState(false);
+
   const food = kind === "food";
   const available = useMemo(
     () =>
@@ -43,11 +45,11 @@ export function VendorDirectory({ kind }: { kind: VendorKind }) {
   );
   return (
     <BuyerPage
-      eyebrow="Explore campus"
-      title={food ? "Food & Drinks" : "Groceries & Shops"}
+      eyebrow={food ? "Food & Drinks" : "Explore campus"}
+      title={food ? "Good food, right around you." : "Groceries & Shops"}
       description={
         food
-          ? "From quick bites to proper meals, find what works for your day."
+          ? "Discover food around your campus"
           : "Shop everyday essentials from trusted stores around campus."
       }
     >
@@ -61,14 +63,22 @@ export function VendorDirectory({ kind }: { kind: VendorKind }) {
           <input
             value={query}
             onChange={(event) => setQueryOverride(event.target.value)}
-            placeholder="Search vendors or products"
-            className="min-h-12 w-full rounded-xl border border-border bg-surface pl-12 pr-4 text-sm outline-none focus:border-focus"
+            placeholder={food ? "What would you like to eat?" : "Search vendors or products"}
+            className="min-h-12 w-full rounded-xl border border-border bg-surface pl-12 pr-12 text-sm outline-none focus:border-focus"
           />
+          {food && (
+            <button
+              type="button"
+              onClick={() => setShowFilters((visible) => !visible)}
+              aria-label={showFilters ? "Hide food filters" : "Show food filters"}
+              aria-expanded={showFilters}
+              className="absolute right-2 top-1/2 grid size-9 -translate-y-1/2 place-items-center rounded-lg text-text-muted hover:bg-surface-subtle hover:text-action"
+            >
+              <SlidersHorizontal className="size-4" aria-hidden="true" />
+            </button>
+          )}
         </label>
-        <div
-          className="flex gap-2 overflow-x-auto"
-          aria-label="Filter by status"
-        >
+        <div className={`${food && !showFilters ? "hidden" : "flex"} gap-2 overflow-x-auto`} aria-label="Filter by status">
           {["All", "Open", "Busy", "Closed"].map((item) => (
             <button
               key={item}
@@ -84,25 +94,16 @@ export function VendorDirectory({ kind }: { kind: VendorKind }) {
       </div>
       {food && (
         <section className="mt-4" aria-label="Browse food categories">
-          <div className="flex gap-2 overflow-x-auto pb-1">
-            <button
-              type="button"
-              aria-pressed={category === "all"}
-              onClick={() => setCategory("all")}
-              className={`min-h-10 shrink-0 rounded-xl border px-4 text-sm ${category === "all" ? "border-border-strong bg-surface-brand-soft text-action" : "border-border bg-surface text-text-muted"}`}
-            >
-              All food
-            </button>
+          <div className="grid grid-cols-4 gap-1.5 sm:gap-2">
             {foodCategories.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 aria-pressed={category === item.id}
                 onClick={() => setCategory(item.id)}
-                className={`min-h-10 shrink-0 rounded-xl border px-4 text-sm ${category === item.id ? "border-border-strong bg-surface-brand-soft text-action" : "border-border bg-surface text-text-muted"}`}
+                className={`min-h-12 rounded-xl border px-1 text-[11px] font-medium leading-tight sm:min-h-11 sm:px-3 sm:text-sm ${category === item.id ? "border-border-strong bg-surface-brand-soft text-action" : "border-border bg-surface text-text-muted"}`}
               >
                 {item.label}
-                {item.localRecommendation ? " · ABU picks" : ""}
               </button>
             ))}
           </div>

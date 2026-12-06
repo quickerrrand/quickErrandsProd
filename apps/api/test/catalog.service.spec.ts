@@ -31,7 +31,7 @@ describe("CatalogService", () => {
       create: vi.fn(),
     };
     vendorRepo = {
-      findOne: vi.fn(),
+      findOne: vi.fn().mockResolvedValue({ id: "vendor-1", slug: "vendor-1" }),
     };
 
     service = new CatalogService(

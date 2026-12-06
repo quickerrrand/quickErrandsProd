@@ -71,6 +71,9 @@ let Order = class Order {
     vendor;
     createdAt;
     updatedAt;
+    runner;
+    pickupPin;
+    deliveryPin;
 };
 exports.Order = Order;
 __decorate([

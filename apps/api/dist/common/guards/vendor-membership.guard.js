@@ -37,9 +37,23 @@ let VendorMembershipGuard = class VendorMembershipGuard {
         if (!vendorId || vendorId === "undefined") {
             return true;
         }
-        const vendor = await this.vendorRepo.findOne({ where: { id: vendorId } });
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(vendorId);
+        let normalizedSlug = vendorId;
+        if (vendorId === "mamat-kitchen" || vendorId === "mamat")
+            normalizedSlug = "mama-iya-delicacies";
+        if (vendorId === "samaru-provisions" || vendorId === "samaru")
+            normalizedSlug = "samaru-fresh-mart";
+        if (vendorId === "wellcare-pharmacy" || vendorId === "wellcare")
+            normalizedSlug = "wellcare-campus-pharmacy";
+        if (vendorId === "green-cross")
+            normalizedSlug = "green-cross-health";
+        if (vendorId === "unity")
+            normalizedSlug = "unity-care-pharmacy";
+        const vendor = await this.vendorRepo.findOne({
+            where: isUuid ? { id: vendorId } : [{ slug: vendorId }, { slug: normalizedSlug }],
+        });
         if (!vendor) {
-            throw new common_1.NotFoundException(`Vendor with id ${vendorId} not found`);
+            throw new common_1.NotFoundException(`Vendor with id or slug ${vendorId} not found`);
         }
         if (vendor.ownerId !== user.id) {
             throw new common_1.ForbiddenException("You do not have administrative access to this vendor");

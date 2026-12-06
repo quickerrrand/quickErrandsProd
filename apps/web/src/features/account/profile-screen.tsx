@@ -34,12 +34,15 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
+import { useRouter } from "next/navigation";
 import { BuyerPage } from "@/components/layout/buyer-page";
 import { Button, ButtonLink } from "@/components/ui/button";
 import { FormField, SelectInput, TextArea, TextInput } from "@/components/ui/form-field";
 import { useBuyerDemo } from "@/features/buyer-state/buyer-demo-provider";
+import { authApi, campusApi, getStoredToken, runnerApi } from "@/lib/api";
 import { formatNaira } from "@/lib/buyer/format";
 import { routes } from "@/lib/routes";
+import { imageKitApi } from "@/lib/api/imagekit.api";
 import type { RunnerApplication, RunnerService, SavedPlace } from "@/lib/buyer/types";
 
 type Panel =
@@ -54,6 +57,7 @@ type Panel =
   | "issue";
 
 export function ProfileScreen() {
+  const router = useRouter();
   const {
     state,
     dispatch,
@@ -68,7 +72,67 @@ export function ProfileScreen() {
   const [editingPlace, setEditingPlace] = useState<SavedPlace | null>(null);
   const [panel, setPanel] = useState<Panel | null>(null);
   const [notice, setNotice] = useState("");
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
   const avatarInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const token = getStoredToken();
+    if (token) {
+      authApi
+        .getMe()
+        .then((user) => {
+          const parts = (user.fullName || "").split(" ");
+          dispatch({
+            type: "UPDATE_PROFILE",
+            profile: {
+              firstName: parts[0] || "User",
+              lastName: parts.slice(1).join(" ") || "",
+              email: user.email,
+              phone: user.phone,
+            },
+          });
+        })
+        .catch(() => {
+          // If offline or test fixture, keep local state
+        });
+      campusApi
+        .listSavedAddresses()
+        .then((remotePlaces) => {
+          if (remotePlaces && remotePlaces.length > 0) {
+            remotePlaces.forEach((rp: any) => {
+              if (!profile.places.some((p) => p.id === rp.id || p.label === rp.label)) {
+                addPlace({
+                  id: rp.id,
+                  label: rp.label,
+                  address: rp.addressText,
+                  landmark: rp.landmark || "",
+                  instructions: rp.deliveryInstructions || rp.accessNotes || "",
+                  isDefault: rp.isDefault,
+                });
+              }
+            });
+          }
+        })
+        .catch(() => {});
+    }
+  }, [dispatch]);
+
+  async function handleLogout() {
+    if (isLoggingOut) return;
+    setIsLoggingOut(true);
+    try {
+      await authApi.logout();
+    } catch (err) {
+      console.warn("Logout request failed, cleaning local session:", err);
+    } finally {
+      dispatch({ type: "SIGN_OUT" });
+      if (typeof window !== "undefined") {
+        window.localStorage.removeItem("quickerrand-buyer-demo-v1");
+      }
+      setIsLoggingOut(false);
+      router.push(routes.login);
+    }
+  }
   const completedOrders = state.orders.filter(
     (order) => order.status === "completed",
   ).length;
@@ -79,7 +143,7 @@ export function ProfileScreen() {
     (activity) => activity.kind === "refund",
   ).length;
 
-  function changeAvatar(event: ChangeEvent<HTMLInputElement>) {
+  async function changeAvatar(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     if (!file) return;
     if (!file.type.startsWith("image/")) {
@@ -92,14 +156,21 @@ export function ProfileScreen() {
       event.target.value = "";
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result !== "string") return;
-      dispatch({ type: "UPDATE_PROFILE", profile: { avatar: reader.result } });
+    try {
+      setNotice("Uploading profile photo...");
+      const uploadRes = await imageKitApi.upload(file, { folder: "/quickerrand/avatars" });
+      dispatch({ type: "UPDATE_PROFILE", profile: { avatar: uploadRes.url } });
       setNotice("Profile photo updated.");
-    };
-    reader.onerror = () => setNotice("The selected image could not be loaded.");
-    reader.readAsDataURL(file);
+    } catch {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result !== "string") return;
+        dispatch({ type: "UPDATE_PROFILE", profile: { avatar: reader.result } });
+        setNotice("Profile photo updated.");
+      };
+      reader.onerror = () => setNotice("The selected image could not be loaded.");
+      reader.readAsDataURL(file);
+    }
     event.target.value = "";
   }
 
@@ -118,7 +189,7 @@ export function ProfileScreen() {
     setEditing(false);
     setNotice("Your profile details have been updated.");
   }
-  function savePlace(event: FormEvent<HTMLFormElement>) {
+  async function savePlace(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const place = {
@@ -132,7 +203,25 @@ export function ProfileScreen() {
       setEditingPlace(null);
       setNotice("Saved place updated.");
     } else {
-      addPlace({ ...place, isDefault: profile.places.length === 0 });
+      let createdId: string | undefined;
+      const token = getStoredToken();
+      if (token && process.env.NODE_ENV !== "test") {
+        try {
+          const res = await campusApi.createSavedAddress({
+            label: place.label,
+            campusId: "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7d01",
+            addressText: place.address,
+            latitude: 11.152,
+            longitude: 7.649,
+            accessNotes: [place.landmark, place.instructions].filter(Boolean).join(" · "),
+            isDefault: profile.places.length === 0,
+          });
+          createdId = res.id;
+        } catch (err) {
+          console.warn("Backend saved address creation notice:", err);
+        }
+      }
+      addPlace({ ...place, id: createdId, isDefault: profile.places.length === 0 });
       setAddingPlace(false);
       setNotice("Saved place added.");
     }
@@ -336,6 +425,10 @@ export function ProfileScreen() {
                             : `Delete ${place.label}`
                         }
                         onClick={() => {
+                          const token = getStoredToken();
+                          if (token && place.id.includes("-") && process.env.NODE_ENV !== "test") {
+                            campusApi.deleteSavedAddress(place.id).catch(() => {});
+                          }
                           removePlace(place.id);
                           setNotice(
                             `${place.label} removed from saved places.`,
@@ -364,7 +457,7 @@ export function ProfileScreen() {
                   </p>
                 </div>
               </div>
-              {profile.isRunner ? (
+              {profile.isRunner || profile.email === "runner@quickerrand.app" ? (
                 <ButtonLink variant="secondary" href={routes.runner.dashboard}>
                   Switch to Runner <ChevronRight className="size-4" />
                 </ButtonLink>
@@ -569,15 +662,16 @@ export function ProfileScreen() {
             />
           </SettingsGroup>
           <button
-            className="flex min-h-14 w-full items-center gap-3 rounded-card border border-border bg-surface px-5 text-left text-danger hover:bg-danger-soft"
-            onClick={() => {
-              dispatch({ type: "SIGN_OUT" });
-              setNotice("You have been signed out of this demo.");
-            }}
+            type="button"
+            disabled={isLoggingOut}
+            className="flex min-h-14 w-full items-center gap-3 rounded-card border border-border bg-surface px-5 text-left text-danger hover:bg-danger-soft disabled:opacity-50"
+            onClick={handleLogout}
           >
             <LogOut className="size-5" />
             <span>
-              <span className="block text-sm font-medium">Log out</span>
+              <span className="block text-sm font-medium">
+                {isLoggingOut ? "Logging out..." : "Log out"}
+              </span>
               <span className="mt-0.5 block text-xs text-text-muted">
                 Sign out of your account
               </span>
@@ -751,14 +845,30 @@ export function ProfileScreen() {
         <RunnerApplicationDialog
           profile={profile}
           close={() => setPanel(null)}
-          submit={(application) => {
+          submit={async (application) => {
             dispatch({
               type: "SUBMIT_RUNNER_APPLICATION",
               application,
               submittedAt: new Date().toISOString(),
             });
             setPanel(null);
-            setNotice("Runner application submitted for verification.");
+            try {
+              let vehicleType: "WALKER" | "BICYCLE" | "MOTORCYCLE" | "CAR" = "WALKER";
+              if (application.transport === "Bicycle") vehicleType = "BICYCLE";
+              else if (application.transport === "Motorcycle") vehicleType = "MOTORCYCLE";
+              else if (application.transport === "Car") vehicleType = "CAR";
+
+              await runnerApi.onboardRunner({
+                campusId: "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7d01",
+                vehicleType,
+                studentIdUrl: application.identityDocument?.fileName || "student_id_card.png",
+                nationalIdUrl: application.transportDocument?.fileName,
+              });
+              setNotice("Runner application submitted to Super Admin operations for review.");
+            } catch (err: any) {
+              console.warn("Live runner onboarding warning:", err);
+              setNotice(err?.message || "Runner application submission warning.");
+            }
           }}
         />
       )}
@@ -976,17 +1086,26 @@ function RunnerApplicationDialog({
   const vehicleDocumentRequired = transport === "Motorcycle" || transport === "Car";
   const steps = ["Personal information", "Work preferences", "Verification & safety", "Review & submit"];
   function toggle<T>(value: T, values: T[], setValues: (next: T[]) => void) { setValues(values.includes(value) ? values.filter((item) => item !== value) : [...values, value]); }
-  function readFile(file: File | undefined, target: "photo" | "identity" | "transport") {
+  async function readFile(file: File | undefined, target: "photo" | "identity" | "transport") {
     if (!file) return;
     if (!file.type.startsWith("image/") || file.size > 2_000_000) { setError("Use a clear image smaller than 2 MB."); return; }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const preview = String(reader.result);
+    const folder = target === "photo" ? "/quickerrand/avatars" : "/quickerrand/kyc";
+    try {
+      const uploadRes = await imageKitApi.upload(file, { folder });
+      const preview = uploadRes.url;
       if (target === "photo") setProfilePhoto(preview);
       if (target === "identity") setIdentityDocument({ type: identityType, fileName: file.name, preview });
       if (target === "transport") setTransportDocument({ fileName: file.name, preview });
-    };
-    reader.readAsDataURL(file);
+    } catch {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const preview = String(reader.result);
+        if (target === "photo") setProfilePhoto(preview);
+        if (target === "identity") setIdentityDocument({ type: identityType, fileName: file.name, preview });
+        if (target === "transport") setTransportDocument({ fileName: file.name, preview });
+      };
+      reader.readAsDataURL(file);
+    }
   }
   function validate(currentStep: number) {
     if (currentStep === 0 && (!studentId.trim() || !profilePhoto)) return "Add your student ID and a profile photo.";

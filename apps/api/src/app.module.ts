@@ -5,6 +5,7 @@ import { ValidationPipe } from "@nestjs/common";
 import { ThrottlerModule, ThrottlerGuard } from "@nestjs/throttler";
 import { BullModule } from "@nestjs/bullmq";
 import { APP_GUARD } from "@nestjs/core";
+import * as path from "node:path";
 
 import { validateConfig } from "./config/env.validation";
 import { DatabaseModule } from "./database/database.module";
@@ -23,11 +24,21 @@ import { ChatModule } from "./modules/chat/chat.module";
 import { AdminModule } from "./modules/admin/admin.module";
 import { WorkerModule } from "./modules/workers/worker.module";
 import { LedgerModule } from "./modules/ledger/ledger.module";
+import { InquiryModule } from "./modules/inquiries/inquiry.module";
+import { PaymentsModule } from "./modules/payments/payments.module";
+import { NotificationModule } from "./modules/notifications/notification.module";
 
 @Module({
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
+      envFilePath: [
+        path.resolve(process.cwd(), ".env"),
+        path.resolve(process.cwd(), "apps/api/.env"),
+        path.resolve(process.cwd(), "../.env"),
+        path.resolve(__dirname, "../../.env"),
+        path.resolve(__dirname, "../../../.env"),
+      ],
       validate: validateConfig,
     }),
     DatabaseModule,
@@ -45,6 +56,9 @@ import { LedgerModule } from "./modules/ledger/ledger.module";
     AdminModule,
     WorkerModule,
     LedgerModule,
+    InquiryModule,
+    PaymentsModule,
+    NotificationModule,
     BullModule.forRootAsync({
       imports: [ConfigModule],
       inject: [ConfigService],
@@ -61,7 +75,7 @@ import { LedgerModule } from "./modules/ledger/ledger.module";
       useFactory: () => [
         {
           ttl: 60000,
-          limit: 100, // 100 requests per minute
+          limit: 300, // 300 requests per minute
         },
       ],
     }),

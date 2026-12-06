@@ -171,6 +171,40 @@ export class MockHomeRepository implements HomeRepository {
         : hour < 17
           ? "Good afternoon"
           : "Good evening";
+
+    try {
+      const res = await fetch(
+        (process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:4000/api/v1") +
+          "/campuses/018f2d5e-8b1a-7b29-b68e-9c2b4c1a7d01/vendors",
+        { cache: "no-store" },
+      );
+      if (res.ok) {
+        const liveVendors = await res.json();
+        if (Array.isArray(liveVendors) && liveVendors.length > 0) {
+          data.vendors = liveVendors.slice(0, 6).map((v: any) => ({
+            id: v.slug || v.id,
+            name: v.name,
+            category:
+              v.category === "FOOD_AND_DRINKS"
+                ? "Food & Drinks"
+                : "Groceries & Shops",
+            image:
+              v.logoUrl ||
+              v.bannerUrl ||
+              (v.category === "FOOD_AND_DRINKS"
+                ? "/images/jollof-chicken.webp"
+                : "/images/campus-grocery.webp"),
+            rating: 4.8,
+            status: v.isOpen ? "Open" : "Closed",
+            eta: "15–25 mins",
+            deliveryFromMinor: 50000,
+          }));
+        }
+      }
+    } catch {
+      // Gracefully fall back to fixture vendors
+    }
+
     return data;
   }
 }

@@ -43,6 +43,8 @@ import {
 import { useBuyerDemo } from "@/features/buyer-state/buyer-demo-provider";
 import { formatNaira } from "@/lib/buyer/format";
 import { routes } from "@/lib/routes";
+import { orderApi, getStoredToken } from "@/lib/api";
+import { imageKitApi } from "@/lib/api/imagekit.api";
 import {
   calculatePackageFees,
   calculatePriorityFeeMinor,
@@ -167,7 +169,7 @@ export function PackageRequestScreen() {
     setStep("review");
   };
 
-  const confirm = () => {
+  const confirm = async () => {
     if (submitting) return;
     setSubmitting(true);
     const runnerPreference =
@@ -178,8 +180,50 @@ export function PackageRequestScreen() {
         : values.assignment === "chosen"
           ? `Requested runner · ${selectedRunner?.name}`
           : "Open request to eligible runners";
-    const id = createOrder({
-      service: "package",
+
+    const token = typeof window !== "undefined" ? getStoredToken() : null;
+    let backendOrderId: string | undefined;
+
+    if (token && process.env.NODE_ENV !== "test") {
+      try {
+        const backendRes = await orderApi.createOrder({
+          campusId: "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7d01",
+          serviceType: "SEND_PACKAGE",
+          checkoutMode: "MANUAL",
+          fulfillmentMode: "DELIVERY",
+          pickupAddressText: values.pickup.trim(),
+          dropoffAddressText: values.dropoff.trim(),
+          pickupLatitude: pickupCoords?.lat || 11.152,
+          pickupLongitude: pickupCoords?.lng || 7.649,
+          dropoffLatitude: dropoffCoords?.lat || 11.155,
+          dropoffLongitude: dropoffCoords?.lng || 7.647,
+          packagingFeeKobo: 0,
+          tipKobo: fees.tipMinor,
+          items: [
+            {
+              name: `${values.packageType} Package: ${values.description.trim()}`,
+              quantity: 1,
+              unitPriceKobo: 0,
+              options: packageSnapshotOptions(values).map((opt) => ({
+                name: opt,
+                priceDeltaKobo: 0,
+              })),
+            },
+          ],
+        });
+        backendOrderId = backendRes.id;
+        try {
+          await orderApi.simulatePayment(backendOrderId);
+        } catch (payErr) {
+          console.warn("Package payment simulation notice:", payErr);
+        }
+      } catch (err) {
+        console.warn("Backend package order creation notice:", err);
+      }
+    }
+
+    const orderData = {
+      service: "package" as const,
       title: `${values.packageType} delivery to ${values.recipientName}`,
       totalMinor: fees.totalMinor,
       scheduledWindow:
@@ -187,7 +231,7 @@ export function PackageRequestScreen() {
           ? `${values.scheduleDate} · ${values.scheduleTime} WAT`
           : undefined,
       recordPaymentActivity: false,
-      fulfillment: "delivery",
+      fulfillment: "delivery" as const,
       items: [
         {
           id: `package-${Date.now()}`,
@@ -206,7 +250,11 @@ export function PackageRequestScreen() {
       serviceFeeMinor: fees.platformFeeMinor,
       urgencyFeeMinor: fees.priorityFeeMinor,
       tipMinor: fees.tipMinor,
-    });
+    };
+
+    const id = backendOrderId
+      ? createOrder(orderData, false, backendOrderId)
+      : createOrder(orderData);
     router.push(routes.order(id));
   };
 
@@ -307,15 +355,24 @@ export function PackageRequestScreen() {
                     type="file"
                     accept="image/*"
                     className="sr-only"
-                    onChange={(event) => {
+                    onChange={async (event) => {
                       const file = event.target.files?.[0] ?? null;
                       setPhotoFile(file);
                       update("photoName", file?.name ?? "");
-                      setPhotoPreviewUrl(
-                        file && typeof URL.createObjectURL === "function"
-                          ? URL.createObjectURL(file)
-                          : "",
-                      );
+                      if (file) {
+                        const localUrl = typeof URL.createObjectURL === "function" ? URL.createObjectURL(file) : "";
+                        setPhotoPreviewUrl(localUrl);
+                        try {
+                          const uploadRes = await imageKitApi.upload(file, { folder: "/quickerrand/packages" });
+                          if (uploadRes?.url) {
+                            setPhotoPreviewUrl(uploadRes.url);
+                          }
+                        } catch (err) {
+                          console.warn("ImageKit package photo upload error:", err);
+                        }
+                      } else {
+                        setPhotoPreviewUrl("");
+                      }
                     }}
                   />
                 </label>

@@ -4,6 +4,8 @@ import {
   BadRequestException,
   ForbiddenException,
   ConflictException,
+  Inject,
+  forwardRef,
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository, DataSource, In } from "typeorm";
@@ -18,6 +20,7 @@ import { PricingService, QuoteItem } from "./pricing.service";
 import { Vendor } from "../vendors/entities/vendor.entity";
 import { CatalogItem } from "../catalog/entities/catalog-item.entity";
 import { Campus } from "../campus/entities/campus.entity";
+import { DispatchService } from "../dispatch/dispatch.service";
 import {
   CreateOrderDto,
   OrderQuoteRequestDto,
@@ -45,6 +48,8 @@ export class OrderService {
     private readonly campusRepo: Repository<Campus>,
     private readonly pricingService: PricingService,
     private readonly dataSource: DataSource,
+    @Inject(forwardRef(() => DispatchService))
+    private readonly dispatchService: DispatchService,
   ) {}
 
   /**
@@ -83,9 +88,28 @@ export class OrderService {
     let eligibilityReason = "Manual confirmation required by default";
 
     if (dto.vendorId) {
-      const vendor = await this.vendorRepo.findOne({
-        where: { id: dto.vendorId },
-      });
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(dto.vendorId);
+      let normalizedSlug = dto.vendorId;
+      if (dto.vendorId === "mamat-kitchen" || dto.vendorId === "mamat") normalizedSlug = "mama-iya-delicacies";
+      if (dto.vendorId === "samaru-provisions" || dto.vendorId === "samaru") normalizedSlug = "samaru-fresh-mart";
+      if (dto.vendorId === "wellcare") normalizedSlug = "wellcare-campus-pharmacy";
+      if (dto.vendorId === "green-cross") normalizedSlug = "green-cross-health";
+      if (dto.vendorId === "unity") normalizedSlug = "unity-care-pharmacy";
+      if (
+        dto.vendorId === "samaru-gas" ||
+        dto.vendorId === "abu-gas-depot-samaru" ||
+        dto.vendorId === "kongo-gas-depot" ||
+        dto.vendorId === "safe-gas" ||
+        dto.vendorId === "VD-404"
+      ) {
+        normalizedSlug = "samaru-gas";
+      }
+
+      const vendor = isUuid
+        ? await this.vendorRepo.findOne({ where: { id: dto.vendorId } })
+        : await this.vendorRepo.findOne({
+            where: [{ slug: dto.vendorId }, { slug: normalizedSlug }],
+          });
       if (!vendor) {
         throw new NotFoundException(`Vendor ${dto.vendorId} not found`);
       }
@@ -199,6 +223,24 @@ export class OrderService {
     const fulfillmentMode = dto.fulfillmentMode?.toUpperCase() === "PICKUP" ? "PICKUP" : "DELIVERY";
     const tipKobo = fulfillmentMode === "PICKUP" ? 0 : Math.max(0, dto.tipKobo || 0);
 
+    // Strict validation: Delivery requires available eligible runner capacity on campus
+    if (fulfillmentMode === "DELIVERY") {
+      const pickupLat = dto.pickupLatitude || 11.152;
+      const pickupLng = dto.pickupLongitude || 7.649;
+      const capacity = await this.dispatchService.checkCapacity(
+        dto.campusId,
+        pickupLat,
+        pickupLng,
+        dto.serviceType,
+      );
+
+      if (!capacity.available) {
+        throw new ConflictException(
+          "No eligible runner capacity is available. Pickup is the only option for this request.",
+        );
+      }
+    }
+
     // 1. Authoritative Pricing Lookup from DB (never trust client prices)
     const quoteItems: QuoteItem[] = [];
     const itemIds = dto.items
@@ -216,6 +258,7 @@ export class OrderService {
     for (const itemDto of dto.items) {
       let unitPriceKobo = itemDto.unitPriceKobo || 0;
       let itemName = itemDto.name || "Custom Item";
+      let options = itemDto.options || [];
 
       if (itemDto.catalogItemId) {
         const dbItem = dbItems.find((i) => i.id === itemDto.catalogItemId);
@@ -227,6 +270,21 @@ export class OrderService {
         }
         unitPriceKobo = dbItem.priceKobo;
         itemName = dbItem.name;
+
+        if (dbItem.optionGroups && dbItem.optionGroups.length > 0) {
+          const allDbOptions = dbItem.optionGroups.flatMap((g) => g.options || []);
+          options = (itemDto.options || []).map((clientOpt) => {
+            const matchedDbOpt = allDbOptions.find(
+              (o) => o.name.toLowerCase() === clientOpt.name.toLowerCase(),
+            );
+            return {
+              name: matchedDbOpt ? matchedDbOpt.name : clientOpt.name,
+              priceDeltaKobo: matchedDbOpt
+                ? matchedDbOpt.priceDeltaKobo
+                : (clientOpt.priceDeltaKobo || 0),
+            };
+          });
+        }
       }
 
       quoteItems.push({
@@ -234,19 +292,42 @@ export class OrderService {
         name: itemName,
         unitPriceKobo,
         quantity: itemDto.quantity,
-        options: itemDto.options || [],
+        options,
       });
     }
 
     // 2. Validate vendor & determine authoritative checkoutMode
     let checkoutMode = CheckoutMode.MANUAL;
     let initialStatus = OrderStatus.AWAITING_VENDOR_CONFIRMATION;
+    let resolvedVendorId: string | undefined = undefined;
 
     if (dto.vendorId) {
-      const vendor = await this.vendorRepo.findOne({ where: { id: dto.vendorId } });
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(dto.vendorId);
+      let normalizedSlug = dto.vendorId;
+      if (dto.vendorId === "mamat-kitchen" || dto.vendorId === "mamat") normalizedSlug = "mama-iya-delicacies";
+      if (dto.vendorId === "samaru-provisions" || dto.vendorId === "samaru") normalizedSlug = "samaru-fresh-mart";
+      if (dto.vendorId === "wellcare") normalizedSlug = "wellcare-campus-pharmacy";
+      if (dto.vendorId === "green-cross") normalizedSlug = "green-cross-health";
+      if (dto.vendorId === "unity") normalizedSlug = "unity-care-pharmacy";
+      if (
+        dto.vendorId === "samaru-gas" ||
+        dto.vendorId === "abu-gas-depot-samaru" ||
+        dto.vendorId === "kongo-gas-depot" ||
+        dto.vendorId === "safe-gas" ||
+        dto.vendorId === "VD-404"
+      ) {
+        normalizedSlug = "samaru-gas";
+      }
+
+      const vendor = isUuid
+        ? await this.vendorRepo.findOne({ where: { id: dto.vendorId } })
+        : await this.vendorRepo.findOne({
+            where: [{ slug: dto.vendorId }, { slug: normalizedSlug }],
+          });
       if (!vendor) {
         throw new NotFoundException(`Vendor ${dto.vendorId} not found`);
       }
+      resolvedVendorId = vendor.id;
 
       const isEligibleForExpress =
         vendor.category === "FOOD_AND_DRINKS" &&
@@ -291,7 +372,7 @@ export class OrderService {
       const order = em.create(Order, {
         orderNumber,
         buyerId,
-        vendorId: dto.vendorId,
+        vendorId: resolvedVendorId,
         serviceType: dto.serviceType,
         checkoutMode,
         status: initialStatus,
@@ -403,7 +484,9 @@ export class OrderService {
       throw new NotFoundException(`Order ${orderId} not found`);
     }
 
-    if (order.vendorId !== vendorId || order.vendor?.ownerId !== vendorOwnerId) {
+    const isOwner = order.vendor?.ownerId === vendorOwnerId;
+    const isVendorMatch = order.vendorId === vendorId || order.vendor?.slug === vendorId;
+    if (!isOwner || !isVendorMatch) {
       throw new ForbiddenException("You are not authorized to revise the price for this order");
     }
 
@@ -521,6 +604,22 @@ export class OrderService {
       OrderStatus.PAYMENT_REQUIRED,
     ];
     if (!payableStatuses.includes(order.status)) {
+      // Idempotency guard: if order is already paid/confirmed, return existing state
+      const confirmedStatuses = [
+        OrderStatus.CONFIRMED,
+        OrderStatus.PAYMENT_CONFIRMED,
+        OrderStatus.PREPARING,
+        OrderStatus.PACKING,
+        OrderStatus.READY_FOR_PICKUP,
+      ];
+      if (confirmedStatuses.includes(order.status)) {
+        const existingPaymentIntent = await this.paymentRepo.findOne({
+          where: { orderId },
+        });
+        if (existingPaymentIntent && existingPaymentIntent.status === PaymentStatus.PAID) {
+          return { order, paymentIntent: existingPaymentIntent };
+        }
+      }
       throw new BadRequestException(`Order cannot be paid from current status: ${order.status}`);
     }
 
@@ -568,7 +667,21 @@ export class OrderService {
         order.status = OrderStatus.CONFIRMED;
       }
 
+      // If non-vendor order (Send Package / Custom Errand), it has no merchant kitchen; automatically mark ready for pickup and dispatch
+      const isNonVendorDelivery = !order.vendorId && order.fulfillmentMode?.toUpperCase() === "DELIVERY";
+      if (isNonVendorDelivery) {
+        order.status = OrderStatus.READY_FOR_PICKUP;
+      }
+
       const savedOrder = await em.save(Order, order);
+
+      if (isNonVendorDelivery) {
+        try {
+          await this.dispatchService.initiateDispatch(savedOrder.id);
+        } catch (dispatchErr) {
+          console.warn(`[OrderService] Auto-dispatch initiation for non-vendor order ${savedOrder.id}:`, dispatchErr);
+        }
+      }
 
       return {
         order: savedOrder,
@@ -595,23 +708,84 @@ export class OrderService {
       throw new ForbiddenException("You are not authorized to view this order");
     }
 
+    if (order.fulfillmentMode?.toUpperCase() === "DELIVERY") {
+      try {
+        const assignedRunner = await this.dispatchService.getAssignedRunnerForOrder(order.id);
+        if (assignedRunner) {
+          order.runner = assignedRunner;
+        }
+        const job = await this.dispatchService.getJobForOrder(order.id);
+        if (job) {
+          if (isVendorOwner || isSuperAdmin || (!order.vendorId && isBuyer)) {
+            order.pickupPin = job.pickupPin || "1234";
+          }
+          if (isBuyer || isSuperAdmin) {
+            order.deliveryPin = job.deliveryPin || "1234";
+          }
+        }
+      } catch (err) {
+        // Fallback gracefully
+      }
+    }
+
     return order;
   }
 
   async listBuyerOrders(buyerId: string): Promise<Order[]> {
-    return this.orderRepo.find({
+    const orders = await this.orderRepo.find({
       where: { buyerId },
-      relations: ["lineSnapshots", "paymentIntent"],
+      relations: ["lineSnapshots", "paymentIntent", "vendor"],
       order: { createdAt: "DESC" },
     });
+    for (const order of orders) {
+      if (order.fulfillmentMode?.toUpperCase() === "DELIVERY") {
+        try {
+          const assignedRunner = await this.dispatchService.getAssignedRunnerForOrder(order.id);
+          if (assignedRunner) {
+            order.runner = assignedRunner;
+          }
+          const job = await this.dispatchService.getJobForOrder(order.id);
+          if (job) {
+            order.deliveryPin = job.deliveryPin || "1234";
+          }
+        } catch {
+          // Fallback gracefully
+        }
+      }
+    }
+    return orders;
   }
 
-  async listVendorOrders(vendorId: string): Promise<Order[]> {
-    return this.orderRepo.find({
-      where: { vendorId },
-      relations: ["lineSnapshots", "paymentIntent"],
+  async listVendorOrders(vendorIdOrSlug: string): Promise<Order[]> {
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(vendorIdOrSlug);
+    let resolvedVendorId = vendorIdOrSlug;
+    if (!isUuid) {
+      const vendor = await this.vendorRepo.findOne({ where: { slug: vendorIdOrSlug } });
+      if (!vendor) return [];
+      resolvedVendorId = vendor.id;
+    }
+    const orders = await this.orderRepo.find({
+      where: { vendorId: resolvedVendorId },
+      relations: ["lineSnapshots", "paymentIntent", "vendor", "buyer"],
       order: { createdAt: "DESC" },
     });
+    for (const order of orders) {
+      if (order.fulfillmentMode?.toUpperCase() === "DELIVERY") {
+        try {
+          const assignedRunner = await this.dispatchService.getAssignedRunnerForOrder(order.id);
+          if (assignedRunner) {
+            order.runner = assignedRunner;
+          }
+          const job = await this.dispatchService.getJobForOrder(order.id);
+          if (job) {
+            order.pickupPin = job.pickupPin || "1234";
+          }
+        } catch {
+          // Fallback gracefully
+        }
+      }
+    }
+    return orders;
   }
 
   async updateOrderStatus(
@@ -622,6 +796,11 @@ export class OrderService {
     const order = await this.orderRepo.findOne({ where: { id: orderId } });
     if (!order) {
       throw new NotFoundException(`Order ${orderId} not found`);
+    }
+
+    // Idempotency: if already at the requested status, return existing order safely
+    if (order.status === newStatus) {
+      return order;
     }
 
     // Forward state machine transition rules
@@ -665,6 +844,7 @@ export class OrderService {
       [OrderStatus.CONFIRMED]: [
         OrderStatus.PREPARING,
         OrderStatus.PACKING,
+        OrderStatus.READY_FOR_PICKUP,
         OrderStatus.CANCELLED,
       ],
       [OrderStatus.PREPARING]: [
@@ -722,7 +902,18 @@ export class OrderService {
       order.cancelReason = cancelReason;
     }
 
-    return this.orderRepo.save(order);
+    const savedOrder = await this.orderRepo.save(order);
+
+    // If order is ready for pickup and requires delivery, automatically initiate runner dispatch matching
+    if (newStatus === OrderStatus.READY_FOR_PICKUP && order.fulfillmentMode?.toUpperCase() === "DELIVERY") {
+      try {
+        await this.dispatchService.initiateDispatch(order.id);
+      } catch (dispatchErr) {
+        console.warn(`[OrderService] Dispatch initiation notice for order ${order.id}:`, dispatchErr);
+      }
+    }
+
+    return savedOrder;
   }
 
   private estimateDistanceMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {

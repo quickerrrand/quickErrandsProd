@@ -38,7 +38,7 @@ export function BuyerPage({
                 {eyebrow}
               </p>
             )}
-            <h1 className="mt-1 text-2xl font-semibold tracking-[-0.015em] sm:text-3xl">
+            <h1 className="mt-1 text-xl font-semibold tracking-tight sm:text-2xl">
               {title}
             </h1>
             {description && (

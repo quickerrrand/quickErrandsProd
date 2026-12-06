@@ -34,6 +34,8 @@ services:
   minio:
     image: minio/minio:latest
     container_name: quickerrand_minio
+    profiles:
+      - storage
     restart: unless-stopped
     command: server /data --console-address ":9001"
     environment:

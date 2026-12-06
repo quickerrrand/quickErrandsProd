@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import { Storefront } from "@/features/commerce/storefront";
-import { findVendor } from "@/features/commerce/catalog";
+import { findVendor, type Vendor } from "@/features/commerce/catalog";
+import { vendorApi } from "@/lib/api/vendor.api";
 
 export const instant = false;
 
@@ -13,7 +14,15 @@ export default async function StorePage({
 }) {
   const { slug } = await params;
   const { from } = await searchParams;
-  const vendor = findVendor(slug);
+
+  let vendor: Vendor | undefined;
+  try {
+    vendor = await vendorApi.getHydratedVendor(slug);
+  } catch (err) {
+    console.warn(`[StorePage] Failed to hydrate vendor from API for slug "${slug}":`, err);
+    vendor = findVendor(slug);
+  }
+
   if (!vendor) notFound();
   return <Storefront vendor={vendor} origin={from} />;
 }

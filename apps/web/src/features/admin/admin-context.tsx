@@ -1,6 +1,7 @@
 "use client";
 
-import React, { createContext, useContext, useState, useMemo, type ReactNode } from "react";
+import React, { createContext, useContext, useState, useEffect, useMemo, type ReactNode } from "react";
+import { adminApi, type BackendVendorDto, type RunnerProfileDto } from "@/lib/api";
 import type {
   BuyerUser,
   Vendor,
@@ -36,6 +37,82 @@ import {
   initialAdminTeam,
   initialAuditEntries,
 } from "./mock-data";
+
+function mapBackendVendorToAdminVendor(bv: BackendVendorDto): Vendor {
+  let category: Vendor["category"] = "Kitchen";
+  if (bv.category === "GROCERIES_AND_SHOPS") category = "Grocery";
+  else if (bv.category === "PHARMACY") category = "Pharmacy";
+  else if (bv.category === "COOKING_GAS") category = "Gas Provider";
+
+  return {
+    id: bv.id,
+    name: bv.name,
+    slug: bv.slug,
+    category,
+    ownerName: bv.ownerId ? `Vendor Owner (${bv.ownerId.substring(0, 8)})` : "Business Owner",
+    phone: bv.phone,
+    email: `${bv.slug}@quickerrand.app`,
+    campus: "ABU Samaru",
+    serviceArea: bv.addressText,
+    status: bv.isVerified ? "verified" : "pending",
+    isOpen: bv.isOpen,
+    orderCount: 0,
+    acceptanceRate: 100,
+    rating: 4.8,
+    productsCount: 0,
+    weeklyHours: [],
+    bankAccount: { bank: "First Bank", accountNumber: "3012345678", accountName: bv.name },
+    documents: [{ name: "Premises & registration evidence", type: "Certificate", status: bv.isVerified ? "verified" : "pending" }],
+  };
+}
+
+function mapBackendRunnerToAdminRunner(br: RunnerProfileDto): Runner {
+  let transportMethod: Runner["transportMethod"] = "walking";
+  if (br.vehicleType === "BICYCLE") transportMethod = "bicycle";
+  else if (br.vehicleType === "MOTORCYCLE" || br.vehicleType === "CAR") transportMethod = "motorcycle";
+
+  let status: VerificationStatus = "pending";
+  if (br.status === "APPROVED") status = "verified";
+  else if (br.status === "REJECTED") status = "rejected";
+  else if (br.status === "SUSPENDED") status = "suspended";
+
+  const eligibleServices: ("food" | "groceries" | "package" | "errand" | "gas" | "pharmacy")[] = [
+    "food",
+    "groceries",
+    "package",
+    "errand",
+  ];
+  if (br.isGasEligible) {
+    eligibleServices.push("gas");
+  }
+
+  return {
+    id: br.id,
+    name: br.account?.fullName || br.account?.email || "Student Runner",
+    phone: br.account?.phone || "+2348012345678",
+    email: br.account?.email || "runner@quickerrand.app",
+    matricNumber: "U21/CS/1042",
+    campus: "ABU Samaru",
+    transportMethod,
+    status,
+    isOnline: false,
+    isBusy: false,
+    eligibleServices,
+    documents: [
+      { name: "Student ID Card", type: "ID Card", status: status === "verified" ? "verified" : "pending" },
+    ],
+    completedJobs: 0,
+    acceptanceRate: 100,
+    completionRate: 100,
+    rating: 5.0,
+    pendingEarnings: 0,
+    availableEarnings: 0,
+    tips: 0,
+    totalPaidOut: 0,
+    complaintsCount: 0,
+    lastActive: "Today",
+  };
+}
 
 interface AdminContextType {
   // Active Filters
@@ -104,6 +181,71 @@ export function AdminProvider({ children }: { children: ReactNode }) {
   const [adminTeam, setAdminTeam] = useState<AdminStaff[]>(initialAdminTeam);
   const [auditLogs, setAuditLogs] = useState<AuditEntry[]>(initialAuditEntries);
 
+  useEffect(() => {
+    let cancelled = false;
+    async function loadAdminData() {
+      try {
+        const [pendingRunners, pendingVendors, stats, logs] = await Promise.all([
+          adminApi.listPendingRunners().catch(() => []),
+          adminApi.listPendingVendors().catch(() => []),
+          adminApi.getDashboardStats().catch(() => null),
+          adminApi.getAuditLogs(1, 20).catch(() => null),
+        ]);
+
+        if (!cancelled) {
+          if (pendingVendors && pendingVendors.length > 0) {
+            setVendors((prev) => {
+              const live = pendingVendors.map(mapBackendVendorToAdminVendor);
+              const liveIds = new Set(live.map((v) => v.id));
+              return [...live, ...prev.filter((v: Vendor) => !liveIds.has(v.id))];
+            });
+          }
+
+          if (pendingRunners && pendingRunners.length > 0) {
+            setRunners((prev) => {
+              const live = pendingRunners.map(mapBackendRunnerToAdminRunner);
+              const liveIds = new Set(live.map((r) => r.id));
+              return [...live, ...prev.filter((r: Runner) => !liveIds.has(r.id))];
+            });
+          }
+
+          if (stats) {
+            setFinancials((prev) => ({
+              ...prev,
+              totalGmv: stats.totalGmvKobo / 100,
+              activeOrders: Math.max(0, stats.totalOrdersCount - stats.deliveredOrdersCount),
+            }));
+          }
+
+          if (logs?.data && logs.data.length > 0) {
+            setAuditLogs((prev) => {
+              const liveEntries = logs.data.map((l: any) => ({
+                id: l.id,
+                timestamp: new Date(l.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+                actorName: "Super Admin",
+                actorRole: l.actorRole,
+                action: l.action,
+                targetRecord: l.resourceId,
+                targetType: l.resourceType,
+                reason: l.afterState?.note || "Operations review",
+                outcome: "success" as const,
+              }));
+              const liveIds = new Set(liveEntries.map((e) => e.id));
+              return [...liveEntries, ...prev.filter((e: AuditEntry) => !liveIds.has(e.id))];
+            });
+          }
+        }
+      } catch (err) {
+        console.warn("Failed to load live admin data:", err);
+      }
+    }
+
+    loadAdminData();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const notify = (msg: string) => {
     setNotificationMessage(msg);
     setTimeout(() => {
@@ -151,6 +293,12 @@ export function AdminProvider({ children }: { children: ReactNode }) {
       reason,
       outcome: "success",
     });
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(vendorId);
+    if (isUuid) {
+      adminApi
+        .verifyVendor(vendorId, status === "verified", reason)
+        .catch((err) => console.warn("Failed to update live vendor verification:", err));
+    }
     notify(`Vendor verification status set to ${status}.`);
   };
 
@@ -168,6 +316,13 @@ export function AdminProvider({ children }: { children: ReactNode }) {
       reason,
       outcome: "success",
     });
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(runnerId);
+    if (isUuid) {
+      const backendStatus = status === "verified" ? "APPROVED" : status === "rejected" ? "REJECTED" : "SUSPENDED";
+      adminApi
+        .updateRunnerStatus(runnerId, backendStatus)
+        .catch((err) => console.warn("Failed to update live runner status:", err));
+    }
     notify(`Runner status updated to ${status}.`);
   };
 
@@ -189,6 +344,13 @@ export function AdminProvider({ children }: { children: ReactNode }) {
       reason,
       outcome: "success",
     });
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(runnerId);
+    if (isUuid) {
+      const isGas = eligibleServices.includes("gas");
+      adminApi
+        .setRunnerGasEligibility(runnerId, isGas)
+        .catch((err) => console.warn("Failed to update live runner gas eligibility:", err));
+    }
     notify(`Runner service eligibility updated with verified credentials.`);
   };
 

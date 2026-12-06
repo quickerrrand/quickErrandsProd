@@ -58,6 +58,10 @@ export class CreateVendorDto {
   @IsString()
   @IsOptional()
   bannerUrl?: string;
+
+  @ApiPropertyOptional({ example: false })
+  @IsOptional()
+  autoAcceptOrders?: boolean;
 }
 
 export class UpdateVendorDto {
@@ -104,6 +108,10 @@ export class UpdateVendorDto {
   @ApiPropertyOptional({ example: true })
   @IsOptional()
   isOpen?: boolean;
+
+  @ApiPropertyOptional({ example: true })
+  @IsOptional()
+  autoAcceptOrders?: boolean;
 }
 
 export class VendorHoursItemDto {

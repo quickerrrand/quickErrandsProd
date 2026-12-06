@@ -26,9 +26,12 @@ import {
 } from "lucide-react";
 import {
   useState,
+  useEffect,
+  useMemo,
   type FormEvent,
   type ReactNode,
 } from "react";
+import { inquiryApi, type SharedVendorInquiry } from "@/lib/api";
 import { Button, ButtonLink } from "@/components/ui/button";
 import { FormField, SelectInput, TextArea, TextInput } from "@/components/ui/form-field";
 import { StatusPill } from "@/components/ui/status-pill";
@@ -53,41 +56,137 @@ export function VendorInquiriesTab() {
   const { business, inquiries, sendQuote } = useVendorWorkspace();
   const [filter, setFilter] = useState<"All" | "Awaiting quote" | "Quoted">("All");
   const [quotingId, setQuotingId] = useState<string | null>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(inquiries[0]?.id ?? null);
   const [query, setQuery] = useState("");
   const [draft, setDraft] = useState("");
   const [notice, setNotice] = useState("");
-  const [messages, setMessages] = useState<Record<string, Array<{ id: string; author: "buyer" | "vendor"; body: string; createdAt: string }>>>(() => Object.fromEntries(inquiries.map((inquiry) => [inquiry.id, inquiry.messages?.length ? inquiry.messages : [{ id: `${inquiry.id}-buyer`, author: "buyer", body: inquiry.body, createdAt: inquiry.createdAt }]])));
-  const visible = inquiries.filter((inquiry) =>
-    (filter === "All" ? true : inquiry.status === filter) && `${inquiry.buyerName} ${inquiry.body} ${inquiry.id}`.toLowerCase().includes(query.trim().toLowerCase()),
+
+  const [liveInquiries, setLiveInquiries] = useState<SharedVendorInquiry[]>(() =>
+    inquiryApi.getInquiries(business.id),
   );
-  const selected = inquiries.find((inquiry) => inquiry.id === selectedId) ?? visible[0];
-  const awaiting = inquiries.filter((item) => item.status === "Awaiting quote").length;
-  const quoted = inquiries.filter((item) => item.status === "Quoted").length;
+
+  useEffect(() => {
+    let isMounted = true;
+    let isFetching = false;
+
+    const handleUpdate = () => {
+      if (isMounted) setLiveInquiries(inquiryApi.getInquiries(business.id));
+    };
+
+    const fetchVendorInquiries = async () => {
+      if (!isMounted || isFetching) return;
+      isFetching = true;
+      try {
+        await inquiryApi.syncVendorInquiries(business.id);
+        if (isMounted) setLiveInquiries(inquiryApi.getInquiries(business.id));
+      } catch {
+        // silent
+      } finally {
+        isFetching = false;
+      }
+    };
+
+    handleUpdate();
+    fetchVendorInquiries();
+
+    window.addEventListener("quickerrand_inquiry_updated", handleUpdate);
+    const interval = setInterval(fetchVendorInquiries, 5000);
+
+    return () => {
+      isMounted = false;
+      clearInterval(interval);
+      window.removeEventListener("quickerrand_inquiry_updated", handleUpdate);
+    };
+  }, [business.id]);
+
+  const allInquiries = useMemo(() => {
+    const mappedLive = liveInquiries.map((inq) => ({
+      id: inq.id,
+      businessId: inq.businessId,
+      buyerName: inq.buyerName,
+      body: inq.body,
+      status: (inq.status === "Answered" ? "Awaiting quote" : inq.status) as any,
+      createdAt: inq.createdAt,
+      unread: inq.unread,
+      quote: inq.quote
+        ? {
+            item: inq.quote.item,
+            quantity: inq.quote.quantity,
+            priceMinor: inq.quote.priceMinor,
+            expiresAt: inq.quote.expiresAt,
+            status: inq.quote.status,
+          }
+        : undefined,
+      messages: inq.messages,
+    }));
+
+    const mockRemaining = inquiries.filter(
+      (m) => !mappedLive.some((l) => l.id === m.id || l.businessId === m.businessId && l.body === m.body),
+    );
+    return [...mappedLive, ...mockRemaining];
+  }, [liveInquiries, inquiries]);
+
+  const [selectedId, setSelectedId] = useState<string | null>(() => allInquiries[0]?.id ?? null);
+
+  const visible = allInquiries.filter(
+    (inquiry) =>
+      (filter === "All" ? true : inquiry.status === filter) &&
+      `${inquiry.buyerName} ${inquiry.body} ${inquiry.id}`
+        .toLowerCase()
+        .includes(query.trim().toLowerCase()),
+  );
+  const selected = allInquiries.find((inquiry) => inquiry.id === selectedId) ?? visible[0];
+  const awaiting = allInquiries.filter((item) => item.status === "Awaiting quote").length;
+  const quoted = allInquiries.filter((item) => item.status === "Quoted").length;
 
   function submitQuote(event: FormEvent<HTMLFormElement>, inquiryId: string) {
     event.preventDefault();
     const values = new FormData(event.currentTarget);
-    sendQuote(inquiryId, {
+    const quoteData = {
       item: String(values.get("item")).trim(),
       quantity: Math.max(1, Number(values.get("quantity"))),
       priceMinor: Math.round(Number(values.get("price")) * 100),
       expiresAt: String(values.get("expiresAt")),
+    };
+
+    const isRevision = Boolean(selected?.quote && selected?.quote?.status !== "approved");
+    sendQuote(inquiryId, {
+      ...quoteData,
+      status: "pending",
     });
+    inquiryApi.recordVendorQuote(inquiryId, quoteData);
     setQuotingId(null);
-    setNotice("Structured quote sent for buyer approval.");
+    setNotice(
+      isRevision
+        ? "Revised quote sent for buyer approval."
+        : "Structured quote sent for buyer approval.",
+    );
   }
 
   function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const body = draft.trim();
     if (!selected || !body) return;
-    setMessages((current) => ({ ...current, [selected.id]: [...(current[selected.id] ?? []), { id: `${selected.id}-${Date.now()}`, author: "vendor", body, createdAt: new Date().toISOString() }] }));
+
+    inquiryApi.recordVendorReply(selected.id, body);
     setDraft("");
-    setNotice("Reply added to this preview conversation.");
+    setNotice("Reply sent to customer.");
   }
 
-  const askLabel = business.type === "food" ? "Ask Kitchen" : business.type === "grocery" ? "Ask Store" : business.type === "pharmacy" ? "Ask Pharmacy" : "Ask Provider";
+  const askLabel =
+    business.type === "food"
+      ? "Ask Kitchen"
+      : business.type === "grocery"
+      ? "Ask Store"
+      : business.type === "pharmacy"
+      ? "Ask Pharmacy"
+      : "Ask Provider";
+
+  const selectedMessages =
+    selected?.messages?.length
+      ? selected.messages
+      : selected
+      ? [{ id: `${selected.id}-buyer`, author: "buyer" as const, body: selected.body, createdAt: selected.createdAt }]
+      : [];
 
   return (
     <section className="space-y-5">
@@ -124,8 +223,144 @@ export function VendorInquiriesTab() {
         <aside className="max-h-[32rem] overflow-y-auto border-b border-border lg:border-r lg:border-b-0" aria-label="Conversations">
           {visible.map((inquiry) => <button key={inquiry.id} type="button" onClick={() => setSelectedId(inquiry.id)} className={`w-full border-b border-border p-3 text-left last:border-0 ${selected.id === inquiry.id ? "bg-surface-brand-soft" : "hover:bg-surface-subtle"}`}><div className="flex items-center justify-between gap-2"><span className="truncate text-sm font-medium">{inquiry.buyerName}</span>{inquiry.unread && <span className="size-2 rounded-full bg-action" aria-label="Unread" />}</div><p className="mt-1 line-clamp-2 text-xs leading-5 text-text-muted">{inquiry.body}</p><p className="mt-1 text-[11px] text-text-muted">{formatLagosDate(inquiry.createdAt)}</p></button>)}
         </aside>
-        <article className="min-w-0 p-4 sm:p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-sm font-medium">{selected.buyerName}</p><p className="mt-1 text-xs text-text-muted">{askLabel} · {selected.id}</p></div><StatusPill tone={selected.status === "Quoted" ? "success" : "warning"}>{selected.status}</StatusPill></div><div className="mt-4 grid gap-3" aria-live="polite">{(messages[selected.id] ?? []).map((message) => <div key={message.id} className={`max-w-[90%] rounded-xl px-3 py-2 text-sm ${message.author === "vendor" ? "ml-auto bg-surface-brand-soft text-text" : "border border-border bg-surface-subtle text-text"}`}><p>{message.body}</p><p className="mt-1 text-[11px] text-text-muted">{message.author === "vendor" ? "You" : selected.buyerName} · {formatLagosDate(message.createdAt)}</p></div>)}</div>
-        {selected.quote ? <div className="mt-4 rounded-xl border border-success/20 bg-success-soft p-3 text-sm"><p className="font-medium">Quote: {selected.quote.item}</p><p className="mt-1 text-text-muted">{selected.quote.quantity} × {formatNaira(selected.quote.priceMinor)} · Expires {selected.quote.expiresAt}</p></div> : quotingId === selected.id ? <form className="mt-4 grid gap-3 rounded-xl border border-border bg-surface-subtle p-3 sm:grid-cols-2" onSubmit={(event) => submitQuote(event, selected.id)}><FormField label="Item"><TextInput name="item" defaultValue={business.type === "grocery" ? "Suggested replacement" : "Requested item"} required /></FormField><FormField label="Quantity"><TextInput name="quantity" type="number" min="1" defaultValue="1" required /></FormField><FormField label="Quoted price (₦)"><TextInput name="price" type="number" min="1" required /></FormField><FormField label="Quote expiry"><SelectInput name="expiresAt" defaultValue="30 minutes"><option>15 minutes</option><option>30 minutes</option><option>1 hour</option></SelectInput></FormField><div className="sm:col-span-2 flex flex-wrap justify-end gap-2"><Button type="button" variant="secondary" onClick={() => setQuotingId(null)}>Cancel</Button><Button type="submit"><Send className="size-4" />Send structured quote</Button></div></form> : <div className="mt-4 flex flex-wrap gap-2"><Button variant="secondary" onClick={() => setQuotingId(selected.id)}><ReceiptText className="size-4" />Send structured quote</Button><Button variant="ghost" onClick={() => setNotice("Support escalation has been recorded for this conversation.")}>Escalate to support</Button></div>}
+        <article className="min-w-0 p-4 sm:p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-sm font-medium">{selected.buyerName}</p><p className="mt-1 text-xs text-text-muted">{askLabel} · {selected.id}</p></div><StatusPill tone={selected.status === "Quoted" ? "success" : "warning"}>{selected.status}</StatusPill></div><div className="mt-4 grid gap-3" aria-live="polite">{selectedMessages.map((message) => <div key={message.id} className={`max-w-[90%] rounded-xl px-3 py-2 text-sm ${message.author === "vendor" ? "ml-auto bg-surface-brand-soft text-text" : "border border-border bg-surface-subtle text-text"}`}><p>{message.body}</p><p className="mt-1 text-[11px] text-text-muted">{message.author === "vendor" ? "You" : selected.buyerName} · {formatLagosDate(message.createdAt)}</p></div>)}</div>
+        {quotingId === selected.id ? (
+          <form
+            className="mt-4 grid gap-3 rounded-xl border border-border bg-surface-subtle p-3 sm:grid-cols-2"
+            onSubmit={(event) => submitQuote(event, selected.id)}
+          >
+            <div className="sm:col-span-2 flex items-center justify-between pb-1 border-b border-border">
+              <span className="text-xs font-medium text-text">
+                {selected.quote && selected.quote.status !== "approved"
+                  ? "Edit / Revise quote"
+                  : selected.quote && selected.quote.status === "approved"
+                  ? "Create another quote"
+                  : "Send structured quote"}
+              </span>
+              <button
+                type="button"
+                onClick={() => setQuotingId(null)}
+                className="text-xs text-text-muted hover:text-text"
+              >
+                ✕ Cancel
+              </button>
+            </div>
+            <FormField label="Item or bundled items">
+              <TextInput
+                name="item"
+                defaultValue={
+                  selected.quote && selected.quote.status !== "approved"
+                    ? selected.quote.item
+                    : business.type === "grocery"
+                    ? "Suggested replacement"
+                    : "Requested item"
+                }
+                required
+              />
+            </FormField>
+            <FormField label="Quantity">
+              <TextInput
+                name="quantity"
+                type="number"
+                min="1"
+                defaultValue={
+                  selected.quote && selected.quote.status !== "approved"
+                    ? String(selected.quote.quantity)
+                    : "1"
+                }
+                required
+              />
+            </FormField>
+            <FormField label="Quoted price (₦)">
+              <TextInput
+                name="price"
+                type="number"
+                min="1"
+                defaultValue={
+                  selected.quote && selected.quote.status !== "approved"
+                    ? String(selected.quote.priceMinor / 100)
+                    : ""
+                }
+                required
+              />
+            </FormField>
+            <FormField label="Quote expiry">
+              <SelectInput
+                name="expiresAt"
+                defaultValue={
+                  selected.quote && selected.quote.status !== "approved"
+                    ? selected.quote.expiresAt
+                    : "30 minutes"
+                }
+              >
+                <option>15 minutes</option>
+                <option>30 minutes</option>
+                <option>1 hour</option>
+              </SelectInput>
+            </FormField>
+            <div className="sm:col-span-2 flex flex-wrap justify-end gap-2">
+              <Button type="button" variant="secondary" onClick={() => setQuotingId(null)}>
+                Cancel
+              </Button>
+              <Button type="submit">
+                <Send className="size-4" />
+                {selected.quote && selected.quote.status !== "approved"
+                  ? "Send revised quote"
+                  : "Send structured quote"}
+              </Button>
+            </div>
+          </form>
+        ) : selected.quote ? (
+          <div className="mt-4 rounded-xl border border-success/20 bg-success-soft p-3 text-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="font-medium">Quote: {selected.quote.item}</p>
+                <p className="mt-1 text-text-muted">
+                  {selected.quote.quantity} × {formatNaira(selected.quote.priceMinor)} · Expires {selected.quote.expiresAt}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {selected.quote.status === "approved" ? (
+                  <StatusPill tone="success">Approved · In cart</StatusPill>
+                ) : (
+                  <StatusPill tone="warning">Pending approval</StatusPill>
+                )}
+                {selected.quote.status === "approved" ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() => setQuotingId(selected.id)}
+                    className="h-8 gap-1 text-xs"
+                  >
+                    <Plus className="size-3.5" /> Send another quote
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() => setQuotingId(selected.id)}
+                    className="h-8 gap-1 text-xs"
+                  >
+                    <Pencil className="size-3.5" /> Edit / Revise
+                  </Button>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="mt-4 flex flex-wrap gap-2">
+            <Button variant="secondary" onClick={() => setQuotingId(selected.id)}>
+              <ReceiptText className="size-4" />
+              Send structured quote
+            </Button>
+            <Button
+              variant="ghost"
+              onClick={() => setNotice("Support escalation has been recorded for this conversation.")}
+            >
+              Escalate to support
+            </Button>
+          </div>
+        )}
         <form className="mt-4 flex gap-2 border-t border-border pt-4" onSubmit={sendMessage}><label className="min-w-0 flex-1"><span className="sr-only">Reply to {selected.buyerName}</span><TextInput value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Write a reply" /></label><Button type="submit"><Send className="size-4" />Send</Button></form></article>
       </div> : <EmptyState title="No matching inquiries" copy="Buyers can ask this business about an unlisted item from its storefront." />}
       <p className="rounded-xl border border-border bg-surface px-4 py-3 text-xs leading-5 text-text-muted">

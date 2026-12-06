@@ -32,6 +32,8 @@ let FulfillmentJob = class FulfillmentJob {
     requiresGasCapability;
     pickupPinHash;
     deliveryPinHash;
+    pickupPin;
+    deliveryPin;
     version;
     order;
     offers;
@@ -64,6 +66,14 @@ __decorate([
     (0, typeorm_1.Column)({ name: "delivery_pin_hash", type: "varchar", length: 255, nullable: true }),
     __metadata("design:type", String)
 ], FulfillmentJob.prototype, "deliveryPinHash", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: "pickup_pin", type: "varchar", length: 8, nullable: true }),
+    __metadata("design:type", String)
+], FulfillmentJob.prototype, "pickupPin", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: "delivery_pin", type: "varchar", length: 8, nullable: true }),
+    __metadata("design:type", String)
+], FulfillmentJob.prototype, "deliveryPin", void 0);
 __decorate([
     (0, typeorm_1.VersionColumn)(),
     __metadata("design:type", Number)

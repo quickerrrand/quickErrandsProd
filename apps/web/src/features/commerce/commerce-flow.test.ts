@@ -16,7 +16,7 @@ describe("buyer commerce flow", () => {
     expect(vendorMatchesFoodCategory(vendor!, "quick-bites")).toBe(true);
     expect(
       availableMenuPreview(vendor!, "quick-bites").map((item) => item.id),
-    ).toEqual(["mackd"]);
+    ).toEqual(["mackd", "shawarma"]);
     expect(mackd).toMatchObject({
       categoryId: "quick-bites",
       aliases: expect.arrayContaining(["MackD", "loaded bread", "suya bread"]),

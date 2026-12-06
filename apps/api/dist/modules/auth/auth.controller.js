@@ -21,22 +21,57 @@ const login_dto_1 = require("./dto/login.dto");
 const jwt_auth_guard_1 = require("../../common/guards/jwt-auth.guard");
 const current_user_decorator_1 = require("../../common/decorators/current-user.decorator");
 const roles_decorator_1 = require("../../common/decorators/roles.decorator");
+const REFRESH_COOKIE_NAME = "quickerrand_refresh_token";
+function setRefreshTokenCookie(res, refreshToken, maxAgeSeconds) {
+    const isProduction = process.env.NODE_ENV === "production";
+    res.cookie(REFRESH_COOKIE_NAME, refreshToken, {
+        httpOnly: true,
+        secure: isProduction,
+        sameSite: "lax",
+        path: "/",
+        maxAge: maxAgeSeconds * 1000,
+    });
+}
+function clearRefreshTokenCookie(res) {
+    const isProduction = process.env.NODE_ENV === "production";
+    res.clearCookie(REFRESH_COOKIE_NAME, {
+        httpOnly: true,
+        secure: isProduction,
+        sameSite: "lax",
+        path: "/",
+    });
+}
 let AuthController = class AuthController {
     authService;
     constructor(authService) {
         this.authService = authService;
     }
-    async register(dto) {
-        return this.authService.register(dto);
+    async register(dto, res) {
+        const result = await this.authService.register(dto);
+        setRefreshTokenCookie(res, result.refreshToken, result.refreshTokenExpiresInSeconds);
+        return result;
     }
-    async login(dto) {
-        return this.authService.login(dto);
+    async login(dto, res) {
+        const result = await this.authService.login(dto);
+        setRefreshTokenCookie(res, result.refreshToken, result.refreshTokenExpiresInSeconds);
+        return result;
     }
-    async refresh(dto) {
-        return this.authService.refresh(dto.refreshToken);
+    async refresh(dto, req, res) {
+        const token = dto?.refreshToken || req.cookies?.[REFRESH_COOKIE_NAME];
+        if (!token) {
+            throw new common_1.UnauthorizedException("Refresh token is required in body or cookie");
+        }
+        const result = await this.authService.refresh(token);
+        setRefreshTokenCookie(res, result.refreshToken, result.refreshTokenExpiresInSeconds);
+        return result;
     }
-    async logout(dto) {
-        return this.authService.logout(dto.refreshToken);
+    async logout(dto, req, res) {
+        const token = dto?.refreshToken || req.cookies?.[REFRESH_COOKIE_NAME];
+        if (token) {
+            await this.authService.logout(token);
+        }
+        clearRefreshTokenCookie(res);
+        return { success: true };
     }
     getProfile(user) {
         return {
@@ -56,8 +91,9 @@ __decorate([
     (0, swagger_1.ApiOperation)({ summary: "Register a new user account" }),
     (0, swagger_1.ApiResponse)({ status: 201, description: "Account created successfully" }),
     __param(0, (0, common_1.Body)()),
+    __param(1, (0, common_1.Res)({ passthrough: true })),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [register_dto_1.RegisterDto]),
+    __metadata("design:paramtypes", [register_dto_1.RegisterDto, Object]),
     __metadata("design:returntype", Promise)
 ], AuthController.prototype, "register", null);
 __decorate([
@@ -67,8 +103,9 @@ __decorate([
     (0, swagger_1.ApiOperation)({ summary: "Authenticate with email or phone and password" }),
     (0, swagger_1.ApiResponse)({ status: 200, description: "Authentication successful" }),
     __param(0, (0, common_1.Body)()),
+    __param(1, (0, common_1.Res)({ passthrough: true })),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [login_dto_1.LoginDto]),
+    __metadata("design:paramtypes", [login_dto_1.LoginDto, Object]),
     __metadata("design:returntype", Promise)
 ], AuthController.prototype, "login", null);
 __decorate([
@@ -78,19 +115,22 @@ __decorate([
     (0, swagger_1.ApiOperation)({ summary: "Rotate and refresh JWT access token" }),
     (0, swagger_1.ApiResponse)({ status: 200, description: "Tokens refreshed successfully" }),
     __param(0, (0, common_1.Body)()),
+    __param(1, (0, common_1.Req)()),
+    __param(2, (0, common_1.Res)({ passthrough: true })),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [login_dto_1.RefreshTokenDto]),
+    __metadata("design:paramtypes", [login_dto_1.RefreshTokenDto, Object, Object]),
     __metadata("design:returntype", Promise)
 ], AuthController.prototype, "refresh", null);
 __decorate([
+    (0, roles_decorator_1.Public)(),
     (0, common_1.Post)("logout"),
-    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard),
-    (0, swagger_1.ApiBearerAuth)(),
     (0, common_1.HttpCode)(common_1.HttpStatus.OK),
     (0, swagger_1.ApiOperation)({ summary: "Revoke active refresh token session" }),
     __param(0, (0, common_1.Body)()),
+    __param(1, (0, common_1.Req)()),
+    __param(2, (0, common_1.Res)({ passthrough: true })),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [login_dto_1.RefreshTokenDto]),
+    __metadata("design:paramtypes", [login_dto_1.RefreshTokenDto, Object, Object]),
     __metadata("design:returntype", Promise)
 ], AuthController.prototype, "logout", null);
 __decorate([

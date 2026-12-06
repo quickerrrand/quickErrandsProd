@@ -2,6 +2,8 @@ import { notFound } from "next/navigation";
 import { findPharmacy, pharmacies } from "@/features/pharmacy/catalog";
 import { PharmacyStorefront } from "@/features/pharmacy/pharmacy-storefront";
 
+export const instant = false;
+
 export function generateStaticParams() {
   return pharmacies.map((pharmacy) => ({ slug: pharmacy.slug }));
 }

@@ -45,12 +45,15 @@ export function determineCheckoutMode(
     };
   }
 
-  // 2. Pharmacy, regulated or non-food services require manual confirmation
-  if (isPharmacy || items.some((item) => item.regulated || item.service === "pharmacy")) {
+  // 2. Pharmacy, gas, regulated or non-food services require manual confirmation
+  if (isPharmacy || items.some((item) => item.regulated || item.service === "pharmacy" || item.service === "gas")) {
+    const isGas = items.some((item) => item.service === "gas");
     return {
       mode: "manual",
       isExpress: false,
-      reason: "Pharmacy and regulated items require manual specialist confirmation.",
+      reason: isGas
+        ? "Cooking gas cylinder refill requires authorized station & safety dispatch confirmation."
+        : "Pharmacy and regulated items require manual specialist confirmation.",
       actionLabel: "Submit order request",
     };
   }

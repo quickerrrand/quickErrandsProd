@@ -29,6 +29,7 @@ import {
 import { useBuyerDemo } from "@/features/buyer-state/buyer-demo-provider";
 import { formatNaira } from "@/lib/buyer/format";
 import { routes } from "@/lib/routes";
+import { orderApi, getStoredToken } from "@/lib/api";
 
 type RequestKind = "package" | "errand";
 
@@ -123,7 +124,7 @@ export function ServiceRequestForm({ kind }: { kind: RequestKind }) {
     return details.totalMinor + scheduleFee;
   }, [details.totalMinor, timing]);
 
-  function submit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const validationError = validateServiceRequest({
       description,
@@ -138,7 +139,45 @@ export function ServiceRequestForm({ kind }: { kind: RequestKind }) {
       requestAnimationFrame(() => errorRef.current?.focus());
       return;
     }
-    const orderId = createOrder({
+
+    const token = typeof window !== "undefined" ? getStoredToken() : null;
+    let backendOrderId: string | undefined;
+
+    if (token && process.env.NODE_ENV !== "test") {
+      try {
+        const backendRes = await orderApi.createOrder({
+          campusId: "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7d01",
+          serviceType: kind === "package" ? "SEND_PACKAGE" : "CUSTOM_ERRAND",
+          checkoutMode: "MANUAL",
+          fulfillmentMode: "DELIVERY",
+          pickupAddressText: pickup.trim(),
+          dropoffAddressText: dropoff.trim(),
+          pickupLatitude: pickupCoords?.lat || 11.152,
+          pickupLongitude: pickupCoords?.lng || 7.649,
+          dropoffLatitude: dropoffCoords?.lat || 11.155,
+          dropoffLongitude: dropoffCoords?.lng || 7.647,
+          packagingFeeKobo: 0,
+          tipKobo: 0,
+          items: [
+            {
+              name: `${kind === "package" ? "Package Delivery" : "Custom Errand"}: ${description.trim()}`,
+              quantity: 1,
+              unitPriceKobo: 0,
+            },
+          ],
+        });
+        backendOrderId = backendRes.id;
+        try {
+          await orderApi.simulatePayment(backendOrderId);
+        } catch (payErr) {
+          console.warn("Errand payment simulation notice:", payErr);
+        }
+      } catch (err) {
+        console.warn("Backend errand order creation notice:", err);
+      }
+    }
+
+    const orderData = {
       service: kind,
       title:
         kind === "package" ? `Send ${description.trim()}` : description.trim(),
@@ -147,7 +186,10 @@ export function ServiceRequestForm({ kind }: { kind: RequestKind }) {
         timing === "scheduled"
           ? new Date(schedule).toLocaleString()
           : undefined,
-    });
+    };
+    const orderId = backendOrderId
+      ? createOrder(orderData, false, backendOrderId)
+      : createOrder(orderData);
     router.push(routes.order(orderId));
   }
 

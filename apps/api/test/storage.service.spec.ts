@@ -71,4 +71,40 @@ describe("StorageService", () => {
     expect(result.publicUrl).toBeUndefined();
     expect(result.fileKey).toMatch(/^runners\/[a-f0-9-]+-id_card\.pdf$/);
   });
+
+  it("should generate valid ImageKit client upload authentication parameters", () => {
+    const auth = storageService.getImageKitAuth();
+    expect(auth).toHaveProperty("token");
+    expect(auth).toHaveProperty("expire");
+    expect(auth).toHaveProperty("signature");
+    expect(auth).toHaveProperty("publicKey");
+    expect(auth).toHaveProperty("urlEndpoint");
+    expect(typeof auth.token).toBe("string");
+    expect(typeof auth.expire).toBe("number");
+    expect(typeof auth.signature).toBe("string");
+  });
+
+  it("should upload file directly to ImageKit when requested", async () => {
+    const mockUploadResponse = {
+      fileId: "file_ik_123",
+      name: "banner.jpg",
+      url: "https://ik.imagekit.io/quickerrand/vendors/banner.jpg",
+      thumbnailUrl: "https://ik.imagekit.io/quickerrand/tr:n-media_library_thumbnail/vendors/banner.jpg",
+      filePath: "/vendors/banner.jpg",
+      fileType: "image",
+      size: 102400,
+    };
+
+    vi.spyOn((storageService as any).imageKit, "upload").mockResolvedValue(mockUploadResponse as any);
+
+    const res = await storageService.uploadToImageKit({
+      file: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+      fileName: "banner.png",
+      folder: "/quickerrand/vendors",
+    });
+
+    expect(res.fileId).toBe("file_ik_123");
+    expect(res.url).toContain("https://ik.imagekit.io");
+    expect(res.filePath).toBe("/vendors/banner.jpg");
+  });
 });

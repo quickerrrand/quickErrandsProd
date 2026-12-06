@@ -44,6 +44,12 @@ export class FulfillmentJob {
   @Column({ name: "delivery_pin_hash", type: "varchar", length: 255, nullable: true })
   deliveryPinHash?: string;
 
+  @Column({ name: "pickup_pin", type: "varchar", length: 8, nullable: true })
+  pickupPin?: string;
+
+  @Column({ name: "delivery_pin", type: "varchar", length: 8, nullable: true })
+  deliveryPin?: string;
+
   @VersionColumn()
   version!: number;
 

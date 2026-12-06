@@ -11,8 +11,10 @@
     "test:web": "pnpm --filter @quickerrand/web test",
     "dev:api": "pnpm --filter @quickerrand/api dev",
     "build:api": "pnpm --filter @quickerrand/api build",
+    "start:api": "pnpm --filter @quickerrand/api start:prod",
     "lint:api": "pnpm --filter @quickerrand/api lint",
     "typecheck:api": "pnpm --filter @quickerrand/api typecheck",
-    "test:api": "pnpm --filter @quickerrand/api test"
+    "test:api": "pnpm --filter @quickerrand/api test",
+    "seed:api": "pnpm --filter @quickerrand/api seed"
   }
 }

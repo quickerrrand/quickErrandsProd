@@ -19,6 +19,7 @@ const dispatch_service_1 = require("./dispatch.service");
 const dispatch_dto_1 = require("./dto/dispatch.dto");
 const jwt_auth_guard_1 = require("../../common/guards/jwt-auth.guard");
 const current_user_decorator_1 = require("../../common/decorators/current-user.decorator");
+const public_decorator_1 = require("../../common/decorators/public.decorator");
 const runner_service_1 = require("../runners/runner.service");
 let DispatchController = class DispatchController {
     dispatchService;
@@ -26,6 +27,11 @@ let DispatchController = class DispatchController {
     constructor(dispatchService, runnerService) {
         this.dispatchService = dispatchService;
         this.runnerService = runnerService;
+    }
+    async checkCapacity(query) {
+        const lat = query.latitude ?? 11.152;
+        const lng = query.longitude ?? 7.649;
+        return this.dispatchService.checkCapacity(query.campusId, lat, lng, query.serviceType);
     }
     async initiateDispatch(orderId) {
         return this.dispatchService.initiateDispatch(orderId);
@@ -42,11 +48,29 @@ let DispatchController = class DispatchController {
         const runner = await this.runnerService.getProfile(accountId);
         return this.dispatchService.verifyDeliveryPin(runner.id, jobId, dto.pin);
     }
+    async getMyOffers(accountId) {
+        const runner = await this.runnerService.getProfile(accountId);
+        return this.dispatchService.listOffersForRunner(runner.id);
+    }
+    async getMyActiveAssignment(accountId) {
+        const runner = await this.runnerService.getProfile(accountId);
+        return this.dispatchService.getActiveAssignmentForRunner(runner.id);
+    }
     async getJob(orderId) {
         return this.dispatchService.getJobByOrderId(orderId);
     }
 };
 exports.DispatchController = DispatchController;
+__decorate([
+    (0, common_1.Get)("capacity"),
+    (0, public_decorator_1.Public)(),
+    (0, swagger_1.ApiOperation)({ summary: "Check live runner availability and delivery capacity" }),
+    (0, swagger_1.ApiResponse)({ status: 200, description: "Runner capacity details" }),
+    __param(0, (0, common_1.Query)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [dispatch_dto_1.CheckCapacityDto]),
+    __metadata("design:returntype", Promise)
+], DispatchController.prototype, "checkCapacity", null);
 __decorate([
     (0, common_1.Post)("orders/:orderId/initiate"),
     (0, swagger_1.ApiOperation)({ summary: "Initiate dispatch matching for a confirmed order" }),
@@ -89,6 +113,22 @@ __decorate([
     __metadata("design:paramtypes", [String, String, dispatch_dto_1.VerifyPinDto]),
     __metadata("design:returntype", Promise)
 ], DispatchController.prototype, "verifyDelivery", null);
+__decorate([
+    (0, common_1.Get)("offers/me"),
+    (0, swagger_1.ApiOperation)({ summary: "Get current pending dispatch offers for the logged in runner" }),
+    __param(0, (0, current_user_decorator_1.CurrentUser)("id")),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String]),
+    __metadata("design:returntype", Promise)
+], DispatchController.prototype, "getMyOffers", null);
+__decorate([
+    (0, common_1.Get)("assignments/me"),
+    (0, swagger_1.ApiOperation)({ summary: "Get currently active claimed delivery assignment for the logged in runner" }),
+    __param(0, (0, current_user_decorator_1.CurrentUser)("id")),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String]),
+    __metadata("design:returntype", Promise)
+], DispatchController.prototype, "getMyActiveAssignment", null);
 __decorate([
     (0, common_1.Get)("orders/:orderId/job"),
     (0, swagger_1.ApiOperation)({ summary: "Get fulfillment job and assigned runner details" }),

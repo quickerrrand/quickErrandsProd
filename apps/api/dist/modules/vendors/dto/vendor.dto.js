@@ -24,6 +24,7 @@ class CreateVendorDto {
     phone;
     logoUrl;
     bannerUrl;
+    autoAcceptOrders;
 }
 exports.CreateVendorDto = CreateVendorDto;
 __decorate([
@@ -83,6 +84,11 @@ __decorate([
     (0, class_validator_1.IsOptional)(),
     __metadata("design:type", String)
 ], CreateVendorDto.prototype, "bannerUrl", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ example: false }),
+    (0, class_validator_1.IsOptional)(),
+    __metadata("design:type", Boolean)
+], CreateVendorDto.prototype, "autoAcceptOrders", void 0);
 class UpdateVendorDto {
     name;
     description;
@@ -93,6 +99,7 @@ class UpdateVendorDto {
     logoUrl;
     bannerUrl;
     isOpen;
+    autoAcceptOrders;
 }
 exports.UpdateVendorDto = UpdateVendorDto;
 __decorate([
@@ -148,6 +155,11 @@ __decorate([
     (0, class_validator_1.IsOptional)(),
     __metadata("design:type", Boolean)
 ], UpdateVendorDto.prototype, "isOpen", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ example: true }),
+    (0, class_validator_1.IsOptional)(),
+    __metadata("design:type", Boolean)
+], UpdateVendorDto.prototype, "autoAcceptOrders", void 0);
 class VendorHoursItemDto {
     dayOfWeek;
     openTime;

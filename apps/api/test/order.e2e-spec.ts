@@ -73,6 +73,7 @@ describe("Order & Deferred Payment Simulation E2E", () => {
         latitude: 11.152,
         longitude: 7.649,
         phone: "+2348011223344",
+        autoAcceptOrders: true,
       });
     vendorId = vendorRes.body.id;
 
@@ -102,6 +103,7 @@ describe("Order & Deferred Payment Simulation E2E", () => {
         campusId,
         vendorId,
         serviceType: "FOOD_AND_DRINKS",
+        checkoutMode: "EXPRESS",
         pickupAddressText: "Food Court, Samaru Campus",
         dropoffAddressText: "Room 10, Danfodio Hall, Samaru",
         pickupLatitude: 11.152,

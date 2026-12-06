@@ -11,6 +11,7 @@ export interface AuthTokensResult {
     accessToken: string;
     refreshToken: string;
     expiresInSeconds: number;
+    refreshTokenExpiresInSeconds: number;
     user: {
         id: string;
         email: string;
@@ -27,6 +28,9 @@ export declare class AuthService {
     private readonly jwtService;
     private readonly configService;
     private readonly redisClient;
+    private readonly DEFAULT_REFRESH_TTL;
+    private readonly ADMIN_REFRESH_TTL;
+    private readonly GRACE_PERIOD_SECONDS;
     constructor(accountRepo: Repository<Account>, roleRepo: Repository<AccountRole>, passwordService: PasswordService, jwtService: JwtService, configService: ConfigService, redisClient: Redis);
     register(dto: RegisterDto): Promise<AuthTokensResult>;
     login(dto: LoginDto): Promise<AuthTokensResult>;
@@ -34,5 +38,6 @@ export declare class AuthService {
     logout(refreshToken: string): Promise<{
         success: boolean;
     }>;
+    revokeAllSessions(accountId: string): Promise<void>;
     private generateTokens;
 }

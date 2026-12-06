@@ -17,8 +17,15 @@ import { TextInput } from "@/components/ui/form-field";
 import { StatusPill } from "@/components/ui/status-pill";
 import { useBuyerDemo } from "@/features/buyer-state/buyer-demo-provider";
 import { formatNaira } from "@/lib/buyer/format";
-import type { Conversation } from "@/lib/buyer/types";
+import type { Conversation, ChatMessage } from "@/lib/buyer/types";
 import { routes } from "@/lib/routes";
+import {
+  chatApi,
+  inquiryApi,
+  mergeAndDeduplicateMessages,
+  type BackendChatMessageDto,
+  type LocalOrderChatMessage,
+} from "@/lib/api";
 
 type ChatFilter = "all" | Conversation["type"];
 export function MessagesScreen() {
@@ -26,6 +33,26 @@ export function MessagesScreen() {
   const requestedConversation = useSyncExternalStore(
     () => () => undefined,
     () => new URLSearchParams(window.location.search).get("conversation") ?? "",
+    () => "",
+  );
+  const requestedOrderId = useSyncExternalStore(
+    () => () => undefined,
+    () => new URLSearchParams(window.location.search).get("orderId") ?? "",
+    () => "",
+  );
+  const requestedVendorId = useSyncExternalStore(
+    () => () => undefined,
+    () => new URLSearchParams(window.location.search).get("vendorId") ?? "",
+    () => "",
+  );
+  const requestedVendorName = useSyncExternalStore(
+    () => () => undefined,
+    () => new URLSearchParams(window.location.search).get("vendorName") ?? "",
+    () => "",
+  );
+  const requestedVendorKind = useSyncExternalStore(
+    () => () => undefined,
+    () => new URLSearchParams(window.location.search).get("vendorKind") ?? "",
     () => "",
   );
   const normalizedRequest =
@@ -46,6 +73,104 @@ export function MessagesScreen() {
   const [notice, setNotice] = useState("");
   const chatHeadingRef = useRef<HTMLHeadingElement>(null);
   const lastConversationTrigger = useRef<HTMLButtonElement>(null);
+
+  // Auto-register runner / order / vendor inquiry conversation if not present in initial demo state
+  useEffect(() => {
+    if (!normalizedRequest) return;
+    const exists = state.conversations.some((item) => item.id === normalizedRequest);
+    if (!exists) {
+      const isRunner = normalizedRequest.startsWith("runner-");
+      const isInquiry = normalizedRequest.startsWith("inquiry-");
+      const order = state.orders.find(
+        (o) => o.id === requestedOrderId || normalizedRequest.includes(o.id),
+      );
+
+      const title = isInquiry
+        ? requestedVendorName || "Store Partner"
+        : isRunner
+        ? order?.runner?.name || "Assigned Runner"
+        : order?.vendor || "Vendor Partner";
+
+      const subtitle = isInquiry
+        ? requestedVendorKind === "food"
+          ? "Menu & dish inquiry"
+          : "Store & product inquiry"
+        : order
+        ? `Order #${order.id.slice(0, 10)} · Direct communication`
+        : isRunner
+        ? "Assigned campus delivery runner"
+        : "Store partner communication";
+
+      const runnerIntro = order?.runner?.name
+        ? `Hello! I'm ${order.runner.name}, your assigned QuickErrand runner. I'm handling your order delivery.`
+        : "Hello! I'm your assigned QuickErrand runner for this order. Feel free to send any delivery instructions here.";
+
+      const inquiryIntro =
+        requestedVendorKind === "food"
+          ? "Hello! Ask us about menu availability, custom dishes, or unlisted meals. We can send you a structured quote right here."
+          : "Hello! Ask us about product availability or unlisted items. We can send you a structured quote right here.";
+
+      const existingInquiry = isInquiry
+        ? inquiryApi.getInquiryByConversation(normalizedRequest)
+        : null;
+
+      const initialMessages: ChatMessage[] = existingInquiry?.messages?.length
+        ? existingInquiry.messages.map((m) => ({
+            id: m.id,
+            sender: m.author,
+            body: m.body,
+            sentAt: m.createdAt,
+          }))
+        : [
+            {
+              id: `welcome-${normalizedRequest}`,
+              sender: isRunner ? "runner" : "vendor",
+              body: isInquiry ? inquiryIntro : isRunner ? runnerIntro : `Hello! We are processing order #${order?.id.slice(0, 8) || ""}. Feel free to message us with any questions.`,
+              sentAt: new Date().toISOString(),
+            },
+          ];
+
+      const initialQuote = existingInquiry?.quote
+        ? {
+            id: existingInquiry.id,
+            itemName: existingInquiry.quote.item,
+            vendorId: existingInquiry.businessId,
+            vendorName: existingInquiry.vendorName || title,
+            quantity: existingInquiry.quote.quantity,
+            unitPriceMinor: existingInquiry.quote.priceMinor,
+            image: "/images/catalog/mamat-jollof.webp",
+            expiresAt: existingInquiry.quote.expiresAt,
+            status: (existingInquiry.quote.status || "pending") as "pending" | "approved",
+          }
+        : undefined;
+
+      const newConversation: Conversation = {
+        id: normalizedRequest,
+        type: isRunner ? "runner" : "vendor",
+        title,
+        subtitle,
+        unread: false,
+        orderId: order?.id || requestedOrderId || undefined,
+        messages: initialMessages,
+        quote: initialQuote,
+      };
+      dispatch({ type: "ENSURE_CONVERSATION", conversation: newConversation });
+      setSelectedId(normalizedRequest);
+    } else if (!selectedId) {
+      setSelectedId(normalizedRequest);
+    }
+  }, [
+    normalizedRequest,
+    requestedOrderId,
+    requestedVendorId,
+    requestedVendorName,
+    requestedVendorKind,
+    state.conversations,
+    state.orders,
+    dispatch,
+    selectedId,
+  ]);
+
   const conversations = useMemo(
     () =>
       state.conversations.filter(
@@ -59,19 +184,288 @@ export function MessagesScreen() {
   );
   const active =
     state.conversations.find(
-      (item) => item.id === (selectedId || validRequest),
+      (item) => item.id === (selectedId || normalizedRequest || validRequest),
     ) ?? conversations[0];
   const showMobileChat =
-    mobileChat || (Boolean(validRequest) && !dismissedDeepLink);
+    mobileChat || (Boolean(validRequest || normalizedRequest) && !dismissedDeepLink);
+
+  const { effectiveOrderId, effectiveAliasId } = useMemo(() => {
+    let orderId = active?.orderId;
+    if (!orderId && active?.id.startsWith("runner-order-")) {
+      orderId = active.id.replace("runner-order-", "");
+    }
+    if (!orderId && active?.id === "conversation-runner") {
+      const orderWithRunner = state.orders.find(
+        (o) => o.runner || o.service === "package" || o.status === "active",
+      );
+      orderId = orderWithRunner?.id;
+    }
+
+    const orderObj = state.orders.find(
+      (o) => o.id === orderId || o.vendorConversationId === active?.id,
+    );
+    const aliasId = orderObj?.id !== orderId ? orderObj?.id : undefined;
+
+    return {
+      effectiveOrderId: orderId || orderObj?.id,
+      effectiveAliasId: aliasId,
+    };
+  }, [active?.orderId, active?.id, state.orders]);
+
+  const activeId = active?.id;
+  const activeMessagesRef = useRef(active?.messages);
+  activeMessagesRef.current = active?.messages;
+  const activeQuoteRef = useRef(active?.quote);
+  activeQuoteRef.current = active?.quote;
+
+  // Sync with local storage, real-time events and backend API
+  useEffect(() => {
+    if (!effectiveOrderId || !activeId) return;
+
+    let isMounted = true;
+    const sync = async () => {
+      // 1. Sync from local storage
+      const localMsgs = chatApi.getLocalMessages(effectiveOrderId, effectiveAliasId);
+
+      // 2. Sync from backend if UUID order
+      let backendMsgs: BackendChatMessageDto[] = [];
+      const targetBackendId =
+        effectiveOrderId && effectiveOrderId.includes("-") && effectiveOrderId.length > 20
+          ? effectiveOrderId
+          : effectiveAliasId && effectiveAliasId.includes("-") && effectiveAliasId.length > 20
+          ? effectiveAliasId
+          : null;
+
+      if (targetBackendId) {
+        try {
+          backendMsgs = await chatApi.getMessages(targetBackendId);
+        } catch {
+          // quiet fallback
+        }
+      }
+
+      if (!isMounted) return;
+
+      const currentActiveMsgs: LocalOrderChatMessage[] = (
+        activeMessagesRef.current || []
+      ).map((m) => ({
+        id: m.id,
+        sender: m.sender === "runner" ? "runner" : "buyer",
+        body: m.body,
+        sentAt: m.sentAt,
+      }));
+
+      const combinedLocal = [...currentActiveMsgs, ...localMsgs];
+      const merged = mergeAndDeduplicateMessages(combinedLocal, backendMsgs, "buyer");
+
+      const existing = activeMessagesRef.current || [];
+      const hasChanged =
+        merged.length !== existing.length ||
+        merged.some(
+          (m, idx) =>
+            m.id !== existing[idx]?.id ||
+            m.body !== existing[idx]?.body ||
+            m.sender !== existing[idx]?.sender,
+        );
+
+      if (hasChanged && isMounted) {
+        dispatch({
+          type: "SYNC_CONVERSATION_MESSAGES",
+          conversationId: activeId,
+          messages: merged,
+        });
+      }
+    };
+
+    sync();
+    const interval = setInterval(sync, 2500);
+
+    const onChatUpdate = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (
+        !detail ||
+        detail.orderId === effectiveOrderId ||
+        detail.aliasOrderId === effectiveOrderId ||
+        (effectiveAliasId &&
+          (detail.orderId === effectiveAliasId || detail.aliasOrderId === effectiveAliasId))
+      ) {
+        sync();
+      }
+    };
+    window.addEventListener("quickerrand_chat_updated", onChatUpdate);
+
+    return () => {
+      isMounted = false;
+      clearInterval(interval);
+      window.removeEventListener("quickerrand_chat_updated", onChatUpdate);
+    };
+  }, [effectiveOrderId, effectiveAliasId, activeId, dispatch]);
+
+  // Two-way real-time synchronization for storefront inquiries and structured quotes
+  useEffect(() => {
+    if (!activeId) return;
+    const isVendorInquiry =
+      activeId.startsWith("inquiry-") ||
+      activeId === "conversation-store" ||
+      activeId === "conversation-mamat";
+
+    if (!isVendorInquiry) return;
+
+    let isMounted = true;
+    let isFetching = false;
+
+    const syncFromLocal = () => {
+      if (!isMounted) return;
+      const inq = inquiryApi.getInquiryByConversation(activeId);
+      if (!inq) return;
+
+      const existingMessages = activeMessagesRef.current;
+      const mappedMessages: ChatMessage[] = (inq.messages || []).map((m) => ({
+        id: m.id,
+        sender: m.author,
+        body: m.body,
+        sentAt: m.createdAt,
+      }));
+
+      // Preserve welcome message if present
+      const firstWelcome = existingMessages.find((m) => m.id.startsWith("welcome-"));
+      const combined =
+        firstWelcome && !mappedMessages.some((m) => m.id === firstWelcome.id)
+          ? [firstWelcome, ...mappedMessages]
+          : mappedMessages;
+
+      const activeQuote = inq.quote
+        ? {
+            id: inq.id,
+            itemName: inq.quote.item,
+            vendorId: inq.businessId,
+            vendorName: inq.vendorName || "Store Partner",
+            quantity: inq.quote.quantity,
+            unitPriceMinor: inq.quote.priceMinor,
+            image: "/images/catalog/mamat-jollof.webp",
+            expiresAt: inq.quote.expiresAt,
+            status: (inq.quote.status || "pending") as "pending" | "approved",
+          }
+        : undefined;
+
+      const existingQuote = activeQuoteRef.current;
+      const quoteChanged =
+        Boolean(activeQuote) !== Boolean(existingQuote) ||
+        (activeQuote &&
+          existingQuote &&
+          (activeQuote.itemName !== existingQuote.itemName ||
+            activeQuote.quantity !== existingQuote.quantity ||
+            activeQuote.unitPriceMinor !== existingQuote.unitPriceMinor ||
+            activeQuote.expiresAt !== existingQuote.expiresAt ||
+            activeQuote.status !== existingQuote.status));
+
+      const hasChanged =
+        combined.length !== existingMessages.length ||
+        quoteChanged ||
+        combined.some(
+          (m, idx) =>
+            m.id !== existingMessages[idx]?.id ||
+            m.body !== existingMessages[idx]?.body ||
+            m.sender !== existingMessages[idx]?.sender,
+        );
+
+      if (hasChanged && isMounted) {
+        dispatch({
+          type: "SYNC_CONVERSATION_MESSAGES",
+          conversationId: activeId,
+          messages: combined,
+          quote: activeQuote,
+        });
+      }
+    };
+
+    const fetchFromNetwork = async () => {
+      if (!isMounted || isFetching) return;
+      isFetching = true;
+      try {
+        await inquiryApi.syncConversationInquiry(activeId);
+      } catch {
+        // silent
+      } finally {
+        isFetching = false;
+      }
+    };
+
+    syncFromLocal();
+    fetchFromNetwork();
+    window.addEventListener("quickerrand_inquiry_updated", syncFromLocal);
+    const interval = setInterval(fetchFromNetwork, 5000);
+
+    return () => {
+      isMounted = false;
+      clearInterval(interval);
+      window.removeEventListener("quickerrand_inquiry_updated", syncFromLocal);
+    };
+  }, [activeId, dispatch]);
+
   useEffect(() => {
     if (showMobileChat) chatHeadingRef.current?.focus();
   }, [showMobileChat, selectedId, validRequest]);
-  function submit(e: FormEvent) {
+
+  async function submit(e: FormEvent) {
     e.preventDefault();
     if (!active || !draft.trim()) return;
-    sendMessage(active.id, draft.trim());
+    const text = draft.trim();
+    const msgId = `buyer-msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const sentAt = new Date().toISOString();
+
+    sendMessage(active.id, text);
     setNotice("Message sent.");
     setDraft("");
+
+    if (
+      active.type === "vendor" ||
+      active.id.startsWith("inquiry-") ||
+      active.id.startsWith("conversation-")
+    ) {
+      const vendorId =
+        requestedVendorId ||
+        active.id.replace("inquiry-", "").replace("conversation-", "");
+      const buyerName =
+        `${state.profile?.firstName || ""} ${state.profile?.lastName || ""}`.trim() ||
+        "Campus Student";
+      inquiryApi.recordBuyerMessage({
+        conversationId: active.id,
+        businessId: vendorId,
+        vendorName: active.title,
+        buyerName,
+        buyerEmail: state.profile?.email,
+        text,
+      });
+    }
+
+    if (effectiveOrderId) {
+      chatApi.saveLocalMessage(
+        effectiveOrderId,
+        {
+          id: msgId,
+          sender: "buyer",
+          body: text,
+          sentAt,
+        },
+        effectiveAliasId,
+      );
+
+      const targetBackendId =
+        effectiveOrderId.includes("-") && effectiveOrderId.length > 20
+          ? effectiveOrderId
+          : effectiveAliasId && effectiveAliasId.includes("-") && effectiveAliasId.length > 20
+          ? effectiveAliasId
+          : null;
+
+      if (targetBackendId) {
+        try {
+          await chatApi.sendMessage(targetBackendId, text);
+        } catch (err) {
+          console.warn("Backend chat error:", err);
+        }
+      }
+    }
   }
   function approve() {
     if (!active?.quote) return;
@@ -90,6 +484,7 @@ export function MessagesScreen() {
         options: ["Vendor quote"],
       },
     });
+    inquiryApi.markQuoteApproved(active.id);
     setNotice(`${active.quote.itemName} quote approved and added to cart.`);
   }
   return (

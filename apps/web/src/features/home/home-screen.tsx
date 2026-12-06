@@ -43,9 +43,14 @@ const tones = {
   slate: "bg-surface-subtle text-text-muted",
 };
 const vendorSlugs: Record<string, string> = {
-  mamat: "mamat-kitchen",
-  samaru: "samaru-provisions",
+  mamat: "mama-iya-delicacies",
+  samaru: "samaru-fresh-mart",
   shawarma: "campus-shawarma",
+};
+const demoRunnerImages: Record<string, string> = {
+  sulaiman: "/images/runners/runner-1.svg",
+  habib: "/images/runners/runner-2.svg",
+  daniel: "/images/runners/runner-3.svg",
 };
 const money = (minor: number) =>
   new Intl.NumberFormat("en-NG", {
@@ -322,7 +327,7 @@ export function HomeScreen({ data }: { data: HomeData }) {
                   className="flex items-center gap-3 rounded-card border border-border bg-surface p-4"
                 >
                   <Image
-                    src={r.image}
+                    src={demoRunnerImages[r.id] ?? r.image}
                     alt={`Portrait of ${r.name}, a fictional demo runner`}
                     width={56}
                     height={56}

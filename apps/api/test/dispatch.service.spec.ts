@@ -33,6 +33,7 @@ describe("DispatchService (Atomic Matching & PIN Verification)", () => {
       findOne: vi.fn(),
       save: vi.fn(),
       create: vi.fn(),
+      count: vi.fn().mockResolvedValue(0),
     };
     orderRepo = {
       findOne: vi.fn(),
@@ -184,5 +185,44 @@ describe("DispatchService (Atomic Matching & PIN Verification)", () => {
     await expect(
       dispatchService.verifyDeliveryPin("runner-1", "job-1", "0000"),
     ).rejects.toThrow(BadRequestException);
+  });
+
+  describe("checkCapacity", () => {
+    it("returns available: false when no runners are online within radius", async () => {
+      (runnerService.findAvailableRunners as any).mockResolvedValue([]);
+
+      const result = await dispatchService.checkCapacity("campus-1", 11.152, 7.649);
+
+      expect(result.available).toBe(false);
+      expect(result.eligibleRunnersCount).toBe(0);
+      expect(result.estimatedPickupMinutes).toBe(0);
+    });
+
+    it("returns available: true when active runners have capacity", async () => {
+      (runnerService.findAvailableRunners as any).mockResolvedValue([
+        { id: "runner-1", isGasEligible: false },
+        { id: "runner-2", isGasEligible: false },
+      ]);
+      (assignmentRepo.count as any).mockResolvedValue(0);
+
+      const result = await dispatchService.checkCapacity("campus-1", 11.152, 7.649);
+
+      expect(result.available).toBe(true);
+      expect(result.eligibleRunnersCount).toBe(2);
+      expect(result.estimatedPickupMinutes).toBe(10);
+    });
+
+    it("returns available: false when all candidate runners are at max capacity", async () => {
+      (runnerService.findAvailableRunners as any).mockResolvedValue([
+        { id: "runner-1", isGasEligible: false },
+      ]);
+      // Runner already has 2 active assignments
+      (assignmentRepo.count as any).mockResolvedValue(2);
+
+      const result = await dispatchService.checkCapacity("campus-1", 11.152, 7.649);
+
+      expect(result.available).toBe(false);
+      expect(result.eligibleRunnersCount).toBe(0);
+    });
   });
 });

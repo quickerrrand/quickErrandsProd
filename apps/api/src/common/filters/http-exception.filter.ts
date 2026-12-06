@@ -47,6 +47,9 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       }
     } else {
       this.logger.error("Unhandled exception caught:", exception);
+      if (process.env.NODE_ENV !== "production") {
+        details = (exception as any)?.message || String(exception);
+      }
     }
 
     const payload: ErrorResponseEnvelope = {

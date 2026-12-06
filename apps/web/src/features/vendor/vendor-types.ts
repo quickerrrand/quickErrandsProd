@@ -16,6 +16,7 @@ export type VendorOrderStatus =
   | "Ready for return"
   | "Ready for pickup"
   | "In fulfilment"
+  | "In transit"
   | "Completed"
   | "Cancelled"
   | "Expired"
@@ -160,6 +161,21 @@ export interface VendorOrder {
     | "stock_unavailable"
     | "refund_pending";
   checkoutMode?: "express" | "manual";
+  orderNumber?: string;
+  rawStatus?: string;
+  pickupHandoverComplete?: boolean;
+  pickupPin?: string;
+  deliveryPin?: string;
+  runner?: {
+    id: string;
+    name: string;
+    vehicle?: string;
+    phone?: string;
+    status?: string;
+    jobStatus?: string;
+    eta?: string;
+    rating?: number;
+  } | null;
 }
 
 export interface VendorQuote {
@@ -167,6 +183,7 @@ export interface VendorQuote {
   quantity: number;
   priceMinor: number;
   expiresAt: string;
+  status?: "pending" | "approved";
 }
 
 export interface VendorInquiry {

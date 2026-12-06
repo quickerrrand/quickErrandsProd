@@ -76,6 +76,7 @@ __decorate([
 ], ToggleOnlineStatusDto.prototype, "isOnline", void 0);
 class SetGasEligibilityDto {
     isEligible;
+    note;
 }
 exports.SetGasEligibilityDto = SetGasEligibilityDto;
 __decorate([
@@ -83,8 +84,15 @@ __decorate([
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], SetGasEligibilityDto.prototype, "isEligible", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ example: "Certified safety equipment verified" }),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsOptional)(),
+    __metadata("design:type", String)
+], SetGasEligibilityDto.prototype, "note", void 0);
 class UpdateRunnerStatusDto {
     status;
+    note;
 }
 exports.UpdateRunnerStatusDto = UpdateRunnerStatusDto;
 __decorate([
@@ -93,4 +101,10 @@ __decorate([
     (0, class_validator_1.IsNotEmpty)(),
     __metadata("design:type", Object)
 ], UpdateRunnerStatusDto.prototype, "status", void 0);
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ example: "Onboarding documents verified" }),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsOptional)(),
+    __metadata("design:type", String)
+], UpdateRunnerStatusDto.prototype, "note", void 0);
 //# sourceMappingURL=runner.dto.js.map

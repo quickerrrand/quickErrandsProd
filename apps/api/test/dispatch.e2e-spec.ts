@@ -99,6 +99,7 @@ describe("Dispatch Engine, Atomic Matching & PIN Verification E2E", () => {
         latitude: 11.154,
         longitude: 7.653,
         phone: "+2348011223399",
+        autoAcceptOrders: true,
       });
     vendorId = storeRes.body.id;
 
@@ -198,6 +199,7 @@ describe("Dispatch Engine, Atomic Matching & PIN Verification E2E", () => {
         campusId,
         vendorId,
         serviceType: "FOOD_AND_DRINKS",
+        checkoutMode: "EXPRESS",
         pickupAddressText: "Near Gym, Samaru Campus",
         dropoffAddressText: "Ribadu Hall Room 4",
         pickupLatitude: 11.154,
@@ -255,6 +257,16 @@ describe("Dispatch Engine, Atomic Matching & PIN Verification E2E", () => {
 
     expect(res.body.assignment.status).toBe("ACCEPTED");
     expect(res.body.job.status).toBe("RUNNER_ASSIGNED");
+
+    // Order status should now be updated to RUNNER_ASSIGNED with runner details attached
+    const orderRes = await request(app.getHttpServer())
+      .get(`/api/v1/orders/${orderId}`)
+      .set("Authorization", `Bearer ${buyerToken}`)
+      .expect(200);
+
+    expect(orderRes.body.status).toBe("RUNNER_ASSIGNED");
+    expect(orderRes.body.runner).toBeDefined();
+    expect(orderRes.body.runner.name).toBe("Runner I.");
   });
 
   it("Step 4: Atomic Single-Winner Invariant rejects re-claiming accepted offer with 409 Conflict", async () => {

@@ -12,6 +12,8 @@ import { CatalogItem } from "../../catalog/entities/catalog-item.entity";
 export enum VendorCategory {
   FOOD_AND_DRINKS = "FOOD_AND_DRINKS",
   GROCERIES_AND_SHOPS = "GROCERIES_AND_SHOPS",
+  PHARMACY = "PHARMACY",
+  COOKING_GAS = "COOKING_GAS",
 }
 
 @Entity("vendors")

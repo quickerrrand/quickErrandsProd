@@ -4,7 +4,7 @@ import {
   ForbiddenException,
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { Repository } from "typeorm";
+import { Repository, In } from "typeorm";
 import { ChatMessage } from "./entities/chat-message.entity";
 import { Order } from "../orders/entities/order.entity";
 import { RunnerAssignment, AssignmentStatus } from "../dispatch/entities/runner-assignment.entity";
@@ -38,7 +38,7 @@ export class ChatService {
       where: {
         job: { orderId },
         runner: { accountId: actorId },
-        status: AssignmentStatus.ACCEPTED,
+        status: In([AssignmentStatus.ACCEPTED, AssignmentStatus.COMPLETED]),
       },
       relations: ["job", "runner"],
     });
@@ -55,8 +55,13 @@ export class ChatService {
     orderId: string,
     text: string,
     attachmentUrl?: string,
-  ): Promise<ChatMessage> {
+  ): Promise<ChatMessage & { senderRole: "buyer" | "runner" | "vendor" }> {
     await this.validateParticipant(senderId, orderId);
+
+    const order = await this.orderRepo.findOne({
+      where: { id: orderId },
+      relations: ["vendor"],
+    });
 
     const msg = this.chatRepo.create({
       orderId,
@@ -66,16 +71,35 @@ export class ChatService {
       isRead: false,
     });
 
-    return this.chatRepo.save(msg);
+    const saved = await this.chatRepo.save(msg);
+    const isBuyer = order ? saved.senderId === order.buyerId : false;
+    const isVendor = order?.vendor ? saved.senderId === order.vendor.ownerId : false;
+    const senderRole: "buyer" | "vendor" | "runner" = isBuyer ? "buyer" : isVendor ? "vendor" : "runner";
+    return Object.assign(saved, { senderRole });
   }
 
-  async getMessages(actorId: string, orderId: string): Promise<ChatMessage[]> {
+  async getMessages(
+    actorId: string,
+    orderId: string,
+  ): Promise<(ChatMessage & { senderRole: "buyer" | "runner" | "vendor" })[]> {
     await this.validateParticipant(actorId, orderId);
 
-    return this.chatRepo.find({
+    const order = await this.orderRepo.findOne({
+      where: { id: orderId },
+      relations: ["vendor"],
+    });
+
+    const messages = await this.chatRepo.find({
       where: { orderId },
       relations: ["sender"],
       order: { createdAt: "ASC" },
+    });
+
+    return messages.map((m) => {
+      const isBuyer = order ? m.senderId === order.buyerId : false;
+      const isVendor = order?.vendor ? m.senderId === order.vendor.ownerId : false;
+      const senderRole: "buyer" | "vendor" | "runner" = isBuyer ? "buyer" : isVendor ? "vendor" : "runner";
+      return Object.assign(m, { senderRole });
     });
   }
 }

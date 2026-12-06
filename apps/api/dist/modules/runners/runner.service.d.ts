@@ -12,6 +12,7 @@ export declare class RunnerService {
     constructor(runnerRepo: Repository<RunnerProfile>, presenceRepo: Repository<RunnerPresence>, campusRepo: Repository<Campus>, roleRepo: Repository<AccountRole>);
     onboardRunner(accountId: string, dto: OnboardRunnerDto): Promise<RunnerProfile>;
     getProfile(accountId: string): Promise<RunnerProfile>;
+    getProfileById(runnerId: string): Promise<RunnerProfile | null>;
     setOnlineStatus(accountId: string, isOnline: boolean): Promise<{
         isOnline: boolean;
     }>;

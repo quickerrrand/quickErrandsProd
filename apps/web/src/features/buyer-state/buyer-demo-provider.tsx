@@ -32,12 +32,13 @@ interface BuyerDemoContextValue {
   createOrder: (
     input: Omit<CreateOrderInput, "id" | "occurredAt">,
     clearCart?: boolean,
+    explicitId?: string,
   ) => string;
   cancelOrder: (orderId: string) => void;
   approveOrderPrice: (orderId: string) => void;
   payOrder: (orderId: string) => void;
   sendMessage: (conversationId: string, body: string) => void;
-  addPlace: (place: Omit<SavedPlace, "id">) => void;
+  addPlace: (place: Omit<SavedPlace, "id"> & { id?: string }) => void;
   updatePlace: (place: SavedPlace) => void;
   removePlace: (placeId: string) => void;
   setDefaultPlace: (placeId: string) => void;
@@ -88,8 +89,8 @@ export function BuyerDemoProvider({ children }: { children: ReactNode }) {
       addCartItem: (item) => dispatch({ type: "ADD_CART_ITEM", item }),
       setCartQuantity: (itemId, quantity) =>
         dispatch({ type: "SET_CART_QUANTITY", itemId, quantity }),
-      createOrder: (input, clearCart = false) => {
-        const id = createId("QE");
+      createOrder: (input, clearCart = false, explicitId?: string) => {
+        const id = explicitId || createId("QE");
         dispatch({
           type: "CREATE_ORDER",
           input: { ...input, id, occurredAt: stamp() },
@@ -115,7 +116,7 @@ export function BuyerDemoProvider({ children }: { children: ReactNode }) {
       addPlace: (place) =>
         dispatch({
           type: "ADD_PLACE",
-          place: { ...place, id: createId("place") },
+          place: { ...place, id: place.id || createId("place") },
         }),
       updatePlace: (place) => dispatch({ type: "UPDATE_PLACE", place }),
       removePlace: (placeId) => dispatch({ type: "REMOVE_PLACE", placeId }),

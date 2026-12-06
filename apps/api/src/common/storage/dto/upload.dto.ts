@@ -1,4 +1,4 @@
-import { IsEnum, IsNotEmpty, IsNumber, IsOptional, IsString } from "class-validator";
+import { IsArray, IsEnum, IsNotEmpty, IsNumber, IsOptional, IsString } from "class-validator";
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
 
 export class PresignedUploadDto {
@@ -24,4 +24,26 @@ export class PresignedUploadDto {
   @IsNumber()
   @IsOptional()
   fileSizeBytes?: number;
+}
+
+export class ImageKitUploadDto {
+  @ApiProperty({ description: "Base64 encoded string or remote URL of the image/file" })
+  @IsString()
+  @IsNotEmpty()
+  file!: string;
+
+  @ApiProperty({ example: "store-banner.jpg" })
+  @IsString()
+  @IsNotEmpty()
+  fileName!: string;
+
+  @ApiPropertyOptional({ example: "/quickerrand/vendors" })
+  @IsString()
+  @IsOptional()
+  folder?: string;
+
+  @ApiPropertyOptional({ example: ["store", "banner"], type: [String] })
+  @IsArray()
+  @IsOptional()
+  tags?: string[];
 }

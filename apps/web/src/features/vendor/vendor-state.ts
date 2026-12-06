@@ -4,10 +4,16 @@ import {
   createElement,
   createContext,
   useContext,
+  useEffect,
   useMemo,
   useReducer,
   type ReactNode,
 } from "react";
+import {
+  vendorApi,
+  mapBackendOrderToVendorOrder,
+  mapBackendCatalogItemToVendorProduct,
+} from "@/lib/api/vendor.api";
 import type {
   VendorBusiness,
   VendorBusinessProfile,
@@ -804,7 +810,9 @@ export type VendorWorkspaceAction =
       staffId: string;
       role: VendorStaffMember["role"];
     }
-  | { type: "REVOKE_STAFF"; businessId: string; staffId: string };
+  | { type: "REVOKE_STAFF"; businessId: string; staffId: string }
+  | { type: "HYDRATE_ORDERS"; businessId: string; orders: VendorOrder[] }
+  | { type: "HYDRATE_CATALOG"; businessId: string; products: VendorProduct[] };
 
 function updateBusiness(
   state: VendorWorkspaceState,
@@ -885,6 +893,25 @@ export function vendorWorkspaceReducer(
       return state.businesses.some((business) => business.id === action.id)
         ? { ...state, selectedBusinessId: action.id }
         : state;
+    case "HYDRATE_ORDERS": {
+      const remaining = state.orders.filter(
+        (o) => o.businessId !== action.businessId,
+      );
+      return {
+        ...state,
+        orders: [...action.orders, ...remaining],
+      };
+    }
+    case "HYDRATE_CATALOG": {
+      return updateBusiness(state, action.businessId, (business) => {
+        const liveIds = new Set(action.products.map((p) => p.id));
+        const remainingMock = business.products.filter((p) => !liveIds.has(p.id));
+        return {
+          ...business,
+          products: [...action.products, ...remainingMock],
+        };
+      });
+    }
     case "SET_ACTIVE_ROLE":
       return { ...state, activeRole: action.role };
     case "MARK_NOTIFICATION_READ":
@@ -1168,7 +1195,10 @@ interface VendorWorkspaceContextValue {
     categoryId: string,
     status: VendorCategory["status"],
   ) => void;
-  transitionOrder: (orderId: string, status: VendorOrder["status"]) => void;
+  transitionOrder: (
+    orderId: string,
+    status: VendorOrder["status"],
+  ) => Promise<void> | void;
   sendQuote: (inquiryId: string, quote: VendorQuote) => void;
   setStoreStatus: (status: VendorStoreStatus) => void;
   saveHours: (hours: VendorBusiness["hours"]) => void;
@@ -1191,8 +1221,94 @@ function sessionReducer(
   return next;
 }
 
+function getEffectiveVendorId(businessId: string): string | null {
+  if (businessId === "mamat" || businessId === "mama-iya-delicacies") {
+    return "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b01";
+  }
+  if (businessId === "samaru-provisions" || businessId === "samaru-fresh-mart") {
+    return "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b02";
+  }
+  if (
+    businessId === "wellcare-pharmacy" ||
+    businessId === "wellcare" ||
+    businessId === "wellcare-campus-pharmacy"
+  ) {
+    return "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b03";
+  }
+  if (businessId === "green-cross" || businessId === "green-cross-health") {
+    return "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b04";
+  }
+  if (businessId === "unity" || businessId === "unity-care-pharmacy") {
+    return "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b05";
+  }
+  if (
+    businessId === "samaru-gas" ||
+    businessId === "abu-gas-depot-samaru" ||
+    businessId === "safe-gas" ||
+    businessId === "VD-404"
+  ) {
+    return "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b06";
+  }
+  if (businessId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(businessId)) {
+    return businessId;
+  }
+  return null;
+}
+
 export function VendorWorkspaceProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(sessionReducer, vendorSessionState);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function hydrateLiveVendor() {
+      const vendorId = getEffectiveVendorId(state.selectedBusinessId);
+      if (!vendorId) {
+        return;
+      }
+      try {
+        const [backendOrders, backendCatalog] = await Promise.all([
+          vendorApi.listVendorOrders(vendorId).catch(() => null),
+          vendorApi.getVendorCatalog(vendorId).catch(() => null),
+        ]);
+
+        if (!cancelled) {
+          if (Array.isArray(backendOrders)) {
+            const mappedOrders = backendOrders.map((o) =>
+              mapBackendOrderToVendorOrder(o, state.selectedBusinessId),
+            );
+            dispatch({
+              type: "HYDRATE_ORDERS",
+              businessId: state.selectedBusinessId,
+              orders: mappedOrders,
+            });
+          }
+
+          if (backendCatalog && backendCatalog.length > 0) {
+            const mappedProducts = backendCatalog.map((i) =>
+              mapBackendCatalogItemToVendorProduct(i),
+            );
+            dispatch({
+              type: "HYDRATE_CATALOG",
+              businessId: state.selectedBusinessId,
+              products: mappedProducts,
+            });
+          }
+        }
+      } catch (err) {
+        console.warn("Live vendor hydration error:", err);
+      }
+    }
+
+    hydrateLiveVendor();
+    const interval = setInterval(() => {
+      hydrateLiveVendor();
+    }, 3500);
+
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [state.selectedBusinessId]);
 
   const value = useMemo<VendorWorkspaceContextValue>(() => {
     const business =
@@ -1218,22 +1334,78 @@ export function VendorWorkspaceProvider({ children }: { children: ReactNode }) {
           type: "MARK_ALL_NOTIFICATIONS_READ",
           businessId: business.id,
         }),
-      saveProduct: (product) =>
-        dispatch({ type: "SAVE_PRODUCT", businessId: business.id, product }),
-      setProductStatus: (productId, status) =>
+      saveProduct: (product) => {
+        dispatch({ type: "SAVE_PRODUCT", businessId: business.id, product });
+        const vendorId = getEffectiveVendorId(business.id);
+        if (!vendorId) return;
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(product.id);
+        if (isUuid) {
+          vendorApi
+            .updateCatalogItem(vendorId, product.id, {
+              name: product.name,
+              description: product.description,
+              priceKobo: product.priceMinor,
+              imageUrl: product.image,
+              isAvailable: product.status === "Available",
+            })
+            .catch((err) => console.warn("Live product update warning:", err));
+        } else {
+          vendorApi
+            .addCatalogItem(vendorId, {
+              name: product.name,
+              description: product.description,
+              priceKobo: product.priceMinor,
+              imageUrl: product.image,
+              isAvailable: product.status === "Available",
+            })
+            .then((saved) => {
+              if (saved?.id) {
+                dispatch({
+                  type: "SAVE_PRODUCT",
+                  businessId: business.id,
+                  product: { ...product, id: saved.id },
+                });
+              }
+            })
+            .catch((err) => console.warn("Live product creation warning:", err));
+        }
+      },
+      setProductStatus: (productId, status) => {
         dispatch({
           type: "SET_PRODUCT_STATUS",
           businessId: business.id,
           productId,
           status,
-        }),
-      archiveProduct: (productId, archive) =>
+        });
+        const vendorId = getEffectiveVendorId(business.id);
+        if (!vendorId) return;
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(productId);
+        if (isUuid) {
+          vendorApi
+            .updateCatalogItem(vendorId, productId, {
+              isAvailable: status === "Available",
+            })
+            .catch((err) => console.warn("Live product status warning:", err));
+        }
+      },
+      archiveProduct: (productId, archive) => {
         dispatch({
           type: "ARCHIVE_PRODUCT",
           businessId: business.id,
           productId,
           archive,
-        }),
+        });
+        const vendorId = getEffectiveVendorId(business.id);
+        if (!vendorId) return;
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(productId);
+        if (isUuid) {
+          vendorApi
+            .updateCatalogItem(vendorId, productId, {
+              isAvailable: !archive,
+            })
+            .catch((err) => console.warn("Live product archive warning:", err));
+        }
+      },
       saveCategory: (category) =>
         dispatch({ type: "SAVE_CATEGORY", businessId: business.id, category }),
       setCategoryStatus: (categoryId, status) =>
@@ -1243,8 +1415,27 @@ export function VendorWorkspaceProvider({ children }: { children: ReactNode }) {
           categoryId,
           status,
         }),
-      transitionOrder: (orderId, status) =>
-        dispatch({ type: "ORDER_TRANSITION", orderId, status }),
+      transitionOrder: async (orderId, status) => {
+        dispatch({ type: "ORDER_TRANSITION", orderId, status });
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId);
+        if (isUuid) {
+          let backendStatus = "PREPARING";
+          if (status === "Preparing") backendStatus = "PREPARING";
+          else if (status === "Packing") backendStatus = "PACKING";
+          else if (status === "Ready for pickup") backendStatus = "READY_FOR_PICKUP";
+          else if (status === "Rejected") backendStatus = "REJECTED";
+          else if (status === "Cancelled") backendStatus = "CANCELLED";
+          else if (status === "Completed") backendStatus = "DELIVERED";
+          else if (status === "Awaiting buyer payment") backendStatus = "PAYMENT_REQUIRED";
+          else if (status === "Price revision requested") backendStatus = "PRICE_REVISION_REQUESTED";
+
+          try {
+            await vendorApi.updateOrderStatus(orderId, backendStatus);
+          } catch (err) {
+            console.warn("Live order transition warning:", err);
+          }
+        }
+      },
       sendQuote: (inquiryId, quote) =>
         dispatch({ type: "SEND_QUOTE", inquiryId, quote }),
       setStoreStatus: (status) =>

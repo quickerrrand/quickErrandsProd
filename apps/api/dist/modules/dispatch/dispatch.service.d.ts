@@ -4,6 +4,12 @@ import { DispatchOffer } from "./entities/dispatch-offer.entity";
 import { RunnerAssignment } from "./entities/runner-assignment.entity";
 import { Order } from "../orders/entities/order.entity";
 import { RunnerService } from "../runners/runner.service";
+import { TrackingGateway } from "./tracking.gateway";
+export interface RunnerCapacityResult {
+    available: boolean;
+    eligibleRunnersCount: number;
+    estimatedPickupMinutes: number;
+}
 export declare class DispatchService {
     private readonly jobRepo;
     private readonly offerRepo;
@@ -11,8 +17,10 @@ export declare class DispatchService {
     private readonly orderRepo;
     private readonly runnerService;
     private readonly dataSource;
-    constructor(jobRepo: Repository<FulfillmentJob>, offerRepo: Repository<DispatchOffer>, assignmentRepo: Repository<RunnerAssignment>, orderRepo: Repository<Order>, runnerService: RunnerService, dataSource: DataSource);
+    private readonly trackingGateway?;
+    constructor(jobRepo: Repository<FulfillmentJob>, offerRepo: Repository<DispatchOffer>, assignmentRepo: Repository<RunnerAssignment>, orderRepo: Repository<Order>, runnerService: RunnerService, dataSource: DataSource, trackingGateway?: TrackingGateway | undefined);
     hashPin(orderId: string, pin: string): string;
+    checkCapacity(campusId: string, latitude: number, longitude: number, serviceType?: string): Promise<RunnerCapacityResult>;
     initiateDispatch(orderId: string): Promise<{
         job: FulfillmentJob;
         offers: DispatchOffer[];
@@ -30,4 +38,17 @@ export declare class DispatchService {
         success: boolean;
     }>;
     getJobByOrderId(orderId: string): Promise<FulfillmentJob>;
+    listOffersForRunner(runnerId: string): Promise<DispatchOffer[]>;
+    getActiveAssignmentForRunner(runnerId: string): Promise<RunnerAssignment | null>;
+    getAssignedRunnerForOrder(orderId: string): Promise<{
+        id: string;
+        name: string;
+        vehicle?: string;
+        phone?: string;
+        status?: string;
+        jobStatus?: string;
+        eta?: string;
+        rating?: number;
+    } | null>;
+    getJobForOrder(orderId: string): Promise<FulfillmentJob | null>;
 }

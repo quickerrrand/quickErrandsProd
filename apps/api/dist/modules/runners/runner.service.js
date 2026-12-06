@@ -84,6 +84,12 @@ let RunnerService = class RunnerService {
         }
         return runner;
     }
+    async getProfileById(runnerId) {
+        return this.runnerRepo.findOne({
+            where: { id: runnerId },
+            relations: ["presence", "account"],
+        });
+    }
     async setOnlineStatus(accountId, isOnline) {
         const runner = await this.runnerRepo.findOne({ where: { accountId } });
         if (!runner) {
@@ -136,7 +142,9 @@ let RunnerService = class RunnerService {
         await this.presenceRepo.save(presence);
     }
     async setGasEligibility(adminId, runnerId, isEligible) {
-        const runner = await this.runnerRepo.findOne({ where: { id: runnerId } });
+        const runner = await this.runnerRepo.findOne({
+            where: [{ id: runnerId }, { accountId: runnerId }],
+        });
         if (!runner) {
             throw new common_1.NotFoundException(`Runner ${runnerId} not found`);
         }
@@ -146,7 +154,9 @@ let RunnerService = class RunnerService {
         return this.runnerRepo.save(runner);
     }
     async setRunnerStatus(runnerId, status) {
-        const runner = await this.runnerRepo.findOne({ where: { id: runnerId } });
+        const runner = await this.runnerRepo.findOne({
+            where: [{ id: runnerId }, { accountId: runnerId }],
+        });
         if (!runner) {
             throw new common_1.NotFoundException(`Runner ${runnerId} not found`);
         }
@@ -162,7 +172,8 @@ let RunnerService = class RunnerService {
             .andWhere("runner.status = :status", { status: runner_profile_entity_1.RunnerStatus.APPROVED })
             .andWhere("presence.is_online = TRUE")
             .andWhere("ST_DWithin(presence.location, ST_SetSRID(ST_MakePoint(:lng, :lat), 4326)::geography, :radiusMeters)", { lng: longitude, lat: latitude, radiusMeters });
-        if (serviceType === "COOKING_GAS_REFILL") {
+        if (serviceType === "COOKING_GAS_REFILL" ||
+            serviceType === "COOKING_GAS") {
             qb.andWhere("runner.is_gas_eligible = TRUE");
         }
         qb.orderBy("ST_Distance(presence.location, ST_SetSRID(ST_MakePoint(:lng, :lat), 4326)::geography)", "ASC");

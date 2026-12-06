@@ -365,6 +365,7 @@ class ConfirmPriceRevisionDto {
 exports.ConfirmPriceRevisionDto = ConfirmPriceRevisionDto;
 __decorate([
     (0, swagger_1.ApiProperty)({ example: true }),
+    (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], ConfirmPriceRevisionDto.prototype, "approved", void 0);
 __decorate([

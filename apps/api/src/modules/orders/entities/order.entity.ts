@@ -196,4 +196,17 @@ export class Order {
 
   @UpdateDateColumn({ name: "updated_at" })
   updatedAt!: Date;
+
+  runner?: {
+    id: string;
+    name: string;
+    vehicle?: string;
+    phone?: string;
+    status?: string;
+    eta?: string;
+    rating?: number;
+  } | null;
+
+  pickupPin?: string;
+  deliveryPin?: string;
 }

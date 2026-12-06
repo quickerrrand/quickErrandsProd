@@ -15,7 +15,9 @@ export declare class ToggleOnlineStatusDto {
 }
 export declare class SetGasEligibilityDto {
     isEligible: boolean;
+    note?: string;
 }
 export declare class UpdateRunnerStatusDto {
     status: any;
+    note?: string;
 }

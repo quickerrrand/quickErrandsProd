@@ -12,14 +12,31 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.AdminController = void 0;
+exports.AdminController = exports.VerifyVendorDto = void 0;
 const common_1 = require("@nestjs/common");
 const swagger_1 = require("@nestjs/swagger");
 const admin_service_1 = require("./admin.service");
 const jwt_auth_guard_1 = require("../../common/guards/jwt-auth.guard");
 const roles_guard_1 = require("../../common/guards/roles.guard");
 const roles_decorator_1 = require("../../common/decorators/roles.decorator");
+const current_user_decorator_1 = require("../../common/decorators/current-user.decorator");
 const account_role_entity_1 = require("../auth/entities/account-role.entity");
+const class_validator_1 = require("class-validator");
+class VerifyVendorDto {
+    isVerified;
+    note;
+}
+exports.VerifyVendorDto = VerifyVendorDto;
+__decorate([
+    (0, class_validator_1.IsBoolean)(),
+    (0, class_validator_1.IsNotEmpty)(),
+    __metadata("design:type", Boolean)
+], VerifyVendorDto.prototype, "isVerified", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsOptional)(),
+    __metadata("design:type", String)
+], VerifyVendorDto.prototype, "note", void 0);
 let AdminController = class AdminController {
     adminService;
     constructor(adminService) {
@@ -36,6 +53,9 @@ let AdminController = class AdminController {
     }
     async listPendingVendors() {
         return this.adminService.listPendingVendors();
+    }
+    async verifyVendor(adminId, vendorId, dto) {
+        return this.adminService.verifyVendor(adminId, vendorId, dto.isVerified, dto.note);
     }
 };
 exports.AdminController = AdminController;
@@ -71,6 +91,16 @@ __decorate([
     __metadata("design:paramtypes", []),
     __metadata("design:returntype", Promise)
 ], AdminController.prototype, "listPendingVendors", null);
+__decorate([
+    (0, common_1.Patch)("vendors/:id/verify"),
+    (0, swagger_1.ApiOperation)({ summary: "Super Admin verify or reject vendor store profile" }),
+    __param(0, (0, current_user_decorator_1.CurrentUser)("id")),
+    __param(1, (0, common_1.Param)("id")),
+    __param(2, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, String, VerifyVendorDto]),
+    __metadata("design:returntype", Promise)
+], AdminController.prototype, "verifyVendor", null);
 exports.AdminController = AdminController = __decorate([
     (0, swagger_1.ApiTags)("Super Admin Operations"),
     (0, common_1.Controller)("admin"),

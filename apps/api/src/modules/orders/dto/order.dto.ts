@@ -1,5 +1,6 @@
 import {
   IsArray,
+  IsBoolean,
   IsEnum,
   IsInt,
   IsNotEmpty,
@@ -253,6 +254,7 @@ export class RevisePriceDto {
 
 export class ConfirmPriceRevisionDto {
   @ApiProperty({ example: true })
+  @IsBoolean()
   approved!: boolean;
 
   @ApiPropertyOptional({ example: "Accepted price increase" })

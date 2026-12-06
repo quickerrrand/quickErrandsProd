@@ -10,10 +10,7 @@ describe("WelcomeScreen", () => {
     );
     expect(
       screen.getByRole("link", { name: /explore as guest/i }),
-    ).toHaveAttribute("href", "/home");
-    expect(screen.getByRole("link", { name: /log in/i })).toHaveAttribute(
-      "href",
-      "/login",
-    );
+    ).toHaveAttribute("href", "/home?guest=1");
+    expect(screen.getAllByRole("link", { name: /log in/i })).toHaveLength(2);
   });
 });

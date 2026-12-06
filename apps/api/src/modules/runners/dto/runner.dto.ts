@@ -55,6 +55,11 @@ export class SetGasEligibilityDto {
   @ApiProperty({ example: true, description: "Super Admin explicit grant/revocation of Cooking Gas safety certification" })
   @IsBoolean()
   isEligible!: boolean;
+
+  @ApiPropertyOptional({ example: "Certified safety equipment verified" })
+  @IsString()
+  @IsOptional()
+  note?: string;
 }
 
 export class UpdateRunnerStatusDto {
@@ -62,4 +67,9 @@ export class UpdateRunnerStatusDto {
   @IsString()
   @IsNotEmpty()
   status!: any;
+
+  @ApiPropertyOptional({ example: "Onboarding documents verified" })
+  @IsString()
+  @IsOptional()
+  note?: string;
 }

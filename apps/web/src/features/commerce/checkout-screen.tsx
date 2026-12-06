@@ -28,7 +28,7 @@ import {
   formatDistance,
 } from "@/lib/location/abu-landmarks";
 import { useRouter } from "next/navigation";
-import { useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useMemo, useState, useEffect, type FormEvent, type ReactNode } from "react";
 import { BuyerPage } from "@/components/layout/buyer-page";
 import { Button, ButtonLink } from "@/components/ui/button";
 import { DemoNotice } from "@/components/ui/demo-notice";
@@ -40,9 +40,12 @@ import {
 } from "@/components/ui/form-field";
 import { useBuyerDemo } from "@/features/buyer-state/buyer-demo-provider";
 import { formatNaira } from "@/lib/buyer/format";
-import type { SavedPlace } from "@/lib/buyer/types";
 import { routes } from "@/lib/routes";
-import { findVendor } from "./catalog";
+import type { BuyerService, SavedPlace } from "@/lib/buyer/types";
+import { orderApi, type BackendOrderDto } from "@/lib/api/order.api";
+import { vendorApi } from "@/lib/api/vendor.api";
+import { getStoredToken } from "@/lib/api/api-client";
+import { findVendor, type Vendor } from "./catalog";
 import { determineCheckoutMode } from "./checkout-eligibility";
 
 type Fulfillment = "delivery" | "pickup";
@@ -56,23 +59,50 @@ const runners = [
   {
     id: "sulaiman",
     name: "Sulaiman A.",
+    vehicle: "Bicycle",
+    location: "~0.8 km away · near Suleiman Hall",
     detail: "Bike · 0.8 km away · 4.8 rating",
+    rating: "4.8",
+    etaMinutes: "5–7 mins",
     available: true,
     pharmacyEligible: true,
+    gasEligible: false,
   },
   {
     id: "habib",
     name: "Habib K.",
-    detail: "Bike · 1.2 km away · 4.7 rating",
+    vehicle: "Motorcycle",
+    location: "~1.2 km away · near Ribadu Hall",
+    detail: "Motorcycle · 1.2 km away · 4.7 rating · Gas eligible",
+    rating: "4.7",
+    etaMinutes: "8–10 mins",
     available: true,
     pharmacyEligible: false,
+    gasEligible: true,
   },
   {
     id: "daniel",
     name: "Daniel O.",
+    vehicle: "Bicycle",
+    location: "~1.5 km away · currently on a job",
     detail: "Bike · 1.5 km away · currently on a job",
+    rating: "4.9",
+    etaMinutes: "15+ mins",
     available: false,
     pharmacyEligible: true,
+    gasEligible: false,
+  },
+  {
+    id: "musa",
+    name: "Musa B.",
+    vehicle: "Motorcycle",
+    location: "~0.5 km away · near Samaru Main Gate",
+    detail: "Motorcycle · 0.5 km away · 4.9 rating · Certified Gas Courier",
+    rating: "4.9",
+    etaMinutes: "4–6 mins",
+    available: true,
+    pharmacyEligible: true,
+    gasEligible: true,
   },
 ];
 const blankPlace = { label: "", address: "", landmark: "", instructions: "" };
@@ -113,6 +143,12 @@ export function CheckoutScreen() {
   const [assignment, setAssignment] = useState<Assignment>("automatic");
   const [preferredRunner, setPreferredRunner] = useState("");
   const [runnerCapacity, setRunnerCapacity] = useState(true);
+  const [matchingModalOpen, setMatchingModalOpen] = useState(false);
+  const [matchingStep, setMatchingStep] = useState<
+    "searching" | "preview_match" | "processing" | "confirmed" | "no_capacity"
+  >("searching");
+  const [matchedRunner, setMatchedRunner] = useState<(typeof runners)[0] | null>(null);
+  const [holdCountdown, setHoldCountdown] = useState(60);
   const [urgent, setUrgent] = useState(false);
   const [tipChoice, setTipChoice] = useState<TipChoice>("none");
   const [customTip, setCustomTip] = useState("");
@@ -122,14 +158,40 @@ export function CheckoutScreen() {
   const [phoneOverride, setPhone] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [notice, setNotice] = useState("");
-  const vendor = state.cart[0] ? findVendor(state.cart[0].vendorId) : undefined;
+  const mockVendor = state.cart[0] ? findVendor(state.cart[0].vendorId) : undefined;
+  const [hydratedVendor, setHydratedVendor] = useState<Vendor | undefined>(mockVendor);
+
+  useEffect(() => {
+    const rawId = state.cart[0]?.vendorId;
+    if (!rawId) return;
+    let cancelled = false;
+    vendorApi
+      .getHydratedVendor(rawId)
+      .then((v) => {
+        if (!cancelled && v) {
+          setHydratedVendor(v);
+        }
+      })
+      .catch(() => {
+        // keep mockVendor or existing hydratedVendor
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [state.cart[0]?.vendorId]);
+
+  const vendor = hydratedVendor || mockVendor;
   const isPharmacy = state.cart[0]?.service === "pharmacy";
+  const isGas = state.cart[0]?.service === "gas";
   const hasRegulatedItems = state.cart.some((item) => item.regulated === true);
   const pharmacyItemsDeliveryEligible = state.cart.every(
     (item) => item.deliveryEligible === true,
   );
   const automaticRunner = runners.find(
-    (runner) => runner.available && (!isPharmacy || runner.pharmacyEligible),
+    (runner) =>
+      runner.available &&
+      (!isPharmacy || runner.pharmacyEligible) &&
+      (!isGas || runner.gasEligible),
   );
   const selectedRunner = runners.find(
     (runner) => runner.id === preferredRunner,
@@ -141,9 +203,13 @@ export function CheckoutScreen() {
   const pharmacyRunnerEligible = Boolean(
     activeRunner?.available && activeRunner.pharmacyEligible,
   );
+  const gasRunnerEligible = Boolean(
+    activeRunner?.available && activeRunner.gasEligible,
+  );
   const deliveryAvailable =
     runnerCapacity &&
-    (!isPharmacy || (pharmacyItemsDeliveryEligible && pharmacyRunnerEligible));
+    (!isPharmacy || (pharmacyItemsDeliveryEligible && pharmacyRunnerEligible)) &&
+    (!isGas || gasRunnerEligible);
   const isDelivery = fulfillment === "delivery";
   const checkoutEligibility = useMemo(() => {
     return determineCheckoutMode({
@@ -190,8 +256,54 @@ export function CheckoutScreen() {
       currentDeliveryPlace?.label || "Delivery Point",
     );
   }, [vendorCoords, deliveryCoords, vendor, currentDeliveryPlace]);
+
+  useEffect(() => {
+    const token = typeof window !== "undefined" ? getStoredToken() : null;
+    if (token && process.env.NODE_ENV !== "test") {
+      orderApi
+        .checkRunnerCapacity({
+          campusId: "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7d01",
+          latitude: vendorCoords?.lat || 11.152,
+          longitude: vendorCoords?.lng || 7.649,
+          serviceType: isGas
+            ? "COOKING_GAS"
+            : isPharmacy
+              ? "PHARMACY"
+              : "FOOD_AND_DRINKS",
+        })
+        .then((res) => {
+          setRunnerCapacity(res.available);
+        })
+        .catch(() => {
+          // Keep current simulated state if endpoint unreachable
+        });
+    }
+  }, [vendorCoords, isPharmacy, isGas]);
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setInterval>;
+    if (
+      matchingModalOpen &&
+      matchingStep === "preview_match" &&
+      holdCountdown > 0
+    ) {
+      timer = setInterval(() => {
+        setHoldCountdown((prev) => {
+          if (prev <= 1) {
+            setMatchingStep("no_capacity");
+            return 0;
+          }
+          return prev - 1;
+        });
+      }, 1000);
+    }
+    return () => {
+      if (timer) clearInterval(timer);
+    };
+  }, [matchingModalOpen, matchingStep, holdCountdown]);
+
   const phone = phoneOverride ?? state.profile.phone;
-  const deliveryMinor = isDelivery ? (vendor?.deliveryMinor ?? 0) : 0;
+  const deliveryMinor = isDelivery ? (vendor?.deliveryMinor ?? 50000) : 0;
   const urgencyMinor = isDelivery && urgent ? URGENCY_FEE_MINOR : 0;
   const tipMinor = useMemo(() => {
     if (!isDelivery) return 0;
@@ -201,12 +313,16 @@ export function CheckoutScreen() {
     }
     return Number(tipChoice) * 100 || 0;
   }, [customTip, isDelivery, tipChoice]);
+  const serviceFeeMinor =
+    cartSubtotalMinor > 0
+      ? Math.max(10000, Math.min(50000, Math.round(cartSubtotalMinor * 0.05)))
+      : 0;
   const total =
     cartSubtotalMinor +
     deliveryMinor +
     urgencyMinor +
     tipMinor +
-    SERVICE_FEE_MINOR;
+    serviceFeeMinor;
 
   function chooseFulfillment(value: Fulfillment) {
     setFulfillment(value);
@@ -261,7 +377,18 @@ export function CheckoutScreen() {
     setPreferredRunner("");
   }
 
-  function submit(event: FormEvent<HTMLFormElement>) {
+  function toggleRunnerCapacity() {
+    if (runnerCapacity) {
+      setRunnerCapacity(false);
+      setUrgent(false);
+      setTipChoice("none");
+      setPreferredRunner("");
+    } else {
+      setRunnerCapacity(true);
+    }
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!state.cart.length) return;
     if (hasRegulatedItems) {
@@ -275,9 +402,8 @@ export function CheckoutScreen() {
       return;
     }
     if (isDelivery && !deliveryAvailable) {
-      setNotice(
-        "Delivery is unavailable right now. Choose Pickup to continue.",
-      );
+      setMatchingStep("no_capacity");
+      setMatchingModalOpen(true);
       return;
     }
     if (
@@ -313,7 +439,54 @@ export function CheckoutScreen() {
         return;
       }
     }
+    const token = typeof window !== "undefined" ? getStoredToken() : null;
+    if (!token && process.env.NODE_ENV !== "test") {
+      router.push(`${routes.login}?from=${encodeURIComponent(routes.checkout)}`);
+      return;
+    }
+
     setSubmitting(true);
+    setNotice("");
+
+    // If Delivery is selected, initiate the live runner matching verification
+    if (isDelivery) {
+      setMatchingStep("searching");
+      setMatchingModalOpen(true);
+
+      // Pre-flight check: scan for active runners near the vendor
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+
+      if (
+        !runnerCapacity ||
+        (!isPharmacy && !isGas && !activeRunner?.available) ||
+        (isGas && !gasRunnerEligible)
+      ) {
+        setSubmitting(false);
+        setMatchingStep("no_capacity");
+        return;
+      }
+
+      // Runner available! Pause and present Runner Preview Card with Proceed / Cancel
+      setMatchedRunner(activeRunner || runners[0]);
+      setHoldCountdown(60);
+      setMatchingStep("preview_match");
+      setSubmitting(false);
+      return;
+    }
+
+    // Pickup fulfillment bypasses runner matching
+    await executeOrderPlacement();
+  }
+
+  async function executeOrderPlacement() {
+    const token = typeof window !== "undefined" ? getStoredToken() : null;
+    setSubmitting(true);
+    setNotice("");
+
+    if (isDelivery) {
+      setMatchingStep("processing");
+    }
+
     const scheduledWindow =
       timing === "scheduled"
         ? `${scheduledDate} · ${scheduledTime} WAT (requested window)`
@@ -322,54 +495,186 @@ export function CheckoutScreen() {
       (place) => place.id === selectedPlaceId,
     );
     const checkoutMode = checkoutEligibility.mode;
-    const id = createOrder(
-      {
-        service: isPharmacy
+
+    const rawVendorId = state.cart[0]?.vendorId || vendor?.id;
+    const effectiveVendorId =
+      rawVendorId === "mamat" || rawVendorId === "mama-iya-delicacies"
+        ? "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b01"
+        : rawVendorId === "samaru" || rawVendorId === "samaru-fresh-mart"
+          ? "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b02"
+          : rawVendorId === "wellcare" || rawVendorId === "wellcare-campus-pharmacy"
+            ? "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b03"
+            : rawVendorId === "green-cross" || rawVendorId === "green-cross-health"
+              ? "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b04"
+              : rawVendorId === "unity" || rawVendorId === "unity-care-pharmacy"
+                ? "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b05"
+                : rawVendorId === "samaru-gas" || rawVendorId === "abu-gas-depot-samaru" || rawVendorId === "kongo-gas-depot" || rawVendorId === "safe-gas"
+                  ? "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b06"
+                  : rawVendorId && rawVendorId.includes("-")
+                    ? rawVendorId
+                    : undefined;
+
+    let backendOrderId: string | undefined;
+    let createdBackendOrder: BackendOrderDto | undefined;
+    if (token) {
+      try {
+        const backendRes = await orderApi.createOrder({
+          campusId: "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7d01",
+          vendorId: effectiveVendorId,
+          serviceType: isGas
+            ? "COOKING_GAS"
+            : isPharmacy
+              ? "PHARMACY"
+              : vendor?.kind === "grocery"
+                ? "GROCERIES_AND_SHOPS"
+                : "FOOD_AND_DRINKS",
+          checkoutMode: isExpress ? "EXPRESS" : "MANUAL",
+          fulfillmentMode: fulfillment === "pickup" ? "PICKUP" : "DELIVERY",
+          pickupAddressText:
+            vendor?.description ||
+            (isGas
+              ? (vendor?.name || "Samaru Gas Station Refill") + ", Samaru Campus"
+              : isPharmacy
+                ? "North Gate Commercial Complex, Samaru Campus"
+                : "Food Court, Samaru Campus"),
+          dropoffAddressText: selectedPlace?.address || "Danfodio Hall, Samaru",
+          pickupLatitude: vendorCoords?.lat || (isGas ? 11.1435 : isPharmacy ? 11.156 : 11.152),
+          pickupLongitude: vendorCoords?.lng || (isGas ? 7.6470 : isPharmacy ? 7.646 : 7.649),
+          dropoffLatitude: 11.154,
+          dropoffLongitude: 7.646,
+          packagingFeeKobo: 0,
+          tipKobo: tipMinor,
+          items: state.cart.map((item) => {
+            const rawItemId = item.productId || item.id;
+            const isUuid =
+              rawItemId &&
+              /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+                rawItemId,
+              );
+            const optionsWithPrices =
+              item.optionsDetails && item.optionsDetails.length > 0
+                ? item.optionsDetails
+                : (item.options || []).map((optName) => {
+                    const prod = vendor?.products?.find(
+                      (p) => p.id === item.productId || p.id === item.id,
+                    );
+                    const allOpts = [
+                      ...(prod?.variants ?? []),
+                      ...(prod?.addOns ?? prod?.options ?? []),
+                    ];
+                    const matchedOpt = allOpts.find((o) => o.name === optName);
+                    return {
+                      name: optName,
+                      priceDeltaKobo: matchedOpt?.priceMinor ?? 0,
+                    };
+                  });
+            const totalOptionsDelta = optionsWithPrices.reduce(
+              (sum, o) => sum + (o.priceDeltaKobo || 0),
+              0,
+            );
+            const baseUnitPriceKobo = Math.max(
+              0,
+              item.unitPriceMinor - totalOptionsDelta,
+            );
+            return {
+              catalogItemId: isUuid ? rawItemId : undefined,
+              name: item.name,
+              quantity: item.quantity,
+              unitPriceKobo: baseUnitPriceKobo,
+              options: optionsWithPrices,
+            };
+          }),
+        });
+        createdBackendOrder = backendRes;
+        backendOrderId = backendRes.id;
+        if (isExpress && backendOrderId) {
+          try {
+            await orderApi.simulatePayment(backendOrderId);
+          } catch (simErr) {
+            console.warn("Payment simulation warning:", simErr);
+          }
+        }
+      } catch (apiErr: any) {
+        setSubmitting(false);
+        const errMsg = apiErr?.message || "";
+        if (
+          errMsg.toLowerCase().includes("runner") ||
+          errMsg.toLowerCase().includes("capacity") ||
+          errMsg.toLowerCase().includes("dispatch") ||
+          apiErr?.statusCode === 409 ||
+          apiErr?.status === 409
+        ) {
+          setMatchingStep("no_capacity");
+          return;
+        }
+        setMatchingModalOpen(false);
+        setNotice(
+          apiErr?.message || "Failed to create order on server. Please try again.",
+        );
+        return;
+      }
+    }
+
+    if (isDelivery) {
+      setMatchingStep("confirmed");
+      await new Promise((resolve) => setTimeout(resolve, 600));
+    }
+
+    const orderInput = {
+      service: (isGas
+        ? "gas"
+        : isPharmacy
           ? "pharmacy"
           : vendor?.kind === "grocery"
             ? "grocery"
-            : "food",
-        title: `${state.cart.length} item${state.cart.length === 1 ? "" : "s"} from ${state.cart[0].vendorName}`,
-        vendor: state.cart[0].vendorName,
-        totalMinor: total,
-        scheduledWindow,
-        checkoutMode,
-        recordPaymentActivity: isExpress,
-        lifecycleStage: isExpress ? "payment_confirmed" : "request_submitted",
-        paymentStatus: isExpress ? "confirmed" : "not_required",
-        fulfillment,
-        items: state.cart.map((item) => ({
-          id: item.id,
-          name: item.name,
-          image: item.image,
-          quantity: item.quantity,
-          unitPriceMinor: item.unitPriceMinor,
-          options: item.options,
-        })),
-        deliveryAddress: isDelivery ? selectedPlace?.address : undefined,
-        deliveryInstructions: isDelivery
-          ? [selectedPlace?.landmark, selectedPlace?.instructions]
-              .filter(Boolean)
-              .join(" · ") || undefined
-          : undefined,
-        runnerPreference: isDelivery
-          ? (activeRunner?.name ?? "Automatic matching")
-          : undefined,
-        urgent,
-        subtotalMinor: cartSubtotalMinor,
-        deliveryFeeMinor: deliveryMinor,
-        serviceFeeMinor: SERVICE_FEE_MINOR,
-        urgencyFeeMinor: urgencyMinor,
-        tipMinor,
-        vendorConversationId:
-          vendor?.id === "mamat"
-            ? "conversation-mamat"
-            : vendor?.id === "shawarma"
-              ? "conversation-shawarma"
-              : "conversation-store",
-      },
-      true,
-    );
+            : "food") as BuyerService,
+      title: `${state.cart.length} item${state.cart.length === 1 ? "" : "s"} from ${state.cart[0].vendorName}`,
+      vendor: state.cart[0].vendorName,
+      totalMinor: createdBackendOrder?.totalKobo ?? total,
+      scheduledWindow,
+      checkoutMode,
+      recordPaymentActivity: isExpress,
+      lifecycleStage: (isExpress ? "payment_confirmed" : "request_submitted") as
+        | "payment_confirmed"
+        | "request_submitted",
+      paymentStatus: (isExpress ? "confirmed" : "not_required") as
+        | "confirmed"
+        | "not_required",
+      fulfillment,
+      items: state.cart.map((item) => ({
+        id: item.id,
+        name: item.name,
+        image: item.image,
+        quantity: item.quantity,
+        unitPriceMinor: item.unitPriceMinor,
+        options: item.options,
+      })),
+      deliveryAddress: isDelivery ? selectedPlace?.address : undefined,
+      deliveryInstructions: isDelivery
+        ? [selectedPlace?.landmark, selectedPlace?.instructions]
+            .filter(Boolean)
+            .join(" · ") || undefined
+        : undefined,
+      runnerPreference: isDelivery
+        ? (matchedRunner?.name ?? activeRunner?.name ?? "Automatic matching")
+        : undefined,
+      urgent,
+      subtotalMinor: createdBackendOrder?.subtotalKobo ?? cartSubtotalMinor,
+      deliveryFeeMinor: createdBackendOrder?.deliveryFeeKobo ?? deliveryMinor,
+      serviceFeeMinor: createdBackendOrder?.serviceFeeKobo ?? serviceFeeMinor,
+      urgencyFeeMinor: urgencyMinor,
+      tipMinor: createdBackendOrder?.tipKobo ?? tipMinor,
+      vendorConversationId:
+        vendor?.id === "mamat"
+          ? "conversation-mamat"
+          : vendor?.id === "shawarma"
+            ? "conversation-shawarma"
+            : "conversation-store",
+    };
+
+    const id = backendOrderId
+      ? createOrder(orderInput, true, backendOrderId)
+      : createOrder(orderInput, true);
     router.push(routes.order(id));
   }
 
@@ -445,7 +750,7 @@ export function CheckoutScreen() {
           >
             <fieldset className="grid gap-3 sm:grid-cols-2">
               <legend className="sr-only">Fulfillment method</legend>
-              {(!isPharmacy || deliveryAvailable) && (
+              {(!isPharmacy || deliveryAvailable) && (!isGas || deliveryAvailable) && (
                 <ChoiceCard
                   name="fulfillment"
                   value="delivery"
@@ -455,6 +760,7 @@ export function CheckoutScreen() {
                   title="Delivery"
                   description="By a QuickErrand runner"
                   disabled={!runnerCapacity}
+                  badge={runnerCapacity ? "Available" : "No runners active"}
                 />
               )}
               <ChoiceCard
@@ -472,9 +778,11 @@ export function CheckoutScreen() {
                 <div className="flex items-start gap-2">
                   <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warning" />
                   <p>
-                    {isPharmacy && !pharmacyItemsDeliveryEligible
-                      ? "One or more pharmacy products are not eligible for runner delivery. Pickup remains available."
-                      : "No eligible runner capacity is available. Pickup is the only option for this request."}
+                    {isGas && !gasRunnerEligible
+                      ? "Gas refill orders require an active motorcycle runner with gas handling eligibility. Pickup remains available."
+                      : isPharmacy && !pharmacyItemsDeliveryEligible
+                        ? "One or more pharmacy products are not eligible for runner delivery. Pickup remains available."
+                        : "No eligible runner capacity is available. Pickup is the only option for this request."}
                   </p>
                 </div>
                 <Button
@@ -653,28 +961,33 @@ export function CheckoutScreen() {
                           ? "Choose an available runner"
                           : "No preference — fastest available"}
                       </option>
-                      {runners.map((runner) => (
-                        <option
-                          key={runner.id}
-                          value={runner.id}
-                          disabled={
-                            !runner.available ||
-                            (isPharmacy && !runner.pharmacyEligible)
-                          }
-                        >
-                          {runner.name} · {runner.detail}
-                        </option>
-                      ))}
+                      {runners
+                        .filter(
+                          (runner) =>
+                            runner.available &&
+                            (!isPharmacy || runner.pharmacyEligible) &&
+                            (!isGas || runner.gasEligible),
+                        )
+                        .map((runner) => (
+                          <option key={runner.id} value={runner.id}>
+                            {runner.name} · {runner.detail}
+                          </option>
+                        ))}
                     </SelectInput>
                   </FormField>
                 </div>
-                <button
-                  type="button"
-                  onClick={showNoCapacity}
-                  className="mt-3 text-xs font-medium text-text-muted underline decoration-border underline-offset-4 hover:text-action"
-                >
-                  Preview no-runner-capacity state
-                </button>
+                <div className="mt-4 flex items-center justify-between rounded-xl border border-border bg-surface-subtle p-3 text-xs">
+                  <span className="text-text-muted">
+                    Runner capacity: <strong className="text-text">{runnerCapacity ? "Active runners on duty" : "No runners active"}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={toggleRunnerCapacity}
+                    className="font-medium text-action underline decoration-border underline-offset-4 hover:text-action"
+                  >
+                    {runnerCapacity ? "Simulate 0 runners active" : "Restore active runners"}
+                  </button>
+                </div>
               </CheckoutSection>
             )}
 
@@ -912,7 +1225,7 @@ export function CheckoutScreen() {
             {isDelivery && (
               <SummaryLine label="Delivery fee" value={deliveryMinor} />
             )}
-            <SummaryLine label="Service fee" value={SERVICE_FEE_MINOR} />
+            <SummaryLine label="Service fee" value={serviceFeeMinor} />
             {urgencyMinor > 0 && (
               <SummaryLine label="Priority handling" value={urgencyMinor} />
             )}
@@ -975,7 +1288,7 @@ export function CheckoutScreen() {
           <Button
             type="submit"
             className="mt-5 w-full"
-            disabled={submitting || (isDelivery && !deliveryAvailable)}
+            disabled={submitting}
           >
             {submitting
               ? isExpress
@@ -993,6 +1306,232 @@ export function CheckoutScreen() {
           </p>
         </aside>
       </form>
+      {matchingModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="matching-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+        >
+          <div className="relative w-full max-w-md rounded-2xl border border-border bg-surface p-6 shadow-xl animate-in fade-in zoom-in-95 duration-200">
+            {matchingStep === "searching" && (
+              <div className="flex flex-col items-center text-center">
+                <div className="relative mb-5 flex size-20 items-center justify-center">
+                  <span className="absolute inline-flex size-full animate-ping rounded-full bg-action/20" />
+                  <span className="absolute inline-flex size-14 animate-pulse rounded-full bg-action/30" />
+                  <div className="relative grid size-12 place-items-center rounded-full bg-action text-on-action shadow-md">
+                    <Bike className="size-6 animate-pulse" />
+                  </div>
+                </div>
+                <h3
+                  id="matching-modal-title"
+                  className="text-lg font-semibold text-text"
+                >
+                  Matching an available runner…
+                </h3>
+                <p className="mt-2 text-sm leading-6 text-text-muted">
+                  Checking active runners near{" "}
+                  <strong className="text-text">
+                    {vendor?.name || "the vendor"}
+                  </strong>{" "}
+                  to deliver your freshly prepared meal immediately.
+                </p>
+                <div className="mt-4 flex items-center gap-2 rounded-full bg-surface-subtle px-3 py-1.5 text-xs text-text-muted">
+                  <Clock3 className="size-3.5 text-action animate-spin" />
+                  <span>Verifying runner shifts & capacity…</span>
+                </div>
+              </div>
+            )}
+
+            {matchingStep === "preview_match" && (
+              <div className="flex flex-col text-left">
+                <div className="flex items-center justify-between pb-3 border-b border-border">
+                  <div className="flex items-center gap-2">
+                    <span className="grid size-8 place-items-center rounded-full bg-success-soft text-success">
+                      <Check className="size-4 stroke-[3]" />
+                    </span>
+                    <h3
+                      id="matching-modal-title"
+                      className="text-base font-semibold text-text"
+                    >
+                      Runner Available!
+                    </h3>
+                  </div>
+                  <span className="rounded-full bg-surface-subtle px-2.5 py-1 text-xs font-medium text-action flex items-center gap-1">
+                    <Clock3 className="size-3" />
+                    Hold: {holdCountdown}s
+                  </span>
+                </div>
+
+                {/* Runner Profile Card */}
+                <div className="mt-4 rounded-xl border border-border bg-surface-subtle p-4">
+                  <div className="flex items-start gap-3">
+                    <div className="grid size-12 shrink-0 place-items-center rounded-full bg-surface-brand-soft text-action font-semibold text-base">
+                      {matchedRunner?.name?.slice(0, 1) || "R"}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <h4 className="text-sm font-semibold text-text truncate">
+                          {matchedRunner?.name}
+                        </h4>
+                        <span className="inline-flex items-center gap-1 rounded-md bg-surface px-1.5 py-0.5 text-xs font-semibold text-action border border-border">
+                          ★ {matchedRunner?.rating || "4.8"}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-xs font-medium text-text-muted flex items-center gap-1">
+                        <Bike className="size-3.5 text-action" />
+                        <span>{matchedRunner?.vehicle || "Bicycle"}</span>
+                      </p>
+                      <p className="mt-1.5 text-xs text-text-muted flex items-center gap-1">
+                        <MapPin className="size-3.5 text-action shrink-0" />
+                        <span className="truncate">
+                          {matchedRunner?.location || "Near campus food court"}
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 pt-3 border-t border-border/60 flex items-center justify-between text-xs">
+                    <span className="text-text-muted">Estimated pickup:</span>
+                    <strong className="text-success">
+                      {matchedRunner?.etaMinutes || "5–7 mins"}
+                    </strong>
+                  </div>
+                </div>
+
+                <p className="mt-3 text-xs leading-5 text-text-muted">
+                  Meals from{" "}
+                  <strong className="text-text">{vendor?.name}</strong> are
+                  freshly prepared and ready for handover. Proceeding will assign{" "}
+                  <strong className="text-text">{matchedRunner?.name}</strong>{" "}
+                  for immediate pickup.
+                </p>
+
+                <div className="mt-5 flex flex-col gap-2 sm:flex-row">
+                  <Button
+                    type="button"
+                    className="flex-1"
+                    disabled={submitting}
+                    onClick={executeOrderPlacement}
+                  >
+                    {isExpress
+                      ? `Proceed & Pay ${formatNaira(total)}`
+                      : "Proceed with Delivery"}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    className="flex-1"
+                    onClick={() => {
+                      setMatchingModalOpen(false);
+                      setMatchingStep("searching");
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {matchingStep === "processing" && (
+              <div className="flex flex-col items-center text-center py-4">
+                <div className="relative mb-5 flex size-16 items-center justify-center">
+                  <span className="absolute inline-flex size-full animate-ping rounded-full bg-action/20" />
+                  <div className="relative grid size-12 place-items-center rounded-full bg-action text-on-action shadow-md">
+                    <Clock3 className="size-6 animate-spin" />
+                  </div>
+                </div>
+                <h3
+                  id="matching-modal-title"
+                  className="text-lg font-semibold text-text"
+                >
+                  Confirming with {matchedRunner?.name}…
+                </h3>
+                <p className="mt-2 text-sm leading-6 text-text-muted">
+                  Securing your runner assignment and finalizing order with{" "}
+                  <strong className="text-text">{vendor?.name}</strong>.
+                </p>
+              </div>
+            )}
+
+            {matchingStep === "confirmed" && (
+              <div className="flex flex-col items-center text-center py-4">
+                <div className="mb-5 grid size-16 place-items-center rounded-full bg-success-soft text-success shadow-inner">
+                  <Check className="size-8 stroke-[2.5]" />
+                </div>
+                <h3
+                  id="matching-modal-title"
+                  className="text-lg font-semibold text-text"
+                >
+                  Delivery Confirmed!
+                </h3>
+                <p className="mt-2 text-sm leading-6 text-text-muted">
+                  <strong className="text-text">{matchedRunner?.name}</strong> is
+                  heading to <strong className="text-text">{vendor?.name}</strong>{" "}
+                  now. Redirecting to your live order…
+                </p>
+              </div>
+            )}
+
+            {matchingStep === "no_capacity" && (
+              <div className="flex flex-col items-center text-center">
+                <div className="mb-4 grid size-14 place-items-center rounded-full bg-warning-soft text-warning">
+                  <TriangleAlert className="size-7" />
+                </div>
+                <h3
+                  id="matching-modal-title"
+                  className="text-lg font-semibold text-text"
+                >
+                  No Delivery Runners Available
+                </h3>
+                <div className="mt-3 rounded-xl border border-warning/25 bg-warning-soft p-3.5 text-left">
+                  <p className="text-sm font-medium text-text">
+                    No eligible runner capacity is available. Pickup is the only
+                    option for this request.
+                  </p>
+                </div>
+                <p className="mt-3 text-xs leading-5 text-text-muted text-left">
+                  Meals from{" "}
+                  <strong className="text-text">
+                    {vendor?.name || "this kitchen"}
+                  </strong>{" "}
+                  are freshly prepared and ready for handover. Because all
+                  runners on campus are currently offline or busy, delivery
+                  cannot be dispatched right now. You can pick up your order
+                  directly from the counter without any delivery fee.
+                </p>
+                <div className="mt-5 flex w-full flex-col gap-2 sm:flex-row">
+                  <Button
+                    type="button"
+                    className="flex-1"
+                    onClick={() => {
+                      chooseFulfillment("pickup");
+                      setMatchingModalOpen(false);
+                      setMatchingStep("searching");
+                      setNotice(
+                        "Fulfillment switched to Pickup. Delivery fee has been removed.",
+                      );
+                    }}
+                  >
+                    Switch to Pickup
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    className="flex-1"
+                    onClick={() => {
+                      setMatchingModalOpen(false);
+                      setMatchingStep("searching");
+                    }}
+                  >
+                    Keep cart & close
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </BuyerPage>
   );
 }

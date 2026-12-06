@@ -15,12 +15,14 @@ import {
 } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { FormEvent, useState } from "react";
 import { BuyerPage } from "@/components/layout/buyer-page";
-import { Button } from "@/components/ui/button";
+import { Button, ButtonLink } from "@/components/ui/button";
 import { useBuyerDemo } from "@/features/buyer-state/buyer-demo-provider";
 import { formatNaira } from "@/lib/buyer/format";
 import { routes } from "@/lib/routes";
+import { inquiryApi } from "@/lib/api";
 import {
   pharmacyCategories,
   type Pharmacy,
@@ -33,13 +35,21 @@ const categoryAnchors = pharmacyCategories.map((category) => ({
 }));
 
 export function PharmacyStorefront({ pharmacy }: { pharmacy: Pharmacy }) {
-  const { addCartItem, cartCount, cartSubtotalMinor } = useBuyerDemo();
+  const router = useRouter();
+  const { state, addCartItem, cartCount, cartSubtotalMinor } = useBuyerDemo();
   const [notice, setNotice] = useState("");
   const [askOpen, setAskOpen] = useState(false);
   const [question, setQuestion] = useState("");
   const [sentQuestion, setSentQuestion] = useState("");
   const [prescriptionName, setPrescriptionName] = useState("");
   const [preparedForReview, setPreparedForReview] = useState(false);
+
+  const conversationId = `inquiry-${pharmacy.slug}`;
+  const vendorBusinessId =
+    pharmacy.slug === "wellcare-campus-pharmacy"
+      ? "wellcare-pharmacy"
+      : pharmacy.slug;
+  const inquiryHref = `${routes.messages}?conversation=${conversationId}&vendorId=${encodeURIComponent(vendorBusinessId)}&vendorName=${encodeURIComponent(pharmacy.name)}&vendorKind=pharmacy`;
 
   const addProduct = (product: PharmacyProduct) => {
     if (product.regulated || !product.available || pharmacy.status === "Closed")
@@ -69,8 +79,19 @@ export function PharmacyStorefront({ pharmacy }: { pharmacy: Pharmacy }) {
     event.preventDefault();
     const trimmed = question.trim();
     if (!trimmed) return;
+    inquiryApi.recordBuyerMessage({
+      conversationId,
+      businessId: vendorBusinessId,
+      vendorName: pharmacy.name,
+      buyerName:
+        `${state.profile?.firstName || ""} ${state.profile?.lastName || ""}`.trim() ||
+        "Campus Student",
+      buyerEmail: state.profile?.email,
+      text: trimmed,
+    });
     setSentQuestion(trimmed);
     setQuestion("");
+    setNotice("Question sent to pharmacy.");
   };
 
   return (
@@ -139,15 +160,25 @@ export function PharmacyStorefront({ pharmacy }: { pharmacy: Pharmacy }) {
               </p>
             </div>
           </div>
-          <Button
-            type="button"
-            variant="secondary"
-            aria-expanded={askOpen}
-            aria-controls="pharmacy-message-panel"
-            onClick={() => setAskOpen((open) => !open)}
-          >
-            Ask Pharmacy
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              aria-expanded={askOpen}
+              aria-controls="pharmacy-message-panel"
+              onClick={() => setAskOpen((open) => !open)}
+              className="w-full shrink-0 sm:w-auto"
+            >
+              Ask Pharmacy
+            </Button>
+            <ButtonLink
+              href={inquiryHref}
+              variant="ghost"
+              className="w-full text-xs text-action hover:underline sm:w-auto"
+            >
+              Open chat →
+            </ButtonLink>
+          </div>
         </div>
         {askOpen && (
           <div
@@ -155,12 +186,17 @@ export function PharmacyStorefront({ pharmacy }: { pharmacy: Pharmacy }) {
             className="mt-4 border-t border-border pt-4"
           >
             {sentQuestion && (
-              <p className="mb-3 rounded-xl bg-surface-subtle p-3 text-sm">
-                <span className="font-medium">You:</span> {sentQuestion}
-                <span className="mt-1 block text-xs text-text-muted">
-                  Message saved in this preview. No backend message was sent.
-                </span>
-              </p>
+              <div className="mb-3 rounded-xl bg-surface-subtle p-3 text-sm">
+                <p>
+                  <span className="font-medium">You:</span> {sentQuestion}
+                </p>
+                <p className="mt-1 flex items-center justify-between text-xs text-success">
+                  <span>Message delivered to {pharmacy.name}.</span>
+                  <Link href={inquiryHref} className="text-action font-medium hover:underline">
+                    View in Messages →
+                  </Link>
+                </p>
+              </div>
             )}
             <form
               onSubmit={sendQuestion}
@@ -171,7 +207,7 @@ export function PharmacyStorefront({ pharmacy }: { pharmacy: Pharmacy }) {
                 <input
                   value={question}
                   onChange={(event) => setQuestion(event.target.value)}
-                  placeholder="Ask about availability or a product"
+                  placeholder="Ask about product availability or unlisted wellness items"
                   className="min-h-11 w-full rounded-xl border border-border bg-canvas px-4 text-sm outline-none focus:border-focus"
                 />
               </label>

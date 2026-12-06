@@ -10,6 +10,7 @@ export declare class CreateVendorDto {
     phone: string;
     logoUrl?: string;
     bannerUrl?: string;
+    autoAcceptOrders?: boolean;
 }
 export declare class UpdateVendorDto {
     name?: string;
@@ -21,6 +22,7 @@ export declare class UpdateVendorDto {
     logoUrl?: string;
     bannerUrl?: string;
     isOpen?: boolean;
+    autoAcceptOrders?: boolean;
 }
 export declare class VendorHoursItemDto {
     dayOfWeek: number;

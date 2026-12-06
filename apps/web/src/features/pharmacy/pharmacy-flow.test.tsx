@@ -215,7 +215,7 @@ describe("pharmacy storefront", () => {
     expect(within(product!).getByText("Not for sale")).toBeInTheDocument();
   });
 
-  it("opens Ask Pharmacy and saves a question only in the local preview", async () => {
+  it("opens Ask Pharmacy and submits inquiry to the pharmacy", async () => {
     const user = userEvent.setup();
     render(<PharmacyStorefront pharmacy={pharmacies[0]} />);
 
@@ -229,7 +229,7 @@ describe("pharmacy storefront", () => {
     expect(
       screen.getByText(/Is the first aid kit in stock/),
     ).toBeInTheDocument();
-    expect(screen.getByText(/No backend message was sent/)).toBeInTheDocument();
+    expect(screen.getByText(/Message delivered to WellCare/)).toBeInTheDocument();
   });
 
   it("keeps prescription selection local and leaves regulated ordering disabled", async () => {

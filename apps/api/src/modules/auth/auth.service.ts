@@ -8,7 +8,7 @@ import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
 import { JwtService } from "@nestjs/jwt";
 import { ConfigService } from "@nestjs/config";
-import crypto from "node:crypto";
+import { randomUUID } from "node:crypto";
 import Redis from "ioredis";
 
 import { Account } from "./entities/account.entity";
@@ -21,6 +21,7 @@ export interface AuthTokensResult {
   accessToken: string;
   refreshToken: string;
   expiresInSeconds: number;
+  refreshTokenExpiresInSeconds: number;
   user: {
     id: string;
     email: string;
@@ -33,6 +34,10 @@ export interface AuthTokensResult {
 
 @Injectable()
 export class AuthService {
+  private readonly DEFAULT_REFRESH_TTL = 7 * 24 * 60 * 60; // 7 days in seconds
+  private readonly ADMIN_REFRESH_TTL = 12 * 60 * 60; // 12 hours for admin governance
+  private readonly GRACE_PERIOD_SECONDS = 15; // Concurrency grace period for multi-tab races
+
   constructor(
     @InjectRepository(Account)
     private readonly accountRepo: Repository<Account>,
@@ -118,9 +123,51 @@ export class AuthService {
 
   async refresh(refreshToken: string): Promise<AuthTokensResult> {
     const redisKey = `refresh_token:${refreshToken}`;
-    const accountId = await this.redisClient.get(redisKey);
+    let accountId = await this.redisClient.get(redisKey);
 
+    // If primary key not found, check if it was recently rotated within grace window (multi-tab race recovery)
     if (!accountId) {
+      const graceKey = `refresh_token_grace:${refreshToken}`;
+      const activeRotatedToken = await this.redisClient.get(graceKey);
+      if (activeRotatedToken) {
+        const activeAccountId = await this.redisClient.get(`refresh_token:${activeRotatedToken}`);
+        if (activeAccountId) {
+          const account = await this.accountRepo.findOne({
+            where: { id: activeAccountId },
+            relations: ["roles"],
+          });
+          if (account && account.isActive) {
+            const roles = account.roles?.map((r) => r.role) || [AccountRoleType.BUYER];
+            const isAdmin = roles.includes(AccountRoleType.SUPER_ADMIN);
+            const refreshTtl = isAdmin ? this.ADMIN_REFRESH_TTL : this.DEFAULT_REFRESH_TTL;
+            const payload = {
+              sub: account.id,
+              email: account.email,
+              roles,
+              activeRole: roles[0] || AccountRoleType.BUYER,
+            };
+            const accessToken = await this.jwtService.signAsync(payload, {
+              expiresIn: "15m",
+              secret: this.configService.get<string>("JWT_SECRET"),
+            });
+            return {
+              accessToken,
+              refreshToken: activeRotatedToken,
+              expiresInSeconds: 900,
+              refreshTokenExpiresInSeconds: refreshTtl,
+              user: {
+                id: account.id,
+                email: account.email,
+                phone: account.phone,
+                fullName: account.fullName,
+                roles,
+                activeRole: roles[0] || AccountRoleType.BUYER,
+              },
+            };
+          }
+        }
+      }
+
       throw new UnauthorizedException("Invalid or expired refresh token");
     }
 
@@ -137,19 +184,39 @@ export class AuthService {
     }
 
     const roles = account.roles?.map((r) => r.role) || [AccountRoleType.BUYER];
-    return this.generateTokens(account, roles, roles[0]);
+    return this.generateTokens(account, roles, roles[0], refreshToken);
   }
 
   async logout(refreshToken: string): Promise<{ success: boolean }> {
     const redisKey = `refresh_token:${refreshToken}`;
+    const accountId = await this.redisClient.get(redisKey);
+    if (accountId) {
+      await this.redisClient.srem(`account_sessions:${accountId}`, refreshToken);
+    }
     await this.redisClient.del(redisKey);
+    await this.redisClient.del(`refresh_token_grace:${refreshToken}`);
     return { success: true };
+  }
+
+  async revokeAllSessions(accountId: string): Promise<void> {
+    const sessionsKey = `account_sessions:${accountId}`;
+    const tokens = await this.redisClient.smembers(sessionsKey);
+    if (tokens && tokens.length > 0) {
+      const pipeline = this.redisClient.pipeline();
+      for (const token of tokens) {
+        pipeline.del(`refresh_token:${token}`);
+        pipeline.del(`refresh_token_grace:${token}`);
+      }
+      pipeline.del(sessionsKey);
+      await pipeline.exec();
+    }
   }
 
   private async generateTokens(
     account: Account,
     roles: string[],
     activeRole: string,
+    previousRefreshToken?: string,
   ): Promise<AuthTokensResult> {
     const payload = {
       sub: account.id,
@@ -163,17 +230,33 @@ export class AuthService {
       secret: this.configService.get<string>("JWT_SECRET"),
     });
 
-    // 7-day cryptographic refresh token
-    const refreshToken = crypto.randomUUID();
-    const redisKey = `refresh_token:${refreshToken}`;
-    const sevenDaysInSeconds = 7 * 24 * 60 * 60;
+    // 7-day rolling refresh token for standard campus accounts, 12-hour for Super Admin
+    const isAdmin = roles.includes(AccountRoleType.SUPER_ADMIN);
+    const refreshTtl = isAdmin ? this.ADMIN_REFRESH_TTL : this.DEFAULT_REFRESH_TTL;
 
-    await this.redisClient.set(redisKey, account.id, "EX", sevenDaysInSeconds);
+    const refreshToken = randomUUID();
+    const redisKey = `refresh_token:${refreshToken}`;
+
+    await this.redisClient.set(redisKey, account.id, "EX", refreshTtl);
+    await this.redisClient.sadd(`account_sessions:${account.id}`, refreshToken);
+    await this.redisClient.expire(`account_sessions:${account.id}`, refreshTtl);
+
+    // If this was a rotation, store the previous token in grace index for 15s to prevent concurrent tab drops
+    if (previousRefreshToken) {
+      await this.redisClient.srem(`account_sessions:${account.id}`, previousRefreshToken);
+      await this.redisClient.set(
+        `refresh_token_grace:${previousRefreshToken}`,
+        refreshToken,
+        "EX",
+        this.GRACE_PERIOD_SECONDS,
+      );
+    }
 
     return {
       accessToken,
       refreshToken,
       expiresInSeconds: 900, // 15 mins
+      refreshTokenExpiresInSeconds: refreshTtl,
       user: {
         id: account.id,
         email: account.email,

@@ -15,6 +15,7 @@ const config_1 = require("@nestjs/config");
 const client_s3_1 = require("@aws-sdk/client-s3");
 const s3_request_presigner_1 = require("@aws-sdk/s3-request-presigner");
 const node_crypto_1 = require("node:crypto");
+const imagekit_1 = require("imagekit");
 const ALLOWED_MIME_TYPES = new Set([
     "image/jpeg",
     "image/png",
@@ -30,6 +31,9 @@ let StorageService = class StorageService {
     publicBucket;
     privateBucket;
     publicDomain;
+    imageKit;
+    imageKitPublicKey;
+    imageKitUrlEndpoint;
     constructor(config) {
         this.config = config;
         const accountId = this.config.get("R2_ACCOUNT_ID", "local-r2-account");
@@ -46,6 +50,42 @@ let StorageService = class StorageService {
                 secretAccessKey,
             },
         });
+        this.imageKitPublicKey = this.config.get("IMAGEKIT_PUBLIC_KEY", "public_quickerrand_demo");
+        const imageKitPrivateKey = this.config.get("IMAGEKIT_PRIVATE_KEY", "private_quickerrand_demo");
+        this.imageKitUrlEndpoint = this.config.get("IMAGEKIT_URL_ENDPOINT", "https://ik.imagekit.io/quickerrand").replace(/\/$/, "");
+        this.imageKit = new imagekit_1.default({
+            publicKey: this.imageKitPublicKey,
+            privateKey: imageKitPrivateKey,
+            urlEndpoint: this.imageKitUrlEndpoint,
+        });
+    }
+    getImageKitAuth(token, expire) {
+        const auth = this.imageKit.getAuthenticationParameters(token, expire);
+        return {
+            token: auth.token,
+            expire: auth.expire,
+            signature: auth.signature,
+            publicKey: this.imageKitPublicKey,
+            urlEndpoint: this.imageKitUrlEndpoint,
+        };
+    }
+    async uploadToImageKit(request) {
+        const res = await this.imageKit.upload({
+            file: request.file,
+            fileName: request.fileName,
+            folder: request.folder || "/quickerrand",
+            tags: request.tags,
+            useUniqueFileName: request.useUniqueFileName !== false,
+        });
+        return {
+            fileId: res.fileId,
+            name: res.name,
+            url: res.url,
+            thumbnailUrl: res.thumbnailUrl,
+            filePath: res.filePath,
+            fileType: res.fileType,
+            size: res.size,
+        };
     }
     async getPresignedUploadUrl(request) {
         if (!ALLOWED_MIME_TYPES.has(request.contentType.toLowerCase())) {

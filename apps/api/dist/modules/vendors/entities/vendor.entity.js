@@ -17,6 +17,8 @@ var VendorCategory;
 (function (VendorCategory) {
     VendorCategory["FOOD_AND_DRINKS"] = "FOOD_AND_DRINKS";
     VendorCategory["GROCERIES_AND_SHOPS"] = "GROCERIES_AND_SHOPS";
+    VendorCategory["PHARMACY"] = "PHARMACY";
+    VendorCategory["COOKING_GAS"] = "COOKING_GAS";
 })(VendorCategory || (exports.VendorCategory = VendorCategory = {}));
 let Vendor = class Vendor {
     id;

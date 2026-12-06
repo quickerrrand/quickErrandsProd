@@ -31,8 +31,18 @@ describe("OrderService (Hybrid Checkout, Concurrency & Lifecycle)", () => {
   let pricingService: PricingService;
   let dataSource: Partial<DataSource>;
   let mockEntityManager: Partial<EntityManager>;
+  let dispatchService: any;
 
   beforeEach(() => {
+    dispatchService = {
+      initiateDispatch: vi.fn().mockResolvedValue({ job: {}, offers: [] }),
+      checkCapacity: vi.fn().mockResolvedValue({
+        available: true,
+        eligibleRunnersCount: 1,
+        estimatedPickupMinutes: 10,
+      }),
+      getAssignedRunnerForOrder: vi.fn().mockResolvedValue(null),
+    };
     orderRepo = {
       findOne: vi.fn(),
       find: vi.fn(),
@@ -90,6 +100,7 @@ describe("OrderService (Hybrid Checkout, Concurrency & Lifecycle)", () => {
       campusRepo as Repository<Campus>,
       pricingService,
       dataSource as DataSource,
+      dispatchService,
     );
   });
 
@@ -390,6 +401,60 @@ describe("OrderService (Hybrid Checkout, Concurrency & Lifecycle)", () => {
       expect(result.order.status).toBe(OrderStatus.CONFIRMED);
       expect(result.paymentIntent.status).toBe(PaymentStatus.PAID);
       expect(result.paymentIntent.simulationMode).toBe(true);
+    });
+  });
+
+  describe("createOrder runner capacity enforcement", () => {
+    it("rejects delivery order with 409 Conflict when runner capacity is unavailable", async () => {
+      (campusRepo.findOne as any).mockResolvedValue({ id: "campus-1", isActive: true });
+      dispatchService.checkCapacity.mockResolvedValueOnce({
+        available: false,
+        eligibleRunnersCount: 0,
+        estimatedPickupMinutes: 0,
+      });
+
+      await expect(
+        orderService.createOrder("buyer-1", {
+          campusId: "campus-1",
+          serviceType: "FOOD_AND_DRINKS",
+          fulfillmentMode: "DELIVERY",
+          pickupAddressText: "Kitchen",
+          dropoffAddressText: "Hall",
+          pickupLatitude: 11.152,
+          pickupLongitude: 7.649,
+          dropoffLatitude: 11.154,
+          dropoffLongitude: 7.646,
+          items: [{ name: "Rice", quantity: 1, unitPriceKobo: 200000 }],
+        }),
+      ).rejects.toThrow(
+        "No eligible runner capacity is available. Pickup is the only option for this request.",
+      );
+    });
+
+    it("allows pickup order even when delivery runner capacity is unavailable", async () => {
+      (campusRepo.findOne as any).mockResolvedValue({ id: "campus-1", isActive: true });
+      (mockEntityManager.findOne as any).mockImplementation((entity: any) => {
+        if (entity === PaymentIntent) {
+          return { id: "pi-1", orderId: "order-1", status: PaymentStatus.PENDING };
+        }
+        return null;
+      });
+
+      const order = await orderService.createOrder("buyer-1", {
+        campusId: "campus-1",
+        serviceType: "FOOD_AND_DRINKS",
+        fulfillmentMode: "PICKUP",
+        pickupAddressText: "Kitchen",
+        dropoffAddressText: "Counter",
+        pickupLatitude: 11.152,
+        pickupLongitude: 7.649,
+        dropoffLatitude: 11.152,
+        dropoffLongitude: 7.649,
+        items: [{ name: "Rice", quantity: 1, unitPriceKobo: 200000 }],
+      });
+
+      expect(order.fulfillmentMode).toBe("PICKUP");
+      expect(dispatchService.checkCapacity).not.toHaveBeenCalled();
     });
   });
 });

@@ -22,8 +22,11 @@ import {
   Map as MapIcon,
   MapPin,
   MessageCircle,
+  MessageSquare,
   Navigation,
+  Phone,
   Plus,
+  Radio,
   Send,
   ShieldCheck,
   Trash2,
@@ -37,6 +40,13 @@ import {
   buildRoutePreview,
   formatDistance,
 } from "@/lib/location/abu-landmarks";
+import {
+  emitRunnerLocation,
+  subscribeToRunnerAlerts,
+  type IncomingRunnerOfferAlert,
+} from "@/lib/api/tracking-socket";
+import { IncomingOfferModal } from "./components/incoming-offer-modal";
+import { usePushNotifications } from "@/hooks/use-push-notifications";
 import {
   useEffect,
   useMemo,
@@ -65,6 +75,13 @@ import type {
   RunnerService,
 } from "@/lib/buyer/types";
 import { routes } from "@/lib/routes";
+import {
+  runnerApi,
+  chatApi,
+  mergeAndDeduplicateMessages,
+  type BackendChatMessageDto,
+  type LocalOrderChatMessage,
+} from "@/lib/api";
 
 type RunnerView = "dashboard" | "jobs" | "wallet" | "messages" | "profile";
 
@@ -78,6 +95,8 @@ const nav: WorkspaceNavItem[] = [
 
 export interface RunnerOffer {
   id: string;
+  orderId?: string;
+  orderNumber?: string;
   title: string;
   detail: string;
   pickupLandmark: string;
@@ -114,10 +133,159 @@ export function RunnerWorkspace({ view }: { view: RunnerView }) {
   const { state } = useBuyerDemo();
   const runner = state.runnerProfile;
   const [online, setOnline] = useState(false);
+  const [liveProfile, setLiveProfile] = useState<any>(null);
+  const [liveOffers, setLiveOffers] = useState<any[]>([]);
+  const [liveAssignment, setLiveAssignment] = useState<any>(null);
   const [accepted, setAccepted] = useState<string | null>(null);
+  const [declinedOfferIds, setDeclinedOfferIds] = useState<string[]>([]);
   const [notice, setNotice] = useState("");
+  const [incomingOffer, setIncomingOffer] = useState<IncomingRunnerOfferAlert | null>(null);
+
+  const {
+    isSupported: isPushSupported,
+    isSubscribed: isPushSubscribed,
+    isLoading: isPushLoading,
+    subscribeToPush,
+    unsubscribeFromPush,
+  } = usePushNotifications();
+
+  // Listen for real-time dispatch alerts for this runner
+  useEffect(() => {
+    if (!online) return;
+    const runnerId = liveProfile?.id || (runner as any)?.id || "RUNNER-DEMO";
+    const unsubscribe = subscribeToRunnerAlerts(runnerId, (alert) => {
+      setIncomingOffer(alert);
+      refreshData();
+    });
+    return () => unsubscribe();
+  }, [online, liveProfile?.id, (runner as any)?.id]);
+
+  const handleAcceptIncomingOffer = async (offer: IncomingRunnerOfferAlert) => {
+    try {
+      setNotice(`Claiming dispatch offer for order #${offer.orderNumber || offer.jobId.slice(0, 8)}...`);
+      await runnerApi.claimOffer(offer.offerId);
+      setAccepted(offer.offerId);
+      setIncomingOffer(null);
+      setNotice("Job successfully claimed! Proceeding to pickup handover.");
+      await refreshData();
+    } catch (err: any) {
+      console.warn("Claim incoming offer error:", err);
+      setNotice(err?.message || "Could not claim offer. It may have expired or been claimed by another runner.");
+      setIncomingOffer(null);
+    }
+  };
+
+  const handleDeclineIncomingOffer = (offerId: string) => {
+    setDeclinedOfferIds((prev) => [...prev, offerId]);
+    setIncomingOffer(null);
+    setNotice("Offer declined.");
+  };
+
+  const refreshData = async () => {
+    try {
+      const [offersRes, assignmentRes] = await Promise.all([
+        runnerApi.getMyOffers().catch(() => []),
+        runnerApi.getMyActiveAssignment().catch(() => null),
+      ]);
+      setLiveOffers(Array.isArray(offersRes) ? offersRes : []);
+      setLiveAssignment(assignmentRes || null);
+      if (assignmentRes?.id && !accepted) {
+        setAccepted(assignmentRes.id);
+      }
+    } catch (e) {
+      // quiet poll
+    }
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadRunner() {
+      try {
+        const p = await runnerApi.getMyProfile();
+        if (!cancelled && p) {
+          setLiveProfile(p);
+          if ((p as any).presence?.isOnline !== undefined) {
+            setOnline(Boolean((p as any).presence.isOnline));
+          }
+        }
+        await refreshData();
+      } catch (err) {
+        console.warn("Runner profile load notice:", err);
+      }
+    }
+    loadRunner();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      refreshData();
+    }, 3500);
+    return () => clearInterval(timer);
+  }, [accepted]);
+
+  const handleToggleOnline = async () => {
+    const next = !online;
+    setOnline(next);
+    setNotice(`Availability set to ${next ? "online" : "offline"}.`);
+    try {
+      await runnerApi.toggleShiftStatus(next);
+      if (next) {
+        await runnerApi.updateLocation({ latitude: 11.152, longitude: 7.649 });
+      }
+      await refreshData();
+    } catch (err) {
+      console.warn("Live runner shift toggle warning:", err);
+    }
+  };
+
+  const displayOffers: RunnerOffer[] = useMemo(() => {
+    if (liveOffers.length > 0) {
+      return liveOffers
+        .filter((o) => !declinedOfferIds.includes(o.id))
+        .map((o) => {
+          const order = o.job?.order;
+          const vendor = order?.vendor;
+          const pickupLandmark =
+            vendor?.name || order?.pickupAddressText || "Food Court, Samaru Campus";
+          const dropoffLandmark = order?.dropoffAddressText || "Suleiman Hall";
+          const orderNum = order?.orderNumber || o.job?.orderId?.slice(0, 8);
+          const isGasOrder =
+            order?.serviceType === "COOKING_GAS" ||
+            order?.serviceType === "COOKING_GAS_REFILL";
+          const isPharmacyOrder = order?.serviceType === "PHARMACY";
+          const title = isGasOrder
+            ? `Deliver Cooking Gas Refill #${orderNum}`
+            : isPharmacyOrder
+              ? `Deliver Pharmacy Order #${orderNum}`
+              : `Deliver order #${orderNum}`;
+          return {
+            id: o.id,
+            orderId: o.job?.orderId,
+            orderNumber: order?.orderNumber || orderNum,
+            title,
+            detail: `${pickupLandmark} → ${dropoffLandmark}`,
+            pickupLandmark,
+            dropoffLandmark,
+            earnings: order?.deliveryFeeKobo || 70000,
+            type: isGasOrder ? "Specialist Gas Dispatch" : "Live Dispatch Match",
+            zone: "Samaru" as const,
+          };
+        });
+    }
+    return (online ? [] : offers).filter((o) => !declinedOfferIds.includes(o.id));
+  }, [liveOffers, online, declinedOfferIds]);
+
+  const isApprovedRunner =
+    liveProfile?.status === "APPROVED" ||
+    state.profile.isRunner ||
+    state.profile.runnerApplication?.status === "approved";
+
   if (
-    !state.profile.isRunner &&
+    !isApprovedRunner &&
+    !liveProfile &&
     state.profile.runnerApplication &&
     state.profile.runnerApplication.status !== "approved"
   ) {
@@ -137,96 +305,201 @@ export function RunnerWorkspace({ view }: { view: RunnerView }) {
       </WorkspaceShell>
     );
   }
+  const currentActiveOffer: RunnerOffer | null = useMemo(() => {
+    if (liveAssignment?.job) {
+      const order = liveAssignment.job.order;
+      const vendor = order?.vendor;
+      const pickupLandmark =
+        vendor?.name || order?.pickupAddressText || "Food Court, Samaru Campus";
+      const dropoffLandmark = order?.dropoffAddressText || "Suleiman Hall";
+      const orderNum = order?.orderNumber || liveAssignment.job.orderId?.slice(0, 8);
+      return {
+        id: liveAssignment.id,
+        orderId: liveAssignment.job.orderId,
+        orderNumber: order?.orderNumber || orderNum,
+        title: `Order #${orderNum}`,
+        detail: `${pickupLandmark} → ${dropoffLandmark}`,
+        pickupLandmark,
+        dropoffLandmark,
+        earnings: order?.deliveryFeeKobo || 70000,
+        type: "Active Assignment",
+        zone: "Samaru" as const,
+      };
+    }
+    if (accepted) {
+      const match =
+        displayOffers.find((o) => o.id === accepted) ||
+        offers.find((o) => o.id === accepted);
+      const demoOrder =
+        state.orders.find(
+          (o) =>
+            o.id === (match as any)?.orderId ||
+            o.id === accepted ||
+            (o.runner && o.status === "active"),
+        ) || state.orders[0];
+
+      if (match) {
+        return {
+          ...match,
+          orderId: match.orderId || demoOrder?.id || "QE-DEMO-ORDER",
+          orderNumber: match.orderNumber || demoOrder?.id || match.title,
+        };
+      }
+      if (demoOrder) {
+        return {
+          id: demoOrder.id,
+          orderId: demoOrder.id,
+          orderNumber: demoOrder.id,
+          title: `Order #${demoOrder.id}`,
+          detail: "Campus delivery",
+          pickupLandmark: demoOrder.vendor || "Campus Vendor",
+          dropoffLandmark: demoOrder.deliveryAddress || "Hostel",
+          earnings: 70000,
+          type: "Demo Order",
+          zone: "Samaru" as const,
+        };
+      }
+    }
+    return null;
+  }, [liveAssignment, accepted, displayOffers, state.orders]);
+
   return (
     <WorkspaceShell
       label="Runner workspace"
       nav={nav}
       navPosition="top"
       user={{
-        name: `${runner.firstName} ${runner.lastName}`,
+        name: liveProfile?.account?.fullName || `${runner.firstName} ${runner.lastName}`,
         avatar: runner.avatar,
         href: routes.runner.profile,
       }}
     >
+      <IncomingOfferModal
+        offer={incomingOffer}
+        onAccept={handleAcceptIncomingOffer}
+        onDecline={handleDeclineIncomingOffer}
+      />
       <p className="sr-only" role="status" aria-live="polite">
         {notice}
       </p>
       <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-xs font-semibold tracking-[.08em] text-action uppercase">
-            Runner preview
+            Runner Workspace
           </p>
           <h1 className="mt-1 text-2xl font-semibold tracking-[-.015em] sm:text-3xl">
             {view === "dashboard"
-              ? "Good day, Sulaiman"
+              ? `Good day, ${liveProfile?.account?.fullName?.split(" ")[0] || "Sulaiman"}`
               : nav.find((item) => item.href === routes.runner[view])?.label}
           </h1>
           <p className="mt-2 text-sm text-text-muted">
-            All offers, balances and actions here are simulated for frontend
-            review.
+            Live orders dispatched across ABU campus. Accept errands and enter verification PINs upon handover.
           </p>
         </div>
-        {view === "dashboard" && (
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            role="switch"
-            aria-checked={online}
-            onClick={() => {
-              setOnline((current) => !current);
-              setNotice(
-                `Availability set to ${!online ? "online" : "offline"}.`,
-              );
-            }}
-            className={`inline-flex min-h-11 items-center gap-3 rounded-xl border px-4 text-sm font-medium ${online ? "border-border-strong bg-success-soft text-success" : "border-border bg-surface text-text-muted"}`}
+            onClick={isPushSubscribed ? unsubscribeFromPush : subscribeToPush}
+            disabled={isPushLoading || !isPushSupported}
+            className={`inline-flex min-h-11 items-center gap-2 rounded-xl border px-3.5 text-xs font-medium transition-colors ${
+              isPushSubscribed
+                ? "border-action/30 bg-action/10 text-action"
+                : "border-border bg-surface text-text-muted hover:text-text"
+            } disabled:opacity-50`}
+            title={
+              !isPushSupported
+                ? "Push notifications not supported on this device"
+                : isPushSubscribed
+                  ? "Push alerts active - click to disable"
+                  : "Enable device push alerts for incoming jobs"
+            }
           >
-            <span
-              className={`size-3 rounded-full ${online ? "bg-success" : "bg-text-muted"}`}
-            />
-            {online ? "Online and accepting" : "Offline"}
+            <Bell className={`size-4 ${isPushSubscribed ? "text-action fill-action/20" : ""}`} />
+            <span>
+              {isPushLoading
+                ? "Updating..."
+                : isPushSubscribed
+                  ? "Push Alerts Active"
+                  : "Enable Push Alerts"}
+            </span>
           </button>
-        )}
+          {view === "dashboard" && (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={online}
+              onClick={handleToggleOnline}
+              className={`inline-flex min-h-11 items-center gap-3 rounded-xl border px-4 text-sm font-medium ${online ? "border-border-strong bg-success-soft text-success" : "border-border bg-surface text-text-muted"}`}
+            >
+              <span
+                className={`size-3 rounded-full ${online ? "bg-success" : "bg-text-muted"}`}
+              />
+              {online ? "Online and accepting" : "Offline"}
+            </button>
+          )}
+        </div>
       </header>
       <div className="mt-5">
         <DemoNotice>
-          Going online never requests background location in this demo. A real
-          app would ask before sharing live job location and would check runner
-          eligibility.
+          Live dispatch enabled. Toggle availability above to receive campus deliveries and earn per completed errand.
         </DemoNotice>
       </div>
       <div className="mt-5">
         {view === "dashboard" && (
-          <Dashboard online={online} accepted={accepted} />
+          <Dashboard
+            online={online}
+            accepted={accepted}
+            offersList={displayOffers}
+            activeAssignment={liveAssignment}
+          />
         )}
         {view === "jobs" && (
           <Jobs
             accepted={accepted}
             setAccepted={setAccepted}
             setNotice={setNotice}
+            offersList={displayOffers}
+            liveAssignment={liveAssignment}
+            onRefresh={refreshData}
+            onDeclineOffer={(offerId) =>
+              setDeclinedOfferIds((prev) => [...prev, offerId])
+            }
           />
         )}
         {view === "wallet" && <RunnerWallet setNotice={setNotice} />}
-        {view === "messages" && <RunnerMessages />}
+        {view === "messages" && (
+          <RunnerMessages
+            liveAssignment={liveAssignment}
+            activeOffer={currentActiveOffer}
+            setNotice={setNotice}
+          />
+        )}
         {view === "profile" && <RunnerProfile setNotice={setNotice} />}
       </div>
     </WorkspaceShell>
   );
 }
 
+
 function Dashboard({
   online,
   accepted,
+  offersList,
+  activeAssignment,
 }: {
   online: boolean;
   accepted: string | null;
+  offersList: RunnerOffer[];
+  activeAssignment: any;
 }) {
   const [mapView, setMapView] = useState(false);
 
   const offerCoordinates = useMemo(() => {
-    return offers.map((o) => {
+    return offersList.map((o) => {
       const lm = searchLandmarks(o.pickupLandmark)[0];
       return lm?.coordinates || { lat: 11.152, lng: 7.648 };
     });
-  }, []);
+  }, [offersList]);
 
   return (
     <div className="space-y-6">
@@ -238,13 +511,13 @@ function Dashboard({
         </div>
         <div className="rounded-card border border-border bg-surface p-4 shadow-card">
           <p className="text-xs font-medium text-text-muted">Available Jobs</p>
-          <p className="mt-1 text-2xl font-semibold text-text">{online ? offers.length : 0}</p>
+          <p className="mt-1 text-2xl font-semibold text-text">{online ? offersList.length : 0}</p>
           <p className="mt-1 text-[11px] text-text-muted">{online ? "Nearby campus requests" : "Go online to receive"}</p>
         </div>
         <div className="rounded-card border border-border bg-surface p-4 shadow-card">
           <p className="text-xs font-medium text-text-muted">Active Jobs</p>
-          <p className="mt-1 text-2xl font-semibold text-info">{accepted ? 1 : 0}</p>
-          <p className="mt-1 text-[11px] text-text-muted">{accepted ? "In progress" : "No ongoing errand"}</p>
+          <p className="mt-1 text-2xl font-semibold text-info">{activeAssignment || accepted ? 1 : 0}</p>
+          <p className="mt-1 text-[11px] text-text-muted">{activeAssignment || accepted ? "In progress" : "No ongoing errand"}</p>
         </div>
         <div className="rounded-card border border-border bg-surface p-4 shadow-card">
           <p className="text-xs font-medium text-text-muted">Completed Today</p>
@@ -295,9 +568,19 @@ function Dashboard({
                 Showing eligible pickup hubs. Select &quot;Jobs&quot; to review compensation and accept.
               </p>
             </div>
+          ) : offersList.length === 0 ? (
+            <div className="rounded-card border border-border bg-surface p-6 text-center text-xs text-text-muted space-y-2">
+              <Bike className="size-8 mx-auto text-text-muted opacity-50" />
+              <p className="font-medium text-text text-sm">No pending dispatch offers</p>
+              <p>
+                {online
+                  ? "Orders marked ready for delivery by vendors will appear here automatically."
+                  : "Toggle your availability switch online above to receive real-time campus orders."}
+              </p>
+            </div>
           ) : (
             <div className="space-y-3">
-              {offers.map((offer) => (
+              {offersList.map((offer) => (
                 <article
                   key={offer.id}
                   className="rounded-card border border-border bg-surface p-4 shadow-card flex flex-col sm:flex-row sm:items-center justify-between gap-3"
@@ -352,17 +635,53 @@ function Jobs({
   accepted,
   setAccepted,
   setNotice,
+  offersList,
+  liveAssignment,
+  onRefresh,
+  onDeclineOffer,
 }: {
   accepted: string | null;
   setAccepted: (value: string | null) => void;
   setNotice: (value: string) => void;
+  offersList: RunnerOffer[];
+  liveAssignment: any;
+  onRefresh?: () => Promise<void>;
+  onDeclineOffer?: (offerId: string) => void;
 }) {
   const [inspectingOfferId, setInspectingOfferId] = useState<string | null>(null);
-  const [jobProgressStage, setJobProgressStage] = useState<
-    "accepted" | "arrived_pickup" | "picked_up" | "in_transit" | "arrived_dropoff" | "delivered"
-  >("accepted");
+  const [pin, setPin] = useState("");
+  const [verifying, setVerifying] = useState(false);
+  const [pinError, setPinError] = useState("");
+  const [isChatOpen, setIsChatOpen] = useState(false);
 
-  const activeOffer = offers.find((o) => o.id === accepted);
+  const activeOffer: RunnerOffer | null = useMemo(() => {
+    if (liveAssignment?.job) {
+      const order = liveAssignment.job.order;
+      const vendor = order?.vendor;
+      const pickupLandmark =
+        vendor?.name || order?.pickupAddressText || "Food Court, Samaru Campus";
+      const dropoffLandmark = order?.dropoffAddressText || "Suleiman Hall";
+      const orderNum = order?.orderNumber || liveAssignment.job.orderId?.slice(0, 8);
+      return {
+        id: liveAssignment.id,
+        title: `Order #${orderNum}`,
+        detail: `${pickupLandmark} → ${dropoffLandmark}`,
+        pickupLandmark,
+        dropoffLandmark,
+        earnings: order?.deliveryFeeKobo || 70000,
+        type: "Active Assignment",
+        zone: "Samaru" as const,
+      };
+    }
+    if (accepted) {
+      return (
+        offersList.find((o) => o.id === accepted) ||
+        offers.find((o) => o.id === accepted) ||
+        null
+      );
+    }
+    return null;
+  }, [liveAssignment, accepted, offersList]);
 
   const activePickupLandmark = activeOffer
     ? searchLandmarks(activeOffer.pickupLandmark)[0] || searchLandmarks("library")[0]
@@ -381,119 +700,248 @@ function Jobs({
     );
   }, [activePickupLandmark, activeDropoffLandmark]);
 
-  const progressLabels = {
-    accepted: "1. Head to Pickup",
-    arrived_pickup: "2. Confirm Handover at Pickup",
-    picked_up: "3. Start Transit to Destination",
-    in_transit: "4. Arrive at Drop-off",
-    arrived_dropoff: "5. Handover to Recipient",
-    delivered: "Delivery Complete",
-  };
+  const effectiveOrderId =
+    liveAssignment?.job?.orderId ||
+    activeOffer?.orderId ||
+    (accepted && !accepted.startsWith("offer-") ? accepted : undefined) ||
+    "QE-DEMO-ORDER";
 
-  const handleNextStage = () => {
-    if (jobProgressStage === "accepted") {
-      setJobProgressStage("arrived_pickup");
-      setNotice("Status updated: Arrived at pickup point.");
-    } else if (jobProgressStage === "arrived_pickup") {
-      setJobProgressStage("picked_up");
-      setNotice("Status updated: Package verified and collected.");
-    } else if (jobProgressStage === "picked_up") {
-      setJobProgressStage("in_transit");
-      setNotice("Status updated: In transit to delivery address.");
-    } else if (jobProgressStage === "in_transit") {
-      setJobProgressStage("arrived_dropoff");
-      setNotice("Status updated: Arrived at recipient location.");
-    } else if (jobProgressStage === "arrived_dropoff") {
-      setJobProgressStage("delivered");
-      setNotice("Handover confirmed! Delivery earnings credited to your wallet.");
+  const effectiveOrderAlias =
+    liveAssignment?.job?.order?.orderNumber ||
+    activeOffer?.orderNumber ||
+    (activeOffer?.title?.startsWith("Order #")
+      ? activeOffer.title.replace("Order #", "")
+      : undefined);
+
+  const customerName =
+    liveAssignment?.job?.order?.buyer?.fullName ||
+    "Campus Student (Recipient)";
+
+  const customerPhone =
+    liveAssignment?.job?.order?.buyer?.phone ||
+    "08012345678";
+
+  const [isBroadcastingGps, setIsBroadcastingGps] = useState(false);
+  const [broadcastProgress, setBroadcastProgress] = useState(0);
+  const [useDeviceGps, setUseDeviceGps] = useState(false);
+  const [lastBroadcastTime, setLastBroadcastTime] = useState<Date | null>(null);
+
+  const currentBroadcastCoords = useMemo(() => {
+    if (!activeRoute?.polyline || activeRoute.polyline.length < 2) return null;
+    const poly = activeRoute.polyline;
+    const segmentCount = poly.length - 1;
+    const progress = Math.min(1, Math.max(0, broadcastProgress));
+    const scaledIndex = progress * segmentCount;
+    const currIndex = Math.min(Math.floor(scaledIndex), segmentCount - 1);
+    const segmentT = scaledIndex - currIndex;
+    const p1 = poly[currIndex];
+    const p2 = poly[currIndex + 1];
+    return {
+      lat: Number((p1.lat + (p2.lat - p1.lat) * segmentT).toFixed(5)),
+      lng: Number((p1.lng + (p2.lng - p1.lng) * segmentT).toFixed(5)),
+    };
+  }, [activeRoute, broadcastProgress]);
+
+  useEffect(() => {
+    if (!isBroadcastingGps) return;
+    const interval = setInterval(() => {
+      setBroadcastProgress((prev) => {
+        const next = Number((prev + 0.04).toFixed(2));
+        if (next >= 1) {
+          setIsBroadcastingGps(false);
+          return 1;
+        }
+        return next;
+      });
+    }, 2000);
+    return () => clearInterval(interval);
+  }, [isBroadcastingGps]);
+
+  useEffect(() => {
+    if (isBroadcastingGps && currentBroadcastCoords && effectiveOrderId) {
+      emitRunnerLocation(effectiveOrderId, {
+        latitude: currentBroadcastCoords.lat,
+        longitude: currentBroadcastCoords.lng,
+        heading: 90,
+        speedMps: 4.5,
+      });
+      setLastBroadcastTime(new Date());
+    }
+  }, [isBroadcastingGps, currentBroadcastCoords, effectiveOrderId]);
+
+  useEffect(() => {
+    if (!useDeviceGps || typeof navigator === "undefined" || !navigator.geolocation) return;
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        if (!effectiveOrderId) return;
+        emitRunnerLocation(effectiveOrderId, {
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+          heading: pos.coords.heading || undefined,
+          speedMps: pos.coords.speed || undefined,
+        });
+        setLastBroadcastTime(new Date());
+      },
+      (err) => console.warn("Device GPS error:", err),
+      { enableHighAccuracy: true, maximumAge: 5000 },
+    );
+    return () => navigator.geolocation.clearWatch(watchId);
+  }, [useDeviceGps, effectiveOrderId]);
+
+  const handleClaim = async (offer: RunnerOffer) => {
+    if (offer.id.startsWith("offer-")) {
+      setAccepted(offer.id);
+      setNotice("Job accepted! Safe transit navigation enabled below.");
+      return;
+    }
+    try {
+      setNotice("Claiming dispatch offer...");
+      await runnerApi.claimOffer(offer.id);
+      setAccepted(offer.id);
+      setNotice("Job successfully claimed! Proceed to pickup handover.");
+      await onRefresh?.();
+    } catch (err: any) {
+      console.warn("Claim offer error:", err);
+      setNotice(err?.message || "Could not claim offer. It may have expired or been claimed by another runner.");
     }
   };
+
+  const handleVerifyPickup = async () => {
+    if (!liveAssignment?.jobId) return;
+    if (!pin.trim()) {
+      setPinError("Please enter the 4-digit pickup PIN.");
+      return;
+    }
+    setVerifying(true);
+    setPinError("");
+    try {
+      await runnerApi.verifyPickupPin(liveAssignment.jobId, pin.trim());
+      setPin("");
+      setNotice("Pickup verified! Order is now in transit to customer.");
+      await onRefresh?.();
+    } catch (err: any) {
+      setPinError(err?.message || "Invalid pickup PIN. In testing: use 1234");
+    } finally {
+      setVerifying(false);
+    }
+  };
+
+  const handleVerifyDelivery = async () => {
+    if (!liveAssignment?.jobId) return;
+    if (!pin.trim()) {
+      setPinError("Please enter the 4-digit delivery PIN.");
+      return;
+    }
+    setVerifying(true);
+    setPinError("");
+    try {
+      await runnerApi.verifyDeliveryPin(liveAssignment.jobId, pin.trim());
+      setPin("");
+      setNotice("Delivery verified! Order completed and earnings credited.");
+      await onRefresh?.();
+    } catch (err: any) {
+      setPinError(err?.message || "Invalid delivery PIN. In testing: use 1234");
+    } finally {
+      setVerifying(false);
+    }
+  };
+
+  const isRunnerAssigned = liveAssignment?.job?.status === "RUNNER_ASSIGNED";
+  const isPickedUp = liveAssignment?.job?.status === "PICKED_UP";
+  const isDelivered = liveAssignment?.job?.status === "DELIVERED";
 
   return (
     <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_22rem]">
       <section className="space-y-4">
         <h2 className="text-lg font-semibold">Available Job Offers</h2>
-        {offers.map((offer) => {
-          const isInspecting = inspectingOfferId === offer.id;
-          const pLandmark = searchLandmarks(offer.pickupLandmark)[0];
-          const dLandmark = searchLandmarks(offer.dropoffLandmark)[0];
-          const offerRoute =
-            pLandmark && dLandmark
-              ? buildRoutePreview(pLandmark.coordinates, dLandmark.coordinates, pLandmark.name, dLandmark.name)
-              : null;
+        {offersList.length === 0 ? (
+          <div className="rounded-card border border-border bg-surface p-6 text-center text-xs text-text-muted space-y-2">
+            <Bike className="size-8 mx-auto text-text-muted opacity-50" />
+            <p className="font-medium text-text text-sm">No available offers at the moment</p>
+            <p>When vendors mark orders ready on campus, dispatch offers will appear here for you to claim.</p>
+          </div>
+        ) : (
+          offersList.map((offer) => {
+            const isInspecting = inspectingOfferId === offer.id;
+            const pLandmark = searchLandmarks(offer.pickupLandmark)[0];
+            const dLandmark = searchLandmarks(offer.dropoffLandmark)[0];
+            const offerRoute =
+              pLandmark && dLandmark
+                ? buildRoutePreview(pLandmark.coordinates, dLandmark.coordinates, pLandmark.name, dLandmark.name)
+                : null;
 
-          return (
-            <article
-              key={offer.id}
-              className="rounded-card border border-border bg-surface p-5 shadow-card space-y-3"
-            >
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <p className="text-xs font-semibold text-action uppercase">{offer.type}</p>
-                  <h3 className="mt-1 font-semibold text-base">{offer.title}</h3>
-                  <p className="mt-0.5 text-xs text-text-muted">{offer.detail}</p>
+            return (
+              <article
+                key={offer.id}
+                className="rounded-card border border-border bg-surface p-5 shadow-card space-y-3"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-semibold text-action uppercase">{offer.type}</p>
+                    <h3 className="mt-1 font-semibold text-base">{offer.title}</h3>
+                    <p className="mt-0.5 text-xs text-text-muted">{offer.detail}</p>
+                  </div>
+                  <StatusPill tone="info">Eligible · Ready to accept</StatusPill>
                 </div>
-                <StatusPill tone="info">Eligible · Ready to accept</StatusPill>
-              </div>
 
-              {isInspecting && offerRoute && (
-                <div className="mt-3 space-y-2 border-t border-border pt-3">
-                  <InteractiveCampusMap
-                    pickupCoords={offerRoute.origin}
-                    dropoffCoords={offerRoute.destination}
-                    route={offerRoute.polyline}
-                    routeInfo={offerRoute}
-                    interactiveMode="none"
-                    heightClass="h-[240px]"
-                  />
-                  <div className="flex items-center justify-between text-xs text-text-muted px-1">
-                    <span>
-                      {pLandmark?.name} → {dLandmark?.name}
-                    </span>
-                    <span>
-                      Distance: <strong className="text-action">{formatDistance(offerRoute.distanceMeters)}</strong>
-                    </span>
+                {isInspecting && offerRoute && (
+                  <div className="mt-3 space-y-2 border-t border-border pt-3">
+                    <InteractiveCampusMap
+                      pickupCoords={offerRoute.origin}
+                      dropoffCoords={offerRoute.destination}
+                      route={offerRoute.polyline}
+                      routeInfo={offerRoute}
+                      interactiveMode="none"
+                      heightClass="h-[240px]"
+                    />
+                    <div className="flex items-center justify-between text-xs text-text-muted px-1">
+                      <span>
+                        {pLandmark?.name} → {dLandmark?.name}
+                      </span>
+                      <span>
+                        Distance: <strong className="text-action">{formatDistance(offerRoute.distanceMeters)}</strong>
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-border">
+                  <div>
+                    <span className="text-xs text-text-muted block">Fixed earnings</span>
+                    <strong className="text-base font-semibold text-text">{formatNaira(offer.earnings)}</strong>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="ghost"
+                      className="text-xs min-h-9 px-2.5"
+                      onClick={() => setInspectingOfferId(isInspecting ? null : offer.id)}
+                    >
+                      <MapIcon className="size-3.5 mr-1" />
+                      {isInspecting ? "Hide Map" : "Inspect Route"}
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      className="text-xs min-h-9 px-3"
+                      onClick={() => {
+                        onDeclineOffer?.(offer.id);
+                        setNotice("Offer declined.");
+                      }}
+                    >
+                      Decline
+                    </Button>
+                    <Button
+                      className="text-xs min-h-9 px-4"
+                      disabled={Boolean(accepted) || Boolean(liveAssignment)}
+                      onClick={() => handleClaim(offer)}
+                    >
+                      Accept Job
+                    </Button>
                   </div>
                 </div>
-              )}
-
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-border">
-                <div>
-                  <span className="text-xs text-text-muted block">Fixed earnings</span>
-                  <strong className="text-base font-semibold text-text">{formatNaira(offer.earnings)}</strong>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Button
-                    variant="ghost"
-                    className="text-xs min-h-9 px-2.5"
-                    onClick={() => setInspectingOfferId(isInspecting ? null : offer.id)}
-                  >
-                    <MapIcon className="size-3.5 mr-1" />
-                    {isInspecting ? "Hide Map" : "Inspect Route"}
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    className="text-xs min-h-9 px-3"
-                    onClick={() => setNotice("Offer declined in this demo.")}
-                  >
-                    Decline
-                  </Button>
-                  <Button
-                    className="text-xs min-h-9 px-4"
-                    disabled={Boolean(accepted)}
-                    onClick={() => {
-                      setAccepted(offer.id);
-                      setJobProgressStage("accepted");
-                      setNotice("Job accepted! Safe transit navigation enabled below.");
-                    }}
-                  >
-                    Accept Job
-                  </Button>
-                </div>
-              </div>
-            </article>
-          );
-        })}
+              </article>
+            );
+          })
+        )}
       </section>
 
       <aside className="rounded-card border border-border bg-surface p-5 shadow-card space-y-4">
@@ -502,8 +950,12 @@ function Jobs({
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-action uppercase">{activeOffer.type}</span>
-              <StatusPill tone={jobProgressStage === "delivered" ? "success" : "info"}>
-                {jobProgressStage === "delivered" ? "Completed" : "In Progress"}
+              <StatusPill tone={isDelivered ? "success" : "info"}>
+                {isDelivered
+                  ? "Completed"
+                  : isPickedUp
+                  ? "In Transit"
+                  : "Assigned · Head to Pickup"}
               </StatusPill>
             </div>
             <h3 className="font-semibold text-sm text-text">{activeOffer.title}</h3>
@@ -516,11 +968,10 @@ function Jobs({
                   pickupCoords={activeRoute.origin}
                   dropoffCoords={activeRoute.destination}
                   activeRunnerCoords={
-                    jobProgressStage === "arrived_pickup"
-                      ? activeRoute.origin
-                      : jobProgressStage === "arrived_dropoff" || jobProgressStage === "delivered"
+                    currentBroadcastCoords ||
+                    (isPickedUp || isDelivered
                       ? activeRoute.destination
-                      : activeRoute.polyline[1]
+                      : activeRoute.origin)
                   }
                   route={activeRoute.polyline}
                   routeInfo={activeRoute}
@@ -541,26 +992,142 @@ function Jobs({
               </div>
             )}
 
-            <div className="p-2.5 rounded-xl bg-surface-brand-soft border border-border text-xs text-text">
-              <p className="font-medium flex items-center gap-1.5 text-action">
-                <span className="size-2 rounded-full bg-success animate-pulse" />
-                Active Job Location Sharing
+            <div className="p-3 rounded-xl bg-surface-brand-soft border border-border text-xs text-text space-y-2.5">
+              <div className="flex items-center justify-between">
+                <p className="font-semibold flex items-center gap-1.5 text-action">
+                  <span
+                    className={`size-2 rounded-full ${
+                      isBroadcastingGps || useDeviceGps ? "bg-success animate-pulse" : "bg-text-muted"
+                    }`}
+                  />
+                  Live GPS Tracking Stream
+                </p>
+                <span className="text-[10px] text-text-muted font-mono">
+                  {lastBroadcastTime
+                    ? `Pinged: ${lastBroadcastTime.toLocaleTimeString([], {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                        second: "2-digit",
+                      })}`
+                    : "Standby"}
+                </span>
+              </div>
+              <p className="text-[11px] text-text-muted leading-tight">
+                Your coordinates are streamed via WebSocket to the recipient’s map so they know exactly when you arrive.
               </p>
-              <p className="mt-1 text-[11px] text-text-muted">
-                Your coordinates are shared exclusively with the recipient and platform dispatch controller until delivery completion.
-              </p>
+              <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-border/60">
+                <Button
+                  variant={isBroadcastingGps ? "primary" : "secondary"}
+                  className="text-xs min-h-8 px-2.5 gap-1"
+                  onClick={() => setIsBroadcastingGps((prev) => !prev)}
+                >
+                  <Navigation className="size-3" />
+                  {isBroadcastingGps ? "Pause GPS Stream" : "Simulate Movement"}
+                </Button>
+                {typeof navigator !== "undefined" && "geolocation" in navigator && (
+                  <Button
+                    variant={useDeviceGps ? "primary" : "secondary"}
+                    className="text-xs min-h-8 px-2.5 gap-1"
+                    onClick={() => setUseDeviceGps((prev) => !prev)}
+                  >
+                    <Radio className="size-3" />
+                    {useDeviceGps ? "Stop Real GPS" : "Share Real GPS"}
+                  </Button>
+                )}
+              </div>
             </div>
 
-            {jobProgressStage !== "delivered" ? (
-              <div className="space-y-2 pt-2 border-t border-border">
-                <p className="text-xs font-medium text-text">
-                  Next Step: <strong className="text-action">{progressLabels[jobProgressStage]}</strong>
-                </p>
-                <Button className="w-full text-xs min-h-10" onClick={handleNextStage}>
-                  Update: {progressLabels[jobProgressStage]}
-                </Button>
+            {/* Customer Communication */}
+            <div className="rounded-xl border border-border bg-surface-subtle p-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <UserRound className="size-4 text-action" />
+                  <div>
+                    <p className="text-xs font-semibold text-text">
+                      {customerName}
+                    </p>
+                    <p className="text-[11px] text-text-muted">Customer Recipient</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <a
+                    href={`tel:${customerPhone}`}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-lg border border-border bg-surface hover:bg-surface-subtle text-text shadow-xs"
+                  >
+                    <Phone className="size-3 text-text-muted" />
+                    <span>Call</span>
+                  </a>
+                  <Button
+                    variant="secondary"
+                    className="text-xs min-h-7 px-2.5 gap-1"
+                    onClick={() => setIsChatOpen(true)}
+                  >
+                    <MessageSquare className="size-3 text-action" />
+                    <span>Chat</span>
+                  </Button>
+                </div>
               </div>
-            ) : (
+            </div>
+
+            {isRunnerAssigned && (
+              <div className="space-y-2 pt-2 border-t border-border">
+                <label className="text-xs font-medium text-text block">
+                  Vendor Pickup Handover PIN
+                </label>
+                <p className="text-[11px] text-text-muted">
+                  Ask vendor for the 4-digit handover PIN. (Test PIN: <strong className="text-action">1234</strong>)
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    maxLength={6}
+                    placeholder="4-digit PIN"
+                    value={pin}
+                    onChange={(e) => setPin(e.target.value)}
+                    className="w-28 rounded-lg border border-border px-3 py-1.5 text-xs text-text bg-background"
+                  />
+                  <Button
+                    className="flex-1 text-xs min-h-9"
+                    disabled={verifying || !pin.trim()}
+                    onClick={handleVerifyPickup}
+                  >
+                    {verifying ? "Verifying..." : "Confirm Pickup"}
+                  </Button>
+                </div>
+                {pinError && <p className="text-xs text-danger">{pinError}</p>}
+              </div>
+            )}
+
+            {isPickedUp && (
+              <div className="space-y-2 pt-2 border-t border-border">
+                <label className="text-xs font-medium text-text block">
+                  Customer Delivery Handover PIN
+                </label>
+                <p className="text-[11px] text-text-muted">
+                  Ask student recipient for their 4-digit PIN. (Test PIN: <strong className="text-action">1234</strong>)
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    maxLength={6}
+                    placeholder="4-digit PIN"
+                    value={pin}
+                    onChange={(e) => setPin(e.target.value)}
+                    className="w-28 rounded-lg border border-border px-3 py-1.5 text-xs text-text bg-background"
+                  />
+                  <Button
+                    className="flex-1 text-xs min-h-9"
+                    disabled={verifying || !pin.trim()}
+                    onClick={handleVerifyDelivery}
+                  >
+                    {verifying ? "Verifying..." : "Confirm Delivery"}
+                  </Button>
+                </div>
+                {pinError && <p className="text-xs text-danger">{pinError}</p>}
+              </div>
+            )}
+
+            {isDelivered ? (
               <div className="pt-2 border-t border-border space-y-2">
                 <div className="p-2.5 rounded-xl bg-success-soft text-success text-xs flex items-center gap-2">
                   <CheckCircle2 className="size-4 shrink-0" />
@@ -569,12 +1136,27 @@ function Jobs({
                 <Button
                   variant="secondary"
                   className="w-full text-xs min-h-9"
-                  onClick={() => setAccepted(null)}
+                  onClick={() => {
+                    setAccepted(null);
+                    onRefresh?.();
+                  }}
                 >
                   Clear & View New Jobs
                 </Button>
               </div>
-            )}
+            ) : !liveAssignment ? (
+              <div className="space-y-2 pt-2 border-t border-border">
+                <Button
+                  className="w-full text-xs min-h-10"
+                  onClick={() => {
+                    setAccepted(null);
+                    setNotice("Errand completed.");
+                  }}
+                >
+                  Finish Errand
+                </Button>
+              </div>
+            ) : null}
           </div>
         ) : (
           <div className="p-4 rounded-xl bg-surface-subtle text-center text-xs text-text-muted space-y-2">
@@ -584,9 +1166,22 @@ function Jobs({
           </div>
         )}
       </aside>
+
+      {isChatOpen && activeOffer && (
+        <RunnerOrderChatModal
+          orderId={effectiveOrderId}
+          aliasOrderId={effectiveOrderAlias}
+          customerName={customerName}
+          customerPhone={customerPhone}
+          dropoffLandmark={activeOffer.dropoffLandmark}
+          orderNumber={activeOffer.title}
+          onClose={() => setIsChatOpen(false)}
+        />
+      )}
     </div>
   );
 }
+
 function RunnerWallet({ setNotice }: { setNotice: (value: string) => void }) {
   const { state, dispatch } = useBuyerDemo();
   const { wallet, payout } = state.runnerProfile;
@@ -1226,24 +1821,388 @@ function PayoutLine({ label, value }: { label: string; value: number }) {
   );
 }
 
-function RunnerMessages() {
+function RunnerOrderChatContent({
+  orderId,
+  aliasOrderId,
+  customerName,
+}: {
+  orderId: string;
+  aliasOrderId?: string;
+  customerName: string;
+}) {
+  const [messages, setMessages] = useState<LocalOrderChatMessage[]>([]);
+  const [draft, setDraft] = useState("");
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  const scrollToBottom = () => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  };
+
+  const loadAndSyncMessages = async () => {
+    const localMsgs = chatApi.getLocalMessages(orderId, aliasOrderId);
+    let backendMsgs: BackendChatMessageDto[] = [];
+    const targetBackendId =
+      orderId && orderId.includes("-") && orderId.length > 20
+        ? orderId
+        : aliasOrderId && aliasOrderId.includes("-") && aliasOrderId.length > 20
+        ? aliasOrderId
+        : null;
+
+    if (targetBackendId) {
+      try {
+        backendMsgs = await chatApi.getMessages(targetBackendId);
+      } catch {
+        // quiet fallback
+      }
+    }
+
+    const merged = mergeAndDeduplicateMessages(localMsgs, backendMsgs, "runner");
+
+    // Seed welcoming inquiry if completely blank
+    if (merged.length === 0) {
+      const initId = `init-buyer-${orderId}`;
+      setMessages([
+        {
+          id: initId,
+          sender: "buyer",
+          body: "Hello! Thank you for picking up my order. Please let me know if you need any directions.",
+          sentAt: new Date(Date.now() - 120000).toISOString(),
+        },
+      ]);
+      return;
+    }
+
+    setMessages(merged);
+  };
+
+  useEffect(() => {
+    loadAndSyncMessages();
+    const interval = setInterval(loadAndSyncMessages, 2500);
+
+    const onChatUpdate = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (
+        !detail ||
+        detail.orderId === orderId ||
+        detail.aliasOrderId === orderId ||
+        (aliasOrderId &&
+          (detail.orderId === aliasOrderId || detail.aliasOrderId === aliasOrderId))
+      ) {
+        loadAndSyncMessages();
+      }
+    };
+    window.addEventListener("quickerrand_chat_updated", onChatUpdate);
+
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("quickerrand_chat_updated", onChatUpdate);
+    };
+  }, [orderId, aliasOrderId]);
+
+  useEffect(() => {
+    scrollToBottom();
+  }, [messages]);
+
+  const handleSend = async (text: string) => {
+    if (!text.trim()) return;
+    const cleanText = text.trim();
+    const newMsg: LocalOrderChatMessage = {
+      id: `runner-msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      sender: "runner",
+      body: cleanText,
+      sentAt: new Date().toISOString(),
+    };
+
+    chatApi.saveLocalMessage(orderId, newMsg, aliasOrderId);
+
+    setMessages((prev) => {
+      const filtered = prev.filter(
+        (m) =>
+          m.id !== newMsg.id &&
+          !(
+            m.sender === "runner" &&
+            m.body.trim().toLowerCase() === cleanText.toLowerCase()
+          ),
+      );
+      return [...filtered, newMsg].sort(
+        (a, b) => new Date(a.sentAt).getTime() - new Date(b.sentAt).getTime(),
+      );
+    });
+    setDraft("");
+
+    const targetBackendId =
+      orderId && orderId.includes("-") && orderId.length > 20
+        ? orderId
+        : aliasOrderId && aliasOrderId.includes("-") && aliasOrderId.length > 20
+        ? aliasOrderId
+        : null;
+
+    if (targetBackendId) {
+      try {
+        await chatApi.sendMessage(targetBackendId, cleanText);
+      } catch (err) {
+        console.warn("Backend chat send error:", err);
+      }
+    }
+  };
+
+  const quickReplies = [
+    "Heading to pickup point now!",
+    "Order collected, on my way to you!",
+    "I've arrived at your hostel / dropoff spot.",
+  ];
+
   return (
-    <section className="rounded-card mb-13 border border-border bg-surface p-5 shadow-card">
-      <h2 className="font-medium">Assigned conversations</h2>
-      <p className="mt-2 text-sm text-text-muted">
-        Private conversation access begins only after a job is assigned.
-      </p>
-      <div className="mt-5 rounded-xl bg-surface-subtle p-4">
-        <p className="font-medium">QuickErrand Support</p>
-        <p className="mt-1 text-sm text-text-muted">
-          Need help with an offer or safety concern? Support is available in
-          this demo.
-        </p>
-        <ButtonLink className="mt-3" variant="secondary" href={routes.messages}>
-          Open buyer-style message preview
-        </ButtonLink>
+    <div className="flex flex-1 flex-col overflow-hidden">
+      <div className="flex-1 space-y-3 overflow-y-auto bg-canvas p-4 text-sm">
+        {messages.map((m) => {
+          const isRunner = m.sender === "runner";
+          return (
+            <div
+              key={m.id}
+              className={`flex ${isRunner ? "justify-end" : "justify-start"}`}
+            >
+              <div
+                className={`max-w-[80%] rounded-2xl px-3.5 py-2.5 text-xs ${
+                  isRunner
+                    ? "bg-action text-on-action"
+                    : "border border-border bg-surface text-text shadow-2xs"
+                }`}
+              >
+                <p className="leading-relaxed">{m.body}</p>
+                <time
+                  className={`mt-1 block text-[10px] ${
+                    isRunner ? "text-white/80" : "text-text-muted"
+                  }`}
+                >
+                  {new Date(m.sentAt).toLocaleTimeString("en-NG", {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })}
+                </time>
+              </div>
+            </div>
+          );
+        })}
+        <div ref={messagesEndRef} />
       </div>
-    </section>
+
+      <div className="flex gap-1.5 overflow-x-auto border-t border-border bg-surface px-3 py-2">
+        {quickReplies.map((qr) => (
+          <button
+            key={qr}
+            type="button"
+            onClick={() => handleSend(qr)}
+            className="shrink-0 rounded-full border border-border bg-surface-subtle px-2.5 py-1 text-[11px] font-medium text-text-muted hover:border-action/40 hover:text-action transition-colors"
+          >
+            {qr}
+          </button>
+        ))}
+      </div>
+
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          handleSend(draft);
+        }}
+        className="flex items-center gap-2 border-t border-border bg-surface p-3"
+      >
+        <input
+          type="text"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          placeholder={`Message ${customerName}...`}
+          className="flex-1 rounded-xl border border-border bg-background px-3 py-2 text-xs text-text placeholder:text-text-muted focus:border-action focus:outline-hidden"
+        />
+        <Button
+          type="submit"
+          disabled={!draft.trim()}
+          className="shrink-0 text-xs min-h-9 px-3 gap-1"
+        >
+          <Send className="size-3.5" />
+          <span>Send</span>
+        </Button>
+      </form>
+    </div>
+  );
+}
+
+function RunnerOrderChatModal({
+  orderId,
+  aliasOrderId,
+  customerName,
+  customerPhone,
+  dropoffLandmark,
+  orderNumber,
+  onClose,
+}: {
+  orderId: string;
+  aliasOrderId?: string;
+  customerName: string;
+  customerPhone: string;
+  dropoffLandmark: string;
+  orderNumber: string;
+  onClose: () => void;
+}) {
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="runner-chat-title"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs animate-in fade-in duration-200"
+    >
+      <div className="flex h-[580px] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-border bg-surface shadow-2xl">
+        <header className="flex items-center justify-between border-b border-border bg-surface px-4 py-3">
+          <div className="flex items-center gap-3">
+            <span className="grid size-9 place-items-center rounded-full bg-surface-brand-soft text-action font-semibold text-sm">
+              {customerName[0] || "C"}
+            </span>
+            <div>
+              <h2 id="runner-chat-title" className="text-sm font-semibold text-text">
+                {customerName}
+              </h2>
+              <p className="text-[11px] text-text-muted">
+                {orderNumber} · {dropoffLandmark}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <a
+              href={`tel:${customerPhone}`}
+              className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1 text-xs font-medium text-text hover:bg-surface-subtle"
+            >
+              <Phone className="size-3 text-text-muted" />
+              <span>Call</span>
+            </a>
+            <button
+              onClick={onClose}
+              className="grid size-8 place-items-center rounded-lg text-text-muted hover:bg-surface-subtle hover:text-text cursor-pointer"
+              aria-label="Close chat"
+            >
+              <X className="size-4" />
+            </button>
+          </div>
+        </header>
+
+        <RunnerOrderChatContent
+          orderId={orderId}
+          aliasOrderId={aliasOrderId}
+          customerName={customerName}
+        />
+      </div>
+    </div>
+  );
+}
+
+function RunnerMessages({
+  liveAssignment,
+  activeOffer,
+  setNotice,
+}: {
+  liveAssignment?: any;
+  activeOffer?: RunnerOffer | null;
+  setNotice?: (value: string) => void;
+}) {
+  const { state } = useBuyerDemo();
+  const effectiveOrderId =
+    liveAssignment?.job?.orderId ||
+    activeOffer?.orderId ||
+    (activeOffer && !activeOffer.id.startsWith("offer-") ? activeOffer.id : undefined) ||
+    state.orders[0]?.id ||
+    "QE-DEMO-ORDER";
+
+  const effectiveOrderAlias =
+    liveAssignment?.job?.order?.orderNumber ||
+    activeOffer?.orderNumber ||
+    (activeOffer?.title?.startsWith("Order #")
+      ? activeOffer.title.replace("Order #", "")
+      : undefined) ||
+    state.orders[0]?.id;
+
+  const customerName =
+    liveAssignment?.job?.order?.buyer?.fullName ||
+    "Campus Student (Recipient)";
+  const customerPhone =
+    liveAssignment?.job?.order?.buyer?.phone ||
+    "08012345678";
+
+  return (
+    <div className="grid gap-5 md:grid-cols-[300px_minmax(0,1fr)]">
+      <aside className="rounded-card border border-border bg-surface p-4 shadow-card space-y-4">
+        <div>
+          <h2 className="text-sm font-semibold text-text">Errand Conversations</h2>
+          <p className="mt-0.5 text-xs text-text-muted">
+            Direct channels with assigned recipients & support
+          </p>
+        </div>
+
+        <div className="space-y-2">
+          {activeOffer ? (
+            <div className="rounded-xl border border-action/30 bg-surface-brand-soft p-3">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-action">
+                  Active Delivery
+                </span>
+                <span className="size-2 rounded-full bg-success animate-pulse" />
+              </div>
+              <p className="mt-1 font-semibold text-xs text-text">{customerName}</p>
+              <p className="text-[11px] text-text-muted">{activeOffer.title}</p>
+              <p className="mt-1 text-[11px] text-text-muted">
+                Dropoff: {activeOffer.dropoffLandmark}
+              </p>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-border bg-surface-subtle p-3 text-xs text-text-muted">
+              No active job assigned yet. Direct student messages unlock when you accept a delivery.
+            </div>
+          )}
+
+          <div className="rounded-xl border border-border p-3 hover:bg-surface-subtle transition-colors">
+            <p className="font-medium text-xs text-text">QuickErrand Support</p>
+            <p className="text-[11px] text-text-muted">Operations & Campus Safety</p>
+          </div>
+        </div>
+      </aside>
+
+      <section className="rounded-card border border-border bg-surface shadow-card flex flex-col h-[560px] overflow-hidden">
+        {activeOffer ? (
+          <>
+            <header className="flex items-center justify-between border-b border-border bg-surface px-4 py-3">
+              <div>
+                <h3 className="text-sm font-semibold text-text">{customerName}</h3>
+                <p className="text-xs text-text-muted">
+                  Recipient for {activeOffer.title} · {activeOffer.dropoffLandmark}
+                </p>
+              </div>
+              <a
+                href={`tel:${customerPhone}`}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-text hover:bg-surface-subtle shadow-xs"
+              >
+                <Phone className="size-3.5 text-text-muted" />
+                <span>Call ({customerPhone})</span>
+              </a>
+            </header>
+
+            <RunnerOrderChatContent
+              orderId={effectiveOrderId}
+              aliasOrderId={effectiveOrderAlias}
+              customerName={customerName}
+            />
+          </>
+        ) : (
+          <div className="m-auto text-center p-8 max-w-sm">
+            <MessageCircle className="mx-auto size-10 text-text-muted/60" />
+            <h3 className="mt-3 text-sm font-semibold text-text">No active job conversation</h3>
+            <p className="mt-1 text-xs text-text-muted">
+              When you accept a campus errand offer, you will be able to message and coordinate directly with the student recipient here.
+            </p>
+            <ButtonLink className="mt-4" variant="secondary" href={routes.runner.jobs}>
+              View Available Jobs
+            </ButtonLink>
+          </div>
+        )}
+      </section>
+    </div>
   );
 }
 

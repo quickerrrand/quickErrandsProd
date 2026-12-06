@@ -5,6 +5,7 @@ import {
   Archive,
   AlertTriangle,
   ArrowUpDown,
+  Bike,
   Check,
   CheckCircle2,
   ChevronRight,
@@ -12,7 +13,9 @@ import {
   CreditCard,
   Flame,
   Inbox,
+  KeyRound,
   Layers3,
+  MessageSquare,
   Eye,
   ImagePlus,
   PackagePlus,
@@ -43,6 +46,7 @@ import {
 } from "@/components/ui/form-field";
 import { StatusPill } from "@/components/ui/status-pill";
 import { useVendorWorkspace } from "@/features/vendor/vendor-state";
+import { VendorOrderChatModal } from "./vendor-order-chat-modal";
 import { formatNaira } from "@/lib/buyer/format";
 import { routes } from "@/lib/routes";
 import type {
@@ -57,6 +61,7 @@ function orderTone(status: VendorOrder["status"]) {
   if (status === "Completed") return "success" as const;
   if (status === "Rejected") return "warning" as const;
   if (status === "Price revision requested") return "info" as const;
+  if (status === "In transit") return "info" as const;
   return "warning" as const;
 }
 
@@ -366,22 +371,45 @@ function AlertRow({ icon, copy }: { icon: ReactNode; copy: string }) {
 }
 
 function OverviewOrder({ order }: { order: VendorOrder }) {
+  const isHandedOver = order.pickupHandoverComplete || order.status === "In transit";
   return (
     <article className="rounded-xl border border-border p-3.5">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h3 className="text-sm font-medium">
             {order.title}{" "}
-            <span className="font-normal text-text-muted">· {order.id}</span>
+            <span className="font-normal text-text-muted">
+              · {order.orderNumber ? `#${order.orderNumber}` : order.id}
+            </span>
           </h3>
           <p className="mt-1 text-xs text-text-muted">
             {order.buyerName} ·{" "}
             {order.timing === "Scheduled" ? order.scheduledWindow : "ASAP"}
           </p>
         </div>
-        <StatusPill tone={orderTone(order.status)}>{order.status}</StatusPill>
+        <div className="flex flex-wrap items-center gap-2">
+          {order.pickupPin && !isHandedOver && (order.status === "Ready for pickup" || order.status === "In fulfilment") && (
+            <span className="inline-flex items-center gap-1.5 rounded-md border border-action/30 bg-surface-brand-soft px-2 py-0.5 font-mono text-xs font-bold text-action">
+              <KeyRound className="size-3 text-action" /> PIN: {order.pickupPin}
+            </span>
+          )}
+          {isHandedOver && (
+            <span className="inline-flex items-center gap-1 rounded-md border border-success/30 bg-success-soft px-2 py-0.5 text-xs font-medium text-success">
+              <CheckCircle2 className="size-3" /> Collected
+            </span>
+          )}
+          <StatusPill tone={orderTone(order.status)}>{order.status}</StatusPill>
+        </div>
       </div>
       <p className="mt-2 text-xs text-text-muted">{order.detail}</p>
+      {order.runner && (
+        <p className="mt-1.5 flex items-center gap-1.5 text-[11px] text-text-muted">
+          <Bike className="size-3 text-action" />
+          <span>Runner: {order.runner.name}</span>
+          <span>· {isHandedOver ? "Out for delivery" : "Heading to store"}</span>
+          {order.runner.eta && !isHandedOver && <span>· ETA: {order.runner.eta}</span>}
+        </p>
+      )}
       <p className="mt-3 text-sm font-medium">
         {formatNaira(order.totalMinor)}
       </p>
@@ -397,13 +425,15 @@ export function VendorOrdersTab() {
   const [sort, setSort] = useState<"Newest" | "Amount">("Newest");
   const [notice, setNotice] = useState("");
   const [selected, setSelected] = useState<VendorOrder | null>(null);
+  const [chatOrder, setChatOrder] = useState<VendorOrder | null>(null);
+  const [transitioningIds, setTransitioningIds] = useState<Set<string>>(new Set());
   const visibleOrders = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return orders
       .filter((order) => {
         const matchesQuery =
           !needle ||
-          `${order.title} ${order.id} ${order.buyerName} ${order.service}`
+          `${order.title} ${order.orderNumber || ""} ${order.id} ${order.buyerName} ${order.service}`
             .toLowerCase()
             .includes(needle);
         const matchesFilter =
@@ -422,6 +452,7 @@ export function VendorOrdersTab() {
                     "Ready for return",
                     "Ready for pickup",
                     "In fulfilment",
+                    "In transit",
                   ].includes(order.status)
                 : filter === "Completed"
                   ? order.status === "Completed"
@@ -443,10 +474,12 @@ export function VendorOrdersTab() {
     ["Preparing", "Ready for pickup"].includes(order.status),
   ).length;
 
-  function updateOrder(
+  async function updateOrder(
     order: VendorOrder,
     action: "revise" | "reject" | "advance",
   ) {
+    if (transitioningIds.has(order.id)) return;
+    setTransitioningIds((prev) => new Set(prev).add(order.id));
     const next =
       action === "revise"
         ? "Price revision requested"
@@ -463,40 +496,62 @@ export function VendorOrdersTab() {
               : order.status === "Refill in progress"
                 ? "Ready for return"
                 : "Completed";
-    transitionOrder(order.id, next);
-    setNotice(
-      action === "revise"
-        ? "Price change marked for buyer approval."
-        : action === "reject"
-          ? "Order rejected. The buyer will be notified."
-          : next === "Ready for pickup" || next === "Ready for return"
-            ? "Order marked ready for its next authorised handover."
-            : "Order completion recorded.",
-    );
+    try {
+      await Promise.resolve(transitionOrder(order.id, next));
+      setNotice(
+        action === "revise"
+          ? "Price change marked for buyer approval."
+          : action === "reject"
+            ? "Order rejected. The buyer will be notified."
+            : next === "Ready for pickup" || next === "Ready for return"
+              ? "Order marked ready for its next authorised handover."
+              : "Order completion recorded.",
+      );
+    } finally {
+      setTimeout(() => {
+        setTransitioningIds((prev) => {
+          const nextSet = new Set(prev);
+          nextSet.delete(order.id);
+          return nextSet;
+        });
+      }, 500);
+    }
   }
 
-  function confirmAvailability(order: VendorOrder) {
-    if (order.payment !== "Payment confirmed") {
-      transitionOrder(order.id, "Awaiting buyer payment");
+  async function confirmAvailability(order: VendorOrder) {
+    if (transitioningIds.has(order.id)) return;
+    setTransitioningIds((prev) => new Set(prev).add(order.id));
+    try {
+      if (order.payment !== "Payment confirmed") {
+        await Promise.resolve(transitionOrder(order.id, "Awaiting buyer payment"));
+        setNotice(
+          "Availability confirmed. The buyer must complete payment before preparation can begin.",
+        );
+        return;
+      }
+      if (!canBeginFulfilment(order)) {
+        setNotice(fulfilmentWaitingCopy(order));
+        return;
+      }
+      const nextStatus =
+        business.type === "grocery"
+          ? "Packing"
+          : business.type === "gas"
+            ? "Refill in progress"
+            : "Preparing";
+      await Promise.resolve(transitionOrder(order.id, nextStatus));
       setNotice(
-        "Availability confirmed. The buyer must complete payment before preparation can begin.",
+        `Availability and payment confirmed. ${business.type === "gas" ? "Authorised refill" : business.type === "grocery" ? "Packing" : "Preparation"} can now begin.`,
       );
-      return;
+    } finally {
+      setTimeout(() => {
+        setTransitioningIds((prev) => {
+          const nextSet = new Set(prev);
+          nextSet.delete(order.id);
+          return nextSet;
+        });
+      }, 500);
     }
-    if (!canBeginFulfilment(order)) {
-      setNotice(fulfilmentWaitingCopy(order));
-      return;
-    }
-    const nextStatus =
-      business.type === "grocery"
-        ? "Packing"
-        : business.type === "gas"
-          ? "Refill in progress"
-          : "Preparing";
-    transitionOrder(order.id, nextStatus);
-    setNotice(
-      `Availability and payment confirmed. ${business.type === "gas" ? "Authorised refill" : business.type === "grocery" ? "Packing" : "Preparation"} can now begin.`,
-    );
   }
 
   return (
@@ -548,17 +603,20 @@ export function VendorOrdersTab() {
       </div>
       <div className="mt-4 grid gap-3">
         {visibleOrders.length ? (
-          visibleOrders.map((order) => (
-            <article
-              key={order.id}
-              className="rounded-card border border-border bg-surface p-4 sm:p-5"
-            >
+          visibleOrders.map((order) => {
+            const isHandedOver =
+              order.pickupHandoverComplete || order.status === "In transit";
+            return (
+              <article
+                key={order.id}
+                className="rounded-card border border-border bg-surface p-4 sm:p-5"
+              >
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <h2 className="text-sm font-medium">
                     {order.title}{" "}
                     <span className="font-normal text-text-muted">
-                      · {order.id}
+                      · {order.orderNumber ? `#${order.orderNumber}` : order.id}
                     </span>
                   </h2>
                   <p className="mt-1 text-xs text-text-muted">
@@ -584,7 +642,104 @@ export function VendorOrdersTab() {
                 <span>{formatNaira(order.totalMinor)}</span>
                 <span>{order.payment}</span>
               </div>
+              {isHandedOver && (
+                <div className="mt-3 rounded-xl border border-success/30 bg-success-soft p-3 text-xs text-text">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <div className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-surface text-success shadow-xs">
+                        <CheckCircle2 className="size-4" />
+                      </div>
+                      <div>
+                        <p className="font-semibold text-success">
+                          Handover Complete · Package Collected
+                        </p>
+                        <p className="text-[11px] text-text-muted">
+                          Pickup PIN was verified. Package is now out for delivery to customer.
+                        </p>
+                      </div>
+                    </div>
+                    <span className="inline-flex items-center gap-1.5 rounded-md border border-success/30 bg-surface px-2.5 py-1 text-xs font-medium text-success">
+                      <Bike className="size-3.5" />
+                      Out for delivery
+                    </span>
+                  </div>
+                  {order.runner && (
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-success/20 pt-2 text-[11px] text-text-muted">
+                      <div className="flex items-center gap-1.5">
+                        <Bike className="size-3.5 text-action" />
+                        <span>Assigned runner:</span>
+                        <span className="font-medium text-text">{order.runner.name}</span>
+                        <span>· {order.runner.vehicle || "Bicycle"}</span>
+                      </div>
+                      <span className="font-medium text-success">
+                        In transit
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+              {!isHandedOver &&
+                order.fulfillment !== "Pickup" &&
+                (order.status === "Ready for pickup" ||
+                  order.status === "In fulfilment" ||
+                  Boolean(order.pickupPin)) &&
+                order.pickupPin && (
+                  <div className="mt-3 rounded-xl border border-action/30 bg-surface-brand-soft p-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <KeyRound className="size-4 shrink-0 text-action" />
+                        <div>
+                          <p className="font-semibold text-action">
+                            Runner Pickup Handover PIN
+                          </p>
+                          <p className="text-[11px] text-text-muted">
+                            Ask arriving runner for their order number, then disclose this PIN for handover verification.
+                          </p>
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-border bg-surface px-3 py-1.5 font-mono text-base font-bold tracking-widest text-action shadow-sm">
+                        {order.pickupPin}
+                      </div>
+                    </div>
+                    {order.runner && (
+                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-action/15 pt-2 text-[11px] text-text-muted">
+                        <div className="flex items-center gap-1.5">
+                          <Bike className="size-3.5 text-action" />
+                          <span>Assigned runner:</span>
+                          <span className="font-medium text-text">{order.runner.name}</span>
+                          <span>· {order.runner.vehicle || "Bicycle"}</span>
+                          {order.runner.eta && <span>· ETA: {order.runner.eta}</span>}
+                        </div>
+                        <span className="font-medium text-action">
+                          {order.status === "In fulfilment" ? "Heading to store" : "Assigned"}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              {!isHandedOver && order.runner && (!order.pickupPin || (order.status !== "Ready for pickup" && order.status !== "In fulfilment" && !Boolean(order.pickupPin))) && (
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface-subtle px-3 py-2 text-xs">
+                  <div className="flex items-center gap-1.5 text-text-muted">
+                    <Bike className="size-3.5 text-action" />
+                    <span>Assigned runner:</span>
+                    <strong className="font-medium text-text">{order.runner.name}</strong>
+                    <span>· {order.runner.vehicle || "Bicycle"}</span>
+                    {order.runner.eta && <span>· ETA: {order.runner.eta}</span>}
+                  </div>
+                  <span className="text-[11px] font-medium text-action">
+                    {order.status === "In fulfilment" ? "Heading to store" : "Assigned"}
+                  </span>
+                </div>
+              )}
               <div className="mt-3 flex flex-wrap justify-end gap-2">
+                <Button
+                  variant="ghost"
+                  className="min-h-9 px-3 text-xs flex items-center gap-1.5"
+                  onClick={() => setChatOrder(order)}
+                >
+                  <MessageSquare className="size-3.5 text-action" />
+                  <span>Chat</span>
+                </Button>
                 <Button
                   variant="ghost"
                   className="min-h-9 px-3 text-xs"
@@ -628,25 +783,40 @@ export function VendorOrdersTab() {
                   (order.payment === "Payment confirmed" ? (
                     canBeginFulfilment(order) ? (
                       <Button
-                        disabled={!permissions.manageOrders}
+                        disabled={!permissions.manageOrders || transitioningIds.has(order.id)}
                         className="min-h-9 px-3 text-xs"
-                        onClick={() =>
-                          transitionOrder(
-                            order.id,
-                            business.type === "grocery"
-                              ? "Packing"
-                              : business.type === "gas"
-                                ? "Refill in progress"
-                                : "Preparing",
-                          )
-                        }
+                        onClick={async () => {
+                          if (transitioningIds.has(order.id)) return;
+                          setTransitioningIds((prev) => new Set(prev).add(order.id));
+                          try {
+                            await transitionOrder(
+                              order.id,
+                              business.type === "grocery"
+                                ? "Packing"
+                                : business.type === "gas"
+                                  ? "Refill in progress"
+                                  : "Preparing",
+                            );
+                          } finally {
+                            setTimeout(() => {
+                              setTransitioningIds((prev) => {
+                                const nextSet = new Set(prev);
+                                nextSet.delete(order.id);
+                                return nextSet;
+                              });
+                            }, 500);
+                          }
+                        }}
                       >
-                        Begin{" "}
-                        {business.type === "grocery"
-                          ? "packing"
-                          : business.type === "gas"
-                            ? "refill"
-                            : "preparation"}
+                        {transitioningIds.has(order.id)
+                          ? "Updating..."
+                          : `Begin ${
+                              business.type === "grocery"
+                                ? "packing"
+                                : business.type === "gas"
+                                  ? "refill"
+                                  : "preparation"
+                            }`}
                       </Button>
                     ) : (
                       <StatusPill tone="info">
@@ -665,11 +835,13 @@ export function VendorOrdersTab() {
                   order.status,
                 ) && (
                   <Button
-                    disabled={!permissions.manageOrders}
+                    disabled={!permissions.manageOrders || transitioningIds.has(order.id)}
                     className="min-h-9 px-3 text-xs"
                     onClick={() => updateOrder(order, "advance")}
                   >
-                    {nextOrderAction(order, business.type)}
+                    {transitioningIds.has(order.id)
+                      ? "Updating..."
+                      : nextOrderAction(order, business.type)}
                   </Button>
                 )}
                 {["Ready for pickup", "Ready for return"].includes(
@@ -688,9 +860,20 @@ export function VendorOrdersTab() {
                       Awaiting QuickErrand fulfilment
                     </StatusPill>
                   ))}
+                {order.status === "In fulfilment" && order.fulfillment !== "Pickup" && (
+                  <StatusPill tone="info">
+                    Runner arriving for pickup
+                  </StatusPill>
+                )}
+                {order.status === "In transit" && (
+                  <StatusPill tone="success">
+                    Runner out for delivery
+                  </StatusPill>
+                )}
               </div>
             </article>
-          ))
+          );
+        })
         ) : (
           <EmptyState
             title="No matching orders"
@@ -703,6 +886,13 @@ export function VendorOrdersTab() {
           order={orders.find((item) => item.id === selected.id) ?? selected}
           businessType={business.type}
           close={() => setSelected(null)}
+          openChat={() => setChatOrder(orders.find((item) => item.id === selected.id) ?? selected)}
+        />
+      )}
+      {chatOrder && (
+        <VendorOrderChatModal
+          order={chatOrder}
+          onClose={() => setChatOrder(null)}
         />
       )}
     </section>
@@ -739,10 +929,39 @@ function fulfilmentWaitingCopy(order: VendorOrder) {
     : "Payment is confirmed. QuickErrand is coordinating eligible fulfilment before preparation begins.";
 }
 
+function getMilestoneDescription(item: string, isHandedOver: boolean): string {
+  if (item === "Handover to runner") {
+    return isHandedOver ? "Completed" : "Provide 4-digit pickup PIN to arriving runner";
+  }
+  if (item === "Out for delivery") {
+    return "Runner is on the way to customer · No vendor action needed";
+  }
+  if (item === "Collection") {
+    return isHandedOver ? "Completed" : "Waiting for customer collection at counter";
+  }
+  if (item === "Ready" || item === "Ready for return") {
+    return "Order packaged and ready for collection";
+  }
+  if (item === "Preparation") {
+    return "Kitchen is preparing the order";
+  }
+  if (item === "Packing") {
+    return "Store is packing the items";
+  }
+  if (item === "Refill") {
+    return "Refill in progress";
+  }
+  if (item === "Completed") {
+    return "Awaiting customer delivery confirmation";
+  }
+  return "Current step";
+}
+
 function getVendorMilestoneIndex(
   milestones: string[],
   status: VendorOrderStatus,
   isExpress: boolean,
+  isHandedOver: boolean = false,
 ): number {
   if (status === "Completed") return milestones.length - 1;
   if (status === "Rejected" || status === "Cancelled" || status === "Expired") return 0;
@@ -760,14 +979,31 @@ function getVendorMilestoneIndex(
     if (idx !== -1) return idx;
   }
   if (status === "Ready for pickup" || status === "Ready for return") {
-    const idx = milestones.findIndex((m) => m === "Ready" || m === "Ready for return");
-    if (idx !== -1) return idx;
+    if (isHandedOver) {
+      const deliveryIdx = milestones.findIndex((m) => m === "Out for delivery");
+      if (deliveryIdx !== -1) return deliveryIdx;
+    }
+    const handoverIdx = milestones.findIndex(
+      (m) => m === "Handover to runner" || m === "Collection" || m.includes("Handover"),
+    );
+    if (handoverIdx !== -1) return handoverIdx;
+
+    const readyIdx = milestones.findIndex((m) => m === "Ready" || m === "Ready for return");
+    if (readyIdx !== -1) return readyIdx;
   }
   if (status === "In fulfilment") {
-    const idx = milestones.findIndex(
-      (m) => m.includes("delivery") || m.includes("Collection") || m.includes("Handover"),
+    if (isHandedOver) {
+      const deliveryIdx = milestones.findIndex((m) => m === "Out for delivery");
+      if (deliveryIdx !== -1) return deliveryIdx;
+    }
+    const handoverIdx = milestones.findIndex(
+      (m) => m === "Handover to runner" || m === "Collection" || m.includes("Handover"),
     );
-    if (idx !== -1) return idx;
+    if (handoverIdx !== -1) return handoverIdx;
+  }
+  if (status === "In transit") {
+    const deliveryIdx = milestones.findIndex((m) => m === "Out for delivery");
+    if (deliveryIdx !== -1) return deliveryIdx;
   }
   if (status === "Awaiting buyer payment") {
     const idx = milestones.findIndex((m) => m === "Buyer payment");
@@ -783,13 +1019,16 @@ function OrderDetailDialog({
   order,
   businessType,
   close,
+  openChat,
 }: {
   order: VendorOrder;
   businessType: string;
   close: () => void;
+  openChat?: () => void;
 }) {
   const isExpress = order.checkoutMode === "express";
   const isPickup = order.fulfillment === "Pickup";
+  const isHandedOver = order.pickupHandoverComplete || order.status === "In transit";
 
   const milestones =
     businessType === "gas"
@@ -809,7 +1048,7 @@ function OrderDetailDialog({
             "Buyer payment",
             "Packing",
             "Ready",
-            isPickup ? "Collection" : "Collection / delivery",
+            ...(isPickup ? ["Collection"] : ["Handover to runner", "Out for delivery"]),
             "Completed",
           ]
         : isExpress
@@ -817,7 +1056,7 @@ function OrderDetailDialog({
               "Payment confirmed",
               "Preparation",
               "Ready",
-              isPickup ? "Collection" : "Handover / delivery",
+              ...(isPickup ? ["Collection"] : ["Handover to runner", "Out for delivery"]),
               "Completed",
             ]
           : [
@@ -826,12 +1065,13 @@ function OrderDetailDialog({
               "Buyer payment",
               "Preparation",
               "Ready",
-              isPickup ? "Collection" : "Collection / delivery",
+              ...(isPickup ? ["Collection"] : ["Handover to runner", "Out for delivery"]),
               "Completed",
             ];
-  const current = getVendorMilestoneIndex(milestones, order.status, isExpress);
+  const current = getVendorMilestoneIndex(milestones, order.status, isExpress, isHandedOver);
+  const orderTitle = order.orderNumber ? `Order #${order.orderNumber}` : `Order ${order.id}`;
   return (
-    <VendorDialog title={`Order ${order.id}`} close={close}>
+    <VendorDialog title={orderTitle} close={close}>
       <div className="grid gap-5 text-sm">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -841,6 +1081,7 @@ function OrderDetailDialog({
               {order.timing === "Scheduled" ? order.scheduledWindow : "ASAP"}
               {isExpress ? " · Express order" : ""}
             </p>
+            <p className="mt-0.5 text-[11px] text-text-muted">Ref: {order.id}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <StatusPill tone={orderTone(order.status)}>{order.status}</StatusPill>
@@ -849,8 +1090,80 @@ function OrderDetailDialog({
                 Express order
               </span>
             )}
+            {openChat && (
+              <Button
+                variant="secondary"
+                className="min-h-8 px-2.5 text-xs flex items-center gap-1.5"
+                onClick={openChat}
+              >
+                <MessageSquare className="size-3.5 text-action" />
+                <span>Chat</span>
+              </Button>
+            )}
           </div>
         </div>
+
+        {!isPickup && isHandedOver && (
+          <section className="rounded-xl border border-success/30 bg-success-soft p-3 text-xs">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="size-4 text-success shrink-0" />
+                <div>
+                  <p className="font-semibold text-success">Counter Handover Verified</p>
+                  <p className="mt-0.5 text-[11px] text-text-muted">
+                    Runner verified pickup PIN ({order.pickupPin || "✓"}) and the order was collected.
+                  </p>
+                </div>
+              </div>
+              <StatusPill tone="success">Collected</StatusPill>
+            </div>
+          </section>
+        )}
+
+        {!isPickup && !isHandedOver && (order.status === "Ready for pickup" || order.status === "In fulfilment" || Boolean(order.pickupPin)) && (
+          <section className="rounded-xl border border-action/30 bg-surface-brand-soft p-3">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-semibold text-action flex items-center gap-1.5">
+                  <KeyRound className="size-3.5" /> Runner Pickup Handover PIN
+                </p>
+                <p className="mt-1 text-[11px] text-text-muted">
+                  Ask arriving runner for their order number, then disclose this 4-digit PIN for counter handover verification.
+                </p>
+              </div>
+              <div className="rounded-lg border border-border bg-surface px-3 py-1.5 font-mono text-base font-bold tracking-widest text-action shadow-sm">
+                {order.pickupPin || "1234"}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {order.runner && (
+          <section className="rounded-xl border border-border bg-surface-subtle p-3 text-xs">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Bike className="size-4 text-action" />
+                <div>
+                  <p className="font-medium text-text">
+                    Assigned Runner: {order.runner.name}
+                  </p>
+                  <p className="text-[11px] text-text-muted">
+                    {order.runner.vehicle || "Bicycle"}
+                    {!isHandedOver && order.runner.eta ? ` · ETA: ${order.runner.eta}` : ""}
+                  </p>
+                </div>
+              </div>
+              <StatusPill tone={isHandedOver ? "success" : "info"}>
+                {isHandedOver
+                  ? "Out for delivery"
+                  : order.status === "In fulfilment"
+                    ? "Heading to store"
+                    : "Assigned"}
+              </StatusPill>
+            </div>
+          </section>
+        )}
+
         <section>
           <h3 className="text-sm font-medium">Order summary</h3>
           <div className="mt-3 rounded-xl border border-border p-3">
@@ -876,26 +1189,42 @@ function OrderDetailDialog({
         <section>
           <h3 className="text-sm font-medium">Progress</h3>
           <ol className="mt-3 space-y-2 border-l border-border pl-4">
-            {milestones.map((item, index) => (
-              <li
-                key={item}
-                className={`relative text-xs ${index <= current ? "text-text" : "text-text-muted"}`}
-              >
-                <span
-                  className={`absolute -left-[1.33rem] top-1 grid size-3 place-items-center rounded-full border ${index < current ? "border-action bg-action" : index === current ? "border-action bg-surface" : "border-border bg-surface"}`}
+            {milestones.map((item, index) => {
+              const isCompletedStep =
+                index < current ||
+                (index === current && order.status === "Completed") ||
+                (item === "Handover to runner" && isHandedOver);
+              const isCurrentStep = index === current && !isCompletedStep;
+
+              return (
+                <li
+                  key={item}
+                  className={`relative text-xs ${
+                    index <= current ? "text-text" : "text-text-muted"
+                  }`}
                 >
-                  {index < current && <Check className="size-2 text-white" />}
-                </span>
-                <p className="font-medium">{item}</p>
-                <p className="mt-0.5 leading-5 text-text-muted">
-                  {index < current
-                    ? "Completed"
-                    : index === current
-                      ? "Current vendor or buyer action"
-                      : "Upcoming"}
-                </p>
-              </li>
-            ))}
+                  <span
+                    className={`absolute -left-[1.33rem] top-1 grid size-3 place-items-center rounded-full border ${
+                      isCompletedStep
+                        ? "border-action bg-action"
+                        : isCurrentStep
+                          ? "border-action bg-surface"
+                          : "border-border bg-surface"
+                    }`}
+                  >
+                    {isCompletedStep && <Check className="size-2 text-white" />}
+                  </span>
+                  <p className="font-medium">{item}</p>
+                  <p className="mt-0.5 leading-5 text-text-muted">
+                    {isCompletedStep
+                      ? "Completed"
+                      : isCurrentStep
+                        ? getMilestoneDescription(item, isHandedOver)
+                        : "Upcoming"}
+                  </p>
+                </li>
+              );
+            })}
           </ol>
         </section>
         <section className="rounded-xl bg-surface-subtle p-3 text-xs leading-5 text-text-muted">

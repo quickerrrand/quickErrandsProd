@@ -1,12 +1,13 @@
 import { DispatchService } from "./dispatch.service";
 import { FulfillmentJob } from "./entities/fulfillment-job.entity";
 import { RunnerAssignment } from "./entities/runner-assignment.entity";
-import { VerifyPinDto } from "./dto/dispatch.dto";
+import { CheckCapacityDto, VerifyPinDto } from "./dto/dispatch.dto";
 import { RunnerService } from "../runners/runner.service";
 export declare class DispatchController {
     private readonly dispatchService;
     private readonly runnerService;
     constructor(dispatchService: DispatchService, runnerService: RunnerService);
+    checkCapacity(query: CheckCapacityDto): Promise<import("./dispatch.service").RunnerCapacityResult>;
     initiateDispatch(orderId: string): Promise<{
         job: FulfillmentJob;
         offers: import("./entities/dispatch-offer.entity").DispatchOffer[];
@@ -23,5 +24,7 @@ export declare class DispatchController {
     verifyDelivery(accountId: string, jobId: string, dto: VerifyPinDto): Promise<{
         success: boolean;
     }>;
+    getMyOffers(accountId: string): Promise<import("./entities/dispatch-offer.entity").DispatchOffer[]>;
+    getMyActiveAssignment(accountId: string): Promise<RunnerAssignment | null>;
     getJob(orderId: string): Promise<FulfillmentJob>;
 }

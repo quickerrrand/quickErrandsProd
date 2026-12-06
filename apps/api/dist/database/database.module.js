@@ -19,16 +19,25 @@ exports.DatabaseModule = DatabaseModule = __decorate([
             typeorm_1.TypeOrmModule.forRootAsync({
                 imports: [config_1.ConfigModule],
                 inject: [config_1.ConfigService],
-                useFactory: (configService) => ({
-                    type: "postgres",
-                    host: configService.get("DB_HOST", "localhost"),
-                    port: configService.get("DB_PORT", 5432),
-                    username: configService.get("DB_USER", "postgres"),
-                    password: configService.get("DB_PASSWORD", "postgres"),
-                    database: configService.get("DB_NAME", "quickerrand"),
-                    autoLoadEntities: true,
-                    synchronize: false,
-                }),
+                useFactory: (configService) => {
+                    const dbUrl = configService.get("DATABASE_URL");
+                    const isSsl = configService.get("DB_SSL") === "true";
+                    return {
+                        type: "postgres",
+                        ...(dbUrl
+                            ? { url: dbUrl }
+                            : {
+                                host: configService.get("DB_HOST", "localhost"),
+                                port: configService.get("DB_PORT", 5432),
+                                username: configService.get("DB_USER", "postgres"),
+                                password: configService.get("DB_PASSWORD", "postgres"),
+                                database: configService.get("DB_NAME", "quickerrand"),
+                            }),
+                        ssl: isSsl ? { rejectUnauthorized: false } : false,
+                        autoLoadEntities: true,
+                        synchronize: false,
+                    };
+                },
             }),
         ],
     })

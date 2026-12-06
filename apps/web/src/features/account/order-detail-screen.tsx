@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   AlertCircle,
   Bike,
@@ -13,6 +13,7 @@ import {
   MapPin,
   MessageCircle,
   PackageCheck,
+  Phone,
   ShieldCheck,
   UserRound,
   UsersRound,
@@ -31,11 +32,73 @@ import {
 } from "@/features/account/order-lifecycle";
 import { formatLagosDate, formatNaira } from "@/lib/buyer/format";
 import { routes } from "@/lib/routes";
+import { orderApi, mapBackendOrderToDemoOrder } from "@/lib/api/order.api";
+import { paymentApi } from "@/lib/api/payment.api";
+import type { DemoOrder } from "@/lib/buyer/types";
+
 export function OrderDetailScreen({ id }: { id: string }) {
   const { state, cancelOrder, approveOrderPrice, payOrder } = useBuyerDemo();
+  const [liveOrder, setLiveOrder] = useState<DemoOrder | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [isPaying, setIsPaying] = useState(false);
   const [isPaymentReviewOpen, setIsPaymentReviewOpen] = useState(false);
   const [notice, setNotice] = useState<string>();
-  const order = state.orders.find((item) => item.id === id);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function fetchOrder() {
+      if (id && (id.includes("-") || !state.orders.find((item) => item.id === id))) {
+        setLoading(true);
+        try {
+          const backendOrder = await orderApi.getOrder(id);
+          if (!cancelled) {
+            setLiveOrder(mapBackendOrderToDemoOrder(backendOrder));
+          }
+        } catch (err) {
+          console.warn("Failed to fetch order details:", err);
+        } finally {
+          if (!cancelled) setLoading(false);
+        }
+      }
+    }
+    fetchOrder();
+
+    // Verify incoming payment if redirected back from Paystack
+    if (typeof window !== "undefined") {
+      const urlParams = new URLSearchParams(window.location.search);
+      const paymentRef = urlParams.get("reference") || urlParams.get("trxref");
+      if (paymentRef) {
+        paymentApi
+          .verifyPayment(paymentRef)
+          .then((res) => {
+            if (!cancelled && res.status === "PAID") {
+              setNotice("Payment confirmed successfully via Paystack.");
+              fetchOrder();
+            }
+          })
+          .catch((err) => {
+            console.warn("Payment verification notice:", err);
+          });
+      }
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [id, state.orders]);
+
+  const order = liveOrder || state.orders.find((item) => item.id === id);
+
+  if (loading && !order) {
+    return (
+      <BuyerPage title="Loading Order..." backHref={routes.orders} backLabel="Orders">
+        <div className="rounded-card border border-border bg-surface p-8 text-center text-text-muted">
+          Loading order details...
+        </div>
+      </BuyerPage>
+    );
+  }
+
   if (!order)
     return (
       <BuyerPage
@@ -58,20 +121,34 @@ export function OrderDetailScreen({ id }: { id: string }) {
   const needsPriceApproval = order.priceRevision?.status === "pending";
   const mayPay = canPayOrder(order);
   const mayCancel = canCancelOrder(order);
-  const conversationId =
+  const runnerConversationId = `runner-order-${order.id}`;
+  const vendorConversationId =
     order.vendorConversationId ??
     (order.service === "food" ||
     order.service === "grocery" ||
     order.service === "pharmacy"
       ? "conversation-store"
       : "conversation-runner");
+  const conversationId =
+    order.service === "package" || order.service === "errand"
+      ? runnerConversationId
+      : vendorConversationId;
 
-  const approveRevision = () => {
+  const approveRevision = async () => {
     approveOrderPrice(order.id);
     setNotice("Updated total approved. You can now review payment.");
+    if (order.id.includes("-") && order.id.length > 20) {
+      try {
+        await orderApi.confirmPriceRevision(order.id, { approved: true });
+      } catch (err) {
+        console.warn("Backend price revision sync notice:", err);
+      }
+    }
   };
 
-  const confirmPayment = () => {
+  const confirmPayment = async () => {
+    if (isPaying) return;
+    setIsPaying(true);
     payOrder(order.id);
     setIsPaymentReviewOpen(false);
     setNotice(
@@ -79,6 +156,31 @@ export function OrderDetailScreen({ id }: { id: string }) {
         ? "Payment confirmed. The accepted runner can now proceed to pickup."
         : "Payment confirmed. The provider can now begin preparing your order.",
     );
+    if (order.id.includes("-") && order.id.length > 20) {
+      try {
+        const callbackUrl = typeof window !== "undefined" ? window.location.href : undefined;
+        try {
+          const initRes = await paymentApi.initializePayment(order.id, callbackUrl);
+          if (initRes?.authorizationUrl && typeof window !== "undefined") {
+            window.location.href = initRes.authorizationUrl;
+            return;
+          }
+        } catch {
+          // If Paystack direct checkout is in demo or offline, fall back to backend simulated payment
+          await orderApi.simulatePayment(order.id);
+        }
+        const updated = await orderApi.getOrder(order.id);
+        if (updated) {
+          setLiveOrder(mapBackendOrderToDemoOrder(updated));
+        }
+      } catch (err) {
+        console.warn("Backend payment notice:", err);
+      } finally {
+        setIsPaying(false);
+      }
+    } else {
+      setIsPaying(false);
+    }
   };
 
   const requestCancellation = () => {
@@ -91,7 +193,7 @@ export function OrderDetailScreen({ id }: { id: string }) {
   };
   return (
     <BuyerPage
-      eyebrow={order.id}
+      eyebrow={order.orderNumber ? `Order #${order.orderNumber}` : order.id}
       title={order.title}
       backHref={routes.orders}
       backLabel="Orders"
@@ -246,8 +348,9 @@ export function OrderDetailScreen({ id }: { id: string }) {
                     <Button
                       className="min-h-10 flex-1 px-3 text-xs"
                       onClick={confirmPayment}
+                      disabled={isPaying}
                     >
-                      Confirm payment
+                      {isPaying ? "Confirming..." : "Confirm payment"}
                     </Button>
                     <Button
                       variant="secondary"
@@ -286,8 +389,8 @@ export function OrderDetailScreen({ id }: { id: string }) {
                         verified: order.runner.verified,
                         status: order.runner.status,
                         eta: order.runner.eta,
-                        phone: "08012345678",
-                        conversationId,
+                        phone: order.runner.phone || "08012345678",
+                        conversationId: runnerConversationId,
                       }
                     : null
                 }
@@ -362,6 +465,12 @@ export function OrderDetailScreen({ id }: { id: string }) {
                         Current step
                       </p>
                     )}
+                    {isLast && step.state === "completed" && (
+                      <p className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-success">
+                        <Check size={12} aria-hidden="true" />
+                        Completed
+                      </p>
+                    )}
                   </div>
                 </li>
               );
@@ -369,62 +478,97 @@ export function OrderDetailScreen({ id }: { id: string }) {
           </ol>
         </section>
         <aside className="space-y-4">
-          {order.service === "package" && (
+          {!isPickup && (order.runner || order.service === "package") && (
             <section
-              aria-labelledby="package-handover-title"
-              className="rounded-card border border-border bg-surface p-4 sm:p-5"
+              aria-labelledby="delivery-handover-title"
+              className="rounded-card border border-border bg-surface p-4 sm:p-5 space-y-4"
             >
               <div className="flex items-start gap-3">
                 <span className="grid size-9 shrink-0 place-items-center rounded-full bg-surface-brand-soft text-action">
-                  <PackageCheck size={18} aria-hidden="true" />
+                  <ShieldCheck size={18} aria-hidden="true" />
                 </span>
                 <div>
                   <h2
-                    id="package-handover-title"
+                    id="delivery-handover-title"
                     className="text-sm font-semibold"
                   >
-                    Package delivery safeguards
+                    Delivery Safeguards & Verification
                   </h2>
                   <p className="mt-1 text-xs leading-5 text-text-muted">
-                    QuickErrand coordinates matching, payment timing and
-                    verified handover for this delivery.
+                    QuickErrand coordinates verified runner matching and secure PIN handover for this delivery.
                   </p>
                 </div>
               </div>
+
               {order.runner && (
-                <div className="mt-4 flex items-start gap-3 border-t border-border pt-4">
-                  <UserRound
-                    className="mt-0.5 shrink-0 text-action"
-                    size={18}
-                    aria-hidden="true"
-                  />
-                  <div className="min-w-0 text-sm">
-                    <p className="font-medium text-text">
-                      {order.runner.name}
-                      {order.runner.verified ? " · Verified runner" : ""}
-                    </p>
-                    <p className="mt-0.5 text-xs leading-5 text-text-muted">
-                      {order.runner.status}
-                      {order.runner.eta ? ` · ${order.runner.eta}` : ""}
-                    </p>
+                <div className="border-t border-border pt-3">
+                  <div className="flex items-start gap-3">
+                    <UserRound
+                      className="mt-0.5 shrink-0 text-action"
+                      size={18}
+                      aria-hidden="true"
+                    />
+                    <div className="min-w-0 flex-1 text-sm">
+                      <p className="font-medium text-text">
+                        {order.runner.name}
+                        {order.runner.verified ? " · Verified student runner" : ""}
+                      </p>
+                      <p className="mt-0.5 text-xs leading-5 text-text-muted">
+                        {order.runner.status}
+                        {order.runner.eta ? ` · ETA ${order.runner.eta}` : ""}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="mt-3 flex items-center gap-2">
+                    <a
+                      href={`tel:${order.runner.phone || "08012345678"}`}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-border bg-surface hover:bg-surface-subtle text-text transition-colors shadow-xs"
+                    >
+                      <Phone className="size-3.5 text-text-muted" />
+                      <span>Call runner</span>
+                    </a>
+                    <Link
+                      href={`${routes.messages}?conversation=${runnerConversationId}&orderId=${order.id}`}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-action hover:opacity-90 text-on-action transition-opacity shadow-xs"
+                    >
+                      <MessageCircle className="size-3.5" />
+                      <span>Message runner</span>
+                    </Link>
                   </div>
                 </div>
               )}
-              <div className="mt-4 flex items-start gap-3 border-t border-border pt-4">
-                <KeyRound
-                  className="mt-0.5 shrink-0 text-action"
-                  size={18}
-                  aria-hidden="true"
-                />
-                <div>
-                  <p className="text-sm font-medium text-text">
-                    Recipient handover verification
-                  </p>
-                  <p className="mt-0.5 text-xs leading-5 text-text-muted">
-                    The recipient provides their delivery PIN, or the runner
-                    uses an approved proof and exception flow. Never share the
-                    PIN before the package arrives.
-                  </p>
+
+              {order.pickupPin && (
+                <div className="rounded-xl border border-action/30 bg-surface-brand-soft p-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-semibold text-action flex items-center gap-1.5">
+                        <KeyRound className="size-3.5" /> Pickup Handover PIN
+                      </p>
+                      <p className="mt-1 text-[11px] text-text-muted leading-4">
+                        Share this 4-digit PIN with {order.runner?.name || "the runner"} when they arrive to collect the package/cylinder.
+                      </p>
+                    </div>
+                    <div className="rounded-lg border border-border bg-surface px-3 py-1.5 font-mono text-base font-bold tracking-widest text-action shadow-sm shrink-0">
+                      {order.pickupPin}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="rounded-xl border border-action/30 bg-surface-brand-soft p-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-semibold text-action flex items-center gap-1.5">
+                      <KeyRound className="size-3.5" /> Your Delivery Handover PIN
+                    </p>
+                    <p className="mt-1 text-[11px] text-text-muted leading-4">
+                      Give this 4-digit PIN to {order.runner?.name || "your runner"} when they arrive with your order. Never share this PIN beforehand.
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-border bg-surface px-3 py-1.5 font-mono text-base font-bold tracking-widest text-action shadow-sm shrink-0">
+                    {order.deliveryPin || "1234"}
+                  </div>
                 </div>
               </div>
             </section>
@@ -476,12 +620,25 @@ export function OrderDetailScreen({ id }: { id: string }) {
             </dl>
           </section>
           <div className="rounded-card border border-border bg-surface p-4">
-            <Link
-              className="text-sm font-medium text-action"
-              href={`${routes.messages}?conversation=${conversationId}`}
-            >
-              Open related conversation →
-            </Link>
+            <div className="space-y-2">
+              {order.runner && (
+                <Link
+                  className="text-xs font-semibold text-action hover:underline flex items-center gap-1.5"
+                  href={`${routes.messages}?conversation=${runnerConversationId}&orderId=${order.id}`}
+                >
+                  <MessageCircle className="size-3.5" /> Open runner conversation ({order.runner.name}) →
+                </Link>
+              )}
+              <Link
+                className="text-xs font-medium text-action hover:underline flex items-center gap-1.5"
+                href={`${routes.messages}?conversation=${vendorConversationId}&orderId=${order.id}`}
+              >
+                <MessageCircle className="size-3.5" />
+                {order.service === "package" || order.service === "errand"
+                  ? "Open support conversation →"
+                  : "Open store conversation →"}
+              </Link>
+            </div>
             {mayCancel && (
               <Button
                 variant="ghost"

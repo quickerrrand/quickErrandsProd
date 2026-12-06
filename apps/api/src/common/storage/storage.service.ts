@@ -3,6 +3,7 @@ import { ConfigService } from "@nestjs/config";
 import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { randomUUID } from "node:crypto";
+import ImageKit from "imagekit";
 
 export interface PresignedUploadRequest {
   bucketType: "public" | "private";
@@ -17,6 +18,24 @@ export interface PresignedUploadResponse {
   fileKey: string;
   publicUrl?: string;
   expiresInSeconds: number;
+}
+
+export interface ImageKitAuthResponse {
+  token: string;
+  expire: number;
+  signature: string;
+  publicKey: string;
+  urlEndpoint: string;
+}
+
+export interface ImageKitUploadResponse {
+  fileId: string;
+  name: string;
+  url: string;
+  thumbnailUrl: string;
+  filePath: string;
+  fileType: string;
+  size: number;
 }
 
 const ALLOWED_MIME_TYPES = new Set([
@@ -37,6 +56,10 @@ export class StorageService {
   private readonly privateBucket: string;
   private readonly publicDomain: string;
 
+  private readonly imageKit: ImageKit;
+  private readonly imageKitPublicKey: string;
+  private readonly imageKitUrlEndpoint: string;
+
   constructor(private readonly config: ConfigService) {
     const accountId = this.config.get<string>("R2_ACCOUNT_ID", "local-r2-account");
     const accessKeyId = this.config.get<string>("R2_ACCESS_KEY_ID", "local-access-key");
@@ -54,6 +77,60 @@ export class StorageService {
         secretAccessKey,
       },
     });
+
+    // ImageKit Initialization
+    this.imageKitPublicKey = this.config.get<string>("IMAGEKIT_PUBLIC_KEY", "public_quickerrand_demo");
+    const imageKitPrivateKey = this.config.get<string>("IMAGEKIT_PRIVATE_KEY", "private_quickerrand_demo");
+    this.imageKitUrlEndpoint = this.config.get<string>("IMAGEKIT_URL_ENDPOINT", "https://ik.imagekit.io/quickerrand").replace(/\/$/, "");
+
+    this.imageKit = new ImageKit({
+      publicKey: this.imageKitPublicKey,
+      privateKey: imageKitPrivateKey,
+      urlEndpoint: this.imageKitUrlEndpoint,
+    });
+  }
+
+  /**
+   * Generates ImageKit client-side upload authentication parameters.
+   */
+  getImageKitAuth(token?: string, expire?: number): ImageKitAuthResponse {
+    const auth = this.imageKit.getAuthenticationParameters(token, expire);
+    return {
+      token: auth.token,
+      expire: auth.expire,
+      signature: auth.signature,
+      publicKey: this.imageKitPublicKey,
+      urlEndpoint: this.imageKitUrlEndpoint,
+    };
+  }
+
+  /**
+   * Direct server-side upload to ImageKit.
+   */
+  async uploadToImageKit(request: {
+    file: string | Buffer;
+    fileName: string;
+    folder?: string;
+    tags?: string[];
+    useUniqueFileName?: boolean;
+  }): Promise<ImageKitUploadResponse> {
+    const res = await this.imageKit.upload({
+      file: request.file,
+      fileName: request.fileName,
+      folder: request.folder || "/quickerrand",
+      tags: request.tags,
+      useUniqueFileName: request.useUniqueFileName !== false,
+    });
+
+    return {
+      fileId: res.fileId,
+      name: res.name,
+      url: res.url,
+      thumbnailUrl: res.thumbnailUrl,
+      filePath: res.filePath,
+      fileType: res.fileType,
+      size: res.size,
+    };
   }
 
   async getPresignedUploadUrl(request: PresignedUploadRequest): Promise<PresignedUploadResponse> {
