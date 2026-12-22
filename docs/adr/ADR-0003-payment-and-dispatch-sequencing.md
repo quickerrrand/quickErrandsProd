@@ -3,6 +3,8 @@
 - **Status:** Accepted as a product policy; PSP feasibility is a launch gate
 - **Decision date:** 2026-10-21
 
+> **Note (22 Dec 2026):** Superseded by [ADR-0006](ADR-0006-payment-capture-and-refunds.md) (proposed). Authorise-then-capture does not work for bank transfer/USSD, and the code captures on payment. This ADR is kept for history.
+
 ## Context
 
 Charging before vendor confirmation risks payment for unavailable goods. Capturing before runner capacity is secured risks charging for a delivery that cannot be completed. Starting preparation before capture creates seller exposure. PSP actions cannot be made atomic with the application database.

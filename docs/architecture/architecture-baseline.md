@@ -1,6 +1,6 @@
 # Architecture Baseline
 
-**Status:** Approved engineering architecture. The technology stack is locked in: **NestJS Modular Monolith**, **PostgreSQL 16 + PostGIS 3**, **Redis 7 + BullMQ**, **Docker Compose**, and **Cloudflare R2** (with local **MinIO**). Payment processing and live settlements are deferred; non-financial core is prioritized.
+**Status:** Accepted architecture direction: **NestJS modular monolith**, **PostgreSQL 16 + PostGIS 3**, **Redis 7 + BullMQ**, **Docker Compose** for local infra, **Cloudflare R2** (private files) and **ImageKit** (public images). Implementation is partial — see [STATUS.md](../STATUS.md).
 
 ## 1. System Shape & Technology Stack
 
@@ -14,8 +14,8 @@ QuickErrand uses a **TypeScript Modular Monolith** with clear domain boundaries,
 | **Backend API** | NestJS 11 + TypeScript (`apps/api`) | Strongly typed, modular monolith. Strict dependency injection, validation pipes, and route guards. |
 | **Persistence** | PostgreSQL 16 + PostGIS 3 | Authoritative relational datastore. ACID transactions, spatial queries (ST_Contains, ST_DWithin), and immutable append-only ledgers. |
 | **Caching & Queues** | Redis 7 + BullMQ | Distributed locks (`redlock`), rate limiting, BullMQ durable worker queues, and event pub/sub. |
-| **File / Object Storage** | Cloudflare R2 (Prod) / MinIO (Local Dev) | S3-compatible via `@aws-sdk/client-s3`. Segregated **Public Bucket** (CDN-cached storefront images) and locked **Private Bucket** (KYC/identities with 5-minute presigned URLs). Zero egress bandwidth fees. |
-| **Containers & Orchestration** | Docker + Docker Compose | Deterministic multi-container environment (Postgres+PostGIS, Redis, MinIO, API, Worker). |
+| **File / Object Storage** | Cloudflare R2 + ImageKit | Cloudflare R2 (S3 API via `@aws-sdk/client-s3`) for private files (identity, vendor and gas evidence documents) with short-lived presigned URLs; ImageKit for public images (catalog, avatars, banners). MinIO in `docker-compose.yml` is optional and not wired into the storage code. |
+| **Containers & Orchestration** | Docker + Docker Compose | Deterministic multi-container environment (Postgres+PostGIS, Redis; optional MinIO). |
 | **API Transport & Contracts** | REST (v1) + OpenAPI (Swagger) | Versioned HTTPS JSON API under `/api/v1` with generated OpenAPI schemas. Authenticated WebSockets for live runner tracking. |
 | **Testing Engine** | Vitest + Jest + Supertest + Testcontainers | Mandatory TDD (RED → GREEN → REFACTOR). Unit, integration, concurrency, and security test suites. |
 
@@ -103,7 +103,7 @@ flowchart TD
         NotificationModule["Notifications Module (SMS/Push/Email)"]
         StorageModule["Cloudflare R2 Storage Adapter"]
         AdminModule["Super Admin & Audit Module"]
-        PaymentModule["Payment-Ready Contract Module (Deferred)"]
+        PaymentModule["Payments (Paystack; payouts not built)"]
     end
 
     AuthModule --> UserModule
@@ -119,7 +119,7 @@ flowchart TD
 ```
 
 1. **Auth & Identity:** Accounts, sessions, multi-role claims, device revocation, password hashing (Argon2), and resource authorization.
-2. **Campus & Geofencing:** ABU Samaru and Kongo campuses, polygon service zones, landmarks, spatial proximity, and distance calculations via PostGIS.
+2. **Campus & Geofencing:** ABU Samaru campus (Kongo is roadmap only), polygon service zones, landmarks, spatial proximity, and distance calculations via PostGIS.
 3. **Vendor & Store Operations:** Multi-store onboarding, opening schedules, store capacity, and store verification.
 4. **Catalog & Menus:** Products, variants, add-on groups, real-time availability, and stock rules.
 5. **Order Core:** State machine for Vendor-backed (Food, Groceries) and Task-based (Send Package, Custom Errand) orders. Immutable pricing snapshots.
@@ -127,10 +127,10 @@ flowchart TD
 7. **Runner Management:** Onboarding, campus zone assignment, KYC document verification, and **strictly gated Cooking Gas capability checks**.
 8. **Dispatch & Matching:** Proximity-based matching, runner offers, atomic single-winner acceptance, timeouts, and fallback workflows.
 9. **Live Tracking:** Runner coordinate updates, PostGIS route geometry, and WebSocket broadcast to buyer tracking screens.
-10. **Storage Service:** Unified interface over Cloudflare R2 (production) and MinIO (local test), supporting public CDN delivery and short-lived presigned URLs for KYC.
+10. **Storage Service:** Cloudflare R2 private bucket with short-lived presigned URLs for identity/vendor/gas documents; ImageKit for public images.
 11. **Notifications & Messaging:** BullMQ-backed SMS, WhatsApp, Push, and Email delivery. In-app chat threads scoped to active orders.
 12. **Super Admin & Audit:** Operational control center, audit logs, service capability flags, runner/vendor approvals, and dispute management.
-13. **Payment-Deferred Contract Module:** Clean payment abstraction (`PaymentProvider`), idempotent transaction schemas, and environment-gated test simulation. Live Paystack and settlements remain deferred.
+13. **Payments:** Paystack adapter (initialize, verify, webhook, refund) with idempotent intents and env-gated simulation (`ENABLE_PAYMENT_SIMULATION`). Untested in production; payouts not built. See ADR-0006/ADR-0007.
 
 ---
 
@@ -150,10 +150,9 @@ Within our modular monolith, we execute two distinct processes from the same cod
 
 ---
 
-## 6. Payment Deferral & Financial Boundaries
+## 6. Payments & Financial Boundaries
 
-In accordance with user directives, live financial movements are deferred:
-- **No live Paystack checkout, vendor split settlements, runner bank payouts, or wallet custody in this phase.**
-- The database schema persists complete payment-ready models (`payments`, `payment_allocations`, `ledger_accounts`, `immutable_quote_snapshots`) using integer minor units (`amount_kobo`).
-- A `SimulatedPaymentProvider` is provided exclusively for automated end-to-end testing in `development` and `test` environments. It is hard-blocked by runtime guards if `NODE_ENV === 'production'`.
-- Real orders in production will remain in `AWAITING_PAYMENT` until live gateway integration is formally approved and activated.
+- A Paystack adapter (initialize, verify, signed webhook, refunds) exists; it is **untested in production** and needs live keys plus the launch gates in [launch-gates.md](../operations/launch-gates.md). Sequence: [ADR-0006](../adr/ADR-0006-payment-capture-and-refunds.md) (proposed).
+- Vendor settlements, runner payouts ([ADR-0007](../adr/ADR-0007-runner-payouts.md)) and wallet custody are **not built**.
+- Amounts are integer kobo with explicit currency; the ledger is append-only double-entry.
+- Payment simulation exists only when `ENABLE_PAYMENT_SIMULATION=true` and `NODE_ENV !== 'production'`; the API refuses to boot in production with it enabled.

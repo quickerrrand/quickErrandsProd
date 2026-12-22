@@ -1,30 +1,30 @@
 # QuickErrand Production Backend Architecture Blueprint
 
-**Version:** 1.0.0  
-**Status:** Approved Master Architectural Specification  
-**Technology Stack:** NestJS 11 + TypeScript | PostgreSQL 16 + PostGIS 3 | Redis 7 + BullMQ | Docker Compose | Cloudflare R2 (Prod) / MinIO (Local Dev)  
-**Primary Pilot Campus:** Ahmadu Bello University (ABU), Zaria, Nigeria  
-**Priority Directive:** Complete Non-Financial Production Backend; Live Payment Processing & Settlements Deferred  
+**Version:** 1.0.0\
+**Status:** Architecture specification (target design). Implementation is partial — see [STATUS.md](../STATUS.md).\
+**Technology Stack:** NestJS 11 + TypeScript | PostgreSQL 16 + PostGIS 3 | Redis 7 + BullMQ | Docker Compose | Cloudflare R2 (private files) + ImageKit (public images)\
+**Primary Pilot Campus:** Ahmadu Bello University (ABU), Zaria, Nigeria\
+**Payments:** Paystack adapter exists but is untested in production; payouts not built (ADR-0006, ADR-0007)\
 
 ---
 
 ## 1. Executive Summary & Core Invariants
 
-QuickErrand is a multi-service campus vendor marketplace and task-fulfillment platform designed for Nigerian university campuses, launching initially at **Ahmadu Bello University (ABU), Zaria** (Samaru and Kongo campuses). 
+QuickErrand is a multi-service campus vendor marketplace and task-fulfillment platform designed for Nigerian university campuses, launching initially at **Ahmadu Bello University (ABU), Zaria** (Samaru campus; Kongo is roadmap only).
 
 The backend is engineered as a high-assurance **NestJS Modular Monolith** coupled with an authoritative **PostgreSQL 16 + PostGIS 3** relational/spatial datastore, **Redis 7 + BullMQ** for durable background job execution, and **Cloudflare R2** for S3-compatible asset storage.
 
 ### Non-Negotiable Invariants:
 1. **Planned Service Taxonomy:** 
-   - *Vendor-Backed Services:* Food & Drinks, Groceries & Shops, Cooking Gas Refill (Gated), Pharmacy & Wellness (Gated).
+   - *Vendor-Backed Services:* Food & Drinks, Groceries & Shops, Cooking Gas Refill (Gated). Pharmacy is out of scope pending PCN/NAFDAC counsel review.
    - *Task-Based Services:* Send Package, Custom Errand.
    - *Future Scope:* Laundry & Dry Cleaning.
 2. **Cooking Gas Refill Safety Gate:**
-   - Runner signup interest is **never** qualification. Gas refill orders require explicit, current, separately verified admin approval (`is_gas_eligible = TRUE`). The dispatch engine strictly excludes standard runners from gas delivery pools at the database query level.
+   - Runner signup interest is **never** qualification. Gas refill orders require explicit, current, separately verified per-service admin approval with evidence document, approver and expiry (`is_gas_eligible = TRUE` and `gas_eligibility_expires_at > now()`). The dispatch engine strictly excludes standard runners from gas delivery pools at the database query level.
 3. **Payment Deferral Boundary:**
-   - Live Paystack checkout, vendor split settlements, runner bank payouts, wallet custody, and real refunds are **deferred** in this phase.
+   - A Paystack adapter (checkout, verification, webhook, refunds) exists but is untested in production. Vendor settlements, runner payouts and wallet custody are **not built**.
    - The schema and domain contracts are **100% payment-ready**: storing integer minor currency units (`amount_kobo` in `BIGINT`), ISO currency (`NGN`), immutable pricing snapshots, and idempotent payment intents.
-   - An environment-isolated `SimulatedPaymentProvider` is implemented solely for automated testing in `development` and `test` environments. It is hard-blocked with a runtime error (`403 Forbidden`) if executed in `production`.
+   - An environment-isolated `SimulatedPaymentProvider` is implemented solely for automated testing in `development` and `test` environments. It exists only when `ENABLE_PAYMENT_SIMULATION=true` and `NODE_ENV !== 'production'`.
 4. **Authoritative Relational Truth:**
    - All financial history, state transitions, and assignments are owned by PostgreSQL. Redis and WebSockets are advisory/transport layers and never the authoritative source of truth.
 5. **Hybrid Checkout Architecture:**
@@ -65,10 +65,10 @@ flowchart TD
             OrderMod["Orders & Pricing Engine"]
             DispatchMod["Dispatch & Matching Engine"]
             RunnerMod["Runner Management & Safety"]
-            StorageMod["Storage Service (R2/MinIO)"]
+            StorageMod["Storage Service (R2 private + ImageKit public)"]
             ChatMod["In-App Messaging"]
             AdminMod["Super Admin & Audit"]
-            PaymentMod["Payment-Ready Contract (Deferred)"]
+            PaymentMod["Payments (Paystack; payouts not built)"]
         end
     end
 
@@ -151,9 +151,9 @@ The BullMQ worker sweeps pending outbox messages with `SELECT ... FOR UPDATE SKI
 
 ### F. Financial Allocation & Payout Decoupling
 1. **Separation of Economic Claims:**
-   - Every verified payment records atomic double-entry allocations: Vendor Subtotal minus platform commission to `Vendor Payable`, Delivery Fee + 100% of Tip to `Runner Payable`, and remaining fees to `Platform Revenue`.
+   - Every verified payment records atomic double-entry allocations: Vendor Subtotal minus commission to `Vendor Payable`; the runner share (delivery fee minus platform share, plus 100% of tip) is held in a clearing account and recognised into that runner's `Runner Payable` at delivery; remaining fees to `Platform Revenue`. Fee values come from the versioned pricing policy (seed values pending owner approval).
 2. **Split Settlement Disclaimers:**
-   - Live payment provider split settlements (e.g., Paystack subaccounts) do not automatically equate to runner cash-outs. Runner wallet payouts are discrete bank transfer operations executed against available balances subject to admin withdrawal fee policies.
+   - Live payment provider split settlements (e.g., Paystack subaccounts) do not automatically equate to runner cash-outs. Runner payouts are not built; design pending [ADR-0007](../adr/ADR-0007-runner-payouts.md).
 
 ---
 
@@ -163,7 +163,7 @@ The complete schema specification is documented in [`database-design.md`](../arc
 
 ### Key Architectural Database Features:
 1. **PostGIS 3 Spatial Types:**
-   - `campuses.boundary`: `GEOMETRY(Polygon, 4326)` for ABU Samaru & Kongo campus perimeters.
+   - `campuses.boundary`: `GEOMETRY(Polygon, 4326)` for the ABU Samaru campus perimeter (Kongo roadmap only).
    - `service_zones.boundary`: `GEOMETRY(Polygon, 4326)` for sub-campus delivery areas.
    - `saved_locations.location`, `vendors.location`, `runner_presence.location`: `GEOMETRY(Point, 4326)`.
    - GiST spatial indexing for millisecond proximity queries (`ST_DWithin(runner_presence.location, vendor.location, 1500)`).
@@ -177,7 +177,7 @@ The complete schema specification is documented in [`database-design.md`](../arc
      WHERE status IN ('PROVISIONAL', 'ACCEPTED');
      ```
    - If two runners attempt to accept the same offer simultaneously, the database enforces that exactly one wins (`200 OK`) and the second immediately receives a `409 Conflict`.
-4. **Immutable Audit Trail:**
+4. **Append-only Audit Trail (by application convention, not tamper-proof):**
    - `audit_logs` captures actor, role, action, target entity, before/after JSONB snapshots, IP address, and timestamp.
 
 ---
@@ -186,12 +186,12 @@ The complete schema specification is documented in [`database-design.md`](../arc
 
 1. **Authentication:**
    - Password hashing: Argon2id (Memory: 64MB, Iterations: 3, Parallelism: 4).
-   - Token lifecycle: Short-lived access JWTs (15 min) + secure refresh tokens (7 days) with database-backed token rotation.
+   - Token lifecycle: Short-lived access JWTs (15 min) + refresh tokens (7 days) in an HttpOnly cookie, rotated on every use, with reuse detection that revokes the session family.
 2. **Role-Based Access Control (RBAC):**
    - Roles: `BUYER`, `RUNNER`, `VENDOR_OWNER`, `VENDOR_STAFF`, `SUPER_ADMIN`.
    - Resource-scoped authorization: Users can only access resources they own. Vendor staff access is restricted to their specific `vendorId`.
-3. **Storage Security (Cloudflare R2):**
-   - **Public Bucket:** Storefront menus and banners; served via Cloudflare CDN. Uploads use 5-minute presigned PUT URLs validated by MIME type.
+3. **Storage Security (Cloudflare R2 private files; ImageKit public images):**
+   - **Public images:** Storefront menus, banners, avatars via ImageKit (server-signed upload auth).
    - **Private Bucket:** Sensitive KYC documents (NIN, Student ID, CAC); public internet access is completely disabled. Admins access files via short-lived (5-min) signed GET URLs.
 4. **OWASP Top 10 Protections:**
    - Input validation: Global NestJS `ValidationPipe` with `whitelist: true`, `forbidNonWhitelisted: true`.
@@ -233,7 +233,7 @@ The engineering delivery proceeds in 8 phased vertical slices:
 - **Phase 0:** Architecture Blueprint & Documentation (Complete)
 - **Phase 1:** Backend Foundation & Infrastructure (`apps/api`, Docker Compose, Postgres+PostGIS, Redis, BullMQ, MinIO)
 - **Phase 2:** Identity, Authentication & Campus Geofencing (Argon2, JWT, PostGIS ABU landmarks & zones)
-- **Phase 3:** Vendor Onboarding, Stores & Catalogs (Multi-store, menus, Cloudflare R2 presigned uploads)
+- **Phase 3:** Vendor Onboarding, Stores & Catalogs (Multi-store, menus, ImageKit public image uploads)
 - **Phase 4:** Runner Onboarding, Presence & Safety Gating (KYC uploads to private R2, Gas Refill gate, live presence)
 - **Phase 5:** Orders, Pricing Engine & Payment Simulation (State machines, kobo snapshots, test payment simulation)
 - **Phase 6:** Dispatch Engine, Atomic Matching & Live Tracking (BullMQ dispatch, PostGIS radius matching, WebSockets)

@@ -3,14 +3,13 @@ node_modules/
 dist/
 .next/
 out/
-coverage/
 *.tsbuildinfo
 
 # Local environment files
 .env
 .env.*
 !.env.example
-!.env*.example
+!.env.production.example
 
 # Editors and operating-system files
 .idea/
@@ -18,6 +17,8 @@ coverage/
 .DS_Store
 Thumbs.db
 
-# Logs
+# Logs and test output
 *.log
+coverage/
 pnpm-debug.log*
+dump.rdb

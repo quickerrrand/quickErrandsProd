@@ -1,12 +1,8 @@
 # Frontend Delivery Progress
 
-**Status:** frontend-only implementation complete for the currently approved flows.  
-**Updated:** 25 October 2026.
-
-This document records the production `apps/web` frontend. It does not claim that
-the corresponding marketplace, payments, dispatch, identity, location, wallet,
-or operations capabilities are live. All data and actions remain simulated until
-the NestJS/API, provider, compliance, and operating gates are approved.
+**Status:** historical phase log (last phase entry 25 October 2026). For what is live
+today see [STATUS.md](../STATUS.md). Some screens now call the API; others still use
+demo data, and admin modules that are not built are disabled.
 
 ## Phase 1 — foundation and buyer entry
 
@@ -77,19 +73,7 @@ Completed:
 
 ## Verification evidence
 
-- `pnpm typecheck:web`: passed after Buyer, Runner, Vendor and Admin additions.
-- `pnpm lint:web`: passed before the final integration pass; re-run in CI before
-  merge.
-- `pnpm test:web`: six suites / sixteen tests passed before final integration
-  fixes. Subsequent local execution is blocked by a Windows sandbox ACL error
-  reading an installed Babel runtime helper, not a test assertion failure. The
-  corrected test source is present and should be rerun in CI or an unrestricted
-  local shell.
-- `pnpm build:web`: passed before the final role-workspace additions. Final
-  production build should be run in CI/an unrestricted shell because the local
-  sandbox intermittently denies access to installed Next.js compiled modules.
-- HTTP smoke check against the local Next development server returned `200` for
-  all Runner, Vendor and Admin routes on 25 October 2026.
+Only CI runs count as evidence of passing checks; see [STATUS.md](../STATUS.md).
 
 ## Backend handoff boundary
 

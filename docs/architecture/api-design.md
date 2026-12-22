@@ -1,6 +1,6 @@
 # Approved API Architecture and Endpoint Contracts
 
-**Status:** Approved API engineering specification. This document defines the versioned REST API (`/api/v1`), DTO schemas, request/response models, authorization requirements, and WebSocket events across Buyer, Vendor, Runner, and Super Admin workflows. Live payment integrations are deferred; payment simulation is strictly isolated for development/testing.
+**Status:** Target API specification; the implemented API is a partial subset (Swagger at `/api/docs` when `ENABLE_SWAGGER=true`). See [STATUS.md](../STATUS.md). This document defines the versioned REST API (`/api/v1`), DTO schemas, request/response models, authorization requirements, and WebSocket events across Buyer, Vendor, Runner, and Super Admin workflows. A Paystack adapter exists (untested in production); payment simulation exists only when `ENABLE_PAYMENT_SIMULATION=true` outside production.
 
 This API supports QuickErrand's core multi-service marketplace launching at Ahmadu Bello University (ABU), Zaria: Food & Drinks, Groceries & Shops, Send Package, and Custom Errand. Cooking Gas Refill remains safety-gated under explicit admin controls; Laundry is scheduled for a future release.
 
@@ -100,11 +100,10 @@ These are API ownership boundaries, not necessarily independently deployed servi
 | `GET` | `/api/v1/users/me/addresses` | Bearer | List saved delivery locations (hostel, room, notes). |
 | `POST` | `/api/v1/users/me/addresses` | Bearer | Create a new saved delivery location with PostGIS coordinates. |
 
-**Login Response Example (`200 OK`):**
+**Login Response Example (`200 OK`):** the refresh token is set only as an HttpOnly cookie, never in the body.
 ```json
 {
-  "accessToken": "eyJhbGciOiJIUzI1NiIsIn...",
-  "refreshToken": "d7a8f1b4-e2b8-4f3b...",
+  "accessToken": "<jwt-access-token>",
   "expiresIn": 900,
   "user": {
     "id": "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7d8e",
@@ -123,13 +122,15 @@ These are API ownership boundaries, not necessarily independently deployed servi
 
 | Method | Endpoint | Auth | Description |
 |---|---|:---:|---|
-| `GET` | `/api/v1/campuses` | Public | List active campuses (e.g., ABU Samaru, ABU Kongo). |
+| `GET` | `/api/v1/campuses` | Public | List active campuses (pilot: ABU Samaru; Kongo is roadmap only). |
 | `GET` | `/api/v1/campuses/:code/landmarks` | Public | List curated landmarks, hostels, faculties for a campus. |
 | `GET` | `/api/v1/campuses/:code/zones` | Public | Get active PostGIS service zones and operating boundaries. |
 
 ---
 
-### 3. Cloudflare R2 Storage Service (`/api/v1/storage`)
+### 3. Storage Service (`/api/v1/storage`, `/api/v1/uploads`)
+
+Private documents use Cloudflare R2 presigned URLs (`POST /uploads/presign`, server chooses bucket/folder by `purpose`); public images use ImageKit. The examples below are illustrative.
 
 | Method | Endpoint | Auth | Description |
 |---|---|:---:|---|
@@ -375,7 +376,7 @@ The API may expose polling or a realtime channel for active orders/offers, but m
 
 ## Operations and admin boundary
 
-Operations endpoints are a separate privileged surface. Require MFA/strong authentication for sensitive actions, explicit permission scopes, reason codes, and immutable audit entries. High-impact actions—refund overrides, vendor/runner approval, payment adjustments, reassignment after custody, safety overrides, or policy edits—should require elevated permission and, where risk warrants, dual control. Provide read-only access for investigation by default; avoid generic unrestricted mutation endpoints. Every override must record actor, resource, reason, prior state, resulting state, timestamp, and correlation ID.
+Operations endpoints are a separate privileged surface. Require MFA/strong authentication for sensitive actions, explicit permission scopes, reason codes, and append-only audit entries. High-impact actions—refund overrides, vendor/runner approval, payment adjustments, reassignment after custody, safety overrides, or policy edits—should require elevated permission and, where risk warrants, dual control. Provide read-only access for investigation by default; avoid generic unrestricted mutation endpoints. Every override must record actor, resource, reason, prior state, resulting state, timestamp, and correlation ID.
 
 Do not expose provider secrets, raw bank account data, full identity documents, unredacted exact location history, or internal risk signals through ordinary admin read APIs. Operational views should mask data by default and require narrowly scoped access with audit.
 

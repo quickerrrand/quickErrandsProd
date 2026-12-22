@@ -1,6 +1,6 @@
 # Launch readiness
 
-This checklist is for a controlled QuickErrand release. It does not approve a payment provider, legal arrangement, pharmacy sales, or gas operations.
+This checklist is for a controlled QuickErrand release. It does not approve a payment provider, legal arrangement, or gas operations. Hard business/legal gates are tracked in [launch-gates.md](launch-gates.md).
 
 ## Before a release
 
@@ -29,8 +29,8 @@ This checklist is for a controlled QuickErrand release. It does not approve a pa
 
 ## Service gates
 
-- **Pharmacy:** backend checkout remains blocked while compliance approval is pending. Do not advertise regulated medicine ordering or remove this server-side block without legal, licensing, pharmacist, and operational approval.
-- **Cooking gas:** only an approved, verified runner with current audited gas eligibility can claim a gas job. Station and runner safety procedures must be approved before activating any gas delivery arrangement.
+- **Pharmacy:** out of scope (not offered, including OTC) pending PCN/NAFDAC counsel review; order creation rejects it server-side.
+- **Cooking gas:** disabled unless `ENABLE_GAS_SERVICE=true`; even then only a runner with approved, evidenced, unexpired gas eligibility can receive a gas job. Station and runner safety procedures must be approved before activating any gas delivery arrangement.
 - **Payments and settlements:** payment-provider selection, capture/refund behavior, and payout settlement remain approval gates. Internal ledger records do not prove funds are held or settled.
 
 ## Deploy and verify
@@ -51,7 +51,7 @@ This checklist is for a controlled QuickErrand release. It does not approve a pa
 
 ## CI and dependency recovery
 
-The GitHub Actions quality workflow installs from `pnpm-lock.yaml`, checks types/tests/builds, and runs non-mutating migration discovery. It contains only CI-local database credentials.
+The GitHub Actions quality workflow installs from `pnpm-lock.yaml`, runs migrations against a CI-only Postgres, then typechecks, lints (web), tests and builds both apps, audits production dependencies, scans for secrets and fails if build output is tracked. It contains only CI-local database credentials.
 
 If local Vitest or typechecking fails before test collection because optional/native packages are missing, remove no source files and restore dependencies from the lockfile:
 

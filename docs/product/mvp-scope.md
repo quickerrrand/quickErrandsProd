@@ -1,6 +1,6 @@
 # QuickErrand Product Scope
 
-**Status:** Current planning baseline derived from the latest product decisions. This is not launch authorization. Commercial, campus-access, safety, payment-provider, privacy, and legal gates remain open. The latest decisions in this file supersede conflicting release statements in the original master blueprint; see its precedence note.
+**Status:** Current planning baseline derived from the latest product decisions. Build status: [STATUS.md](../STATUS.md). This is not launch authorization. Commercial, campus-access, safety, payment-provider, privacy, and legal gates remain open. The latest decisions in this file supersede conflicting release statements in the original master blueprint; see its precedence note.
 
 ## Product definition and participants
 
@@ -41,7 +41,7 @@ Private, supervised, one-zone validation of a vertical slice: a single-vendor or
 
 ## Later scope and non-goals
 
-Laundry is later. Multi-vendor checkout, route batching, top-ups, transfers, unrestricted cash handling, unreviewed tasks, voice calls, pharmacy/regulated errands, and general financial wallet features are not MVP commitments. Multi-vendor cart is excluded from the initial public MVP unless separately approved after core single-vendor reliability is demonstrated.
+Laundry is later. **Pharmacy (including OTC) is out of scope** pending PCN/NAFDAC counsel review. Only ABU Samaru is in pilot scope; ABU Kongo is roadmap only. Multi-vendor checkout, route batching, top-ups, transfers, unrestricted cash handling, unreviewed tasks, voice calls, regulated errands, and general financial wallet features are not MVP commitments. Multi-vendor cart is excluded from the initial public MVP unless separately approved after core single-vendor reliability is demonstrated.
 
 ## Scope precedence and terminology
 

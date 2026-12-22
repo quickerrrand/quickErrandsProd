@@ -1,28 +1,35 @@
 # QuickErrand
 
-QuickErrand is a proposed campus-based marketplace and task-fulfillment platform, starting at Ahmadu Bello University (ABU), Samaru, Zaria. The repository contains product and architecture documentation, an approved HTML mockup, and the production web frontend under `apps/web`.
+QuickErrand is a campus marketplace and task-fulfillment platform, piloting at Ahmadu Bello University (ABU), Samaru, Zaria. The repository contains a NestJS API (`apps/api`), a Next.js web app (`apps/web`), product/architecture documentation and an HTML mockup (`mockup/`, reference only).
+
+**Status:** pre-launch; backend partially implemented; payments integration exists but is untested in production. See **[docs/STATUS.md](docs/STATUS.md)** — the single source for what is built — and the [launch gates](docs/operations/launch-gates.md).
 
 ## Product scope
 
-Six student-facing services are planned. Five are intended for MVP scope: Food & Drinks, Groceries & Shops, Send Package, Custom Errand, and Cooking Gas Refill. Gas Refill is a hard-gated service: it must remain unavailable for public ordering until the provider, transport, safety, insurance, campus, and applicable regulatory approvals are verified. Laundry & Dry Cleaning is deferred to a later release. See [MVP scope](docs/product/mvp-scope.md).
+Six services are planned. Food & Drinks, Groceries & Shops, Send Package and Custom Errand are intended for the first launch. Cooking Gas Refill is hard-gated (disabled until compliance/safety gates pass). Laundry is later. Pharmacy is out of scope. See [MVP scope](docs/product/mvp-scope.md).
 
-## Architecture direction
+## Local development
 
-The current recommendation is a TypeScript modular monolith, with service-specific workflows and shared platform capabilities for identity, locations, pricing, payments/ledger, dispatch, scheduling, notifications, messaging, support, and audit. This is a target design, not an implemented stack. See [architecture baseline](docs/architecture/architecture-baseline.md), [database design](docs/architecture/database-design.md), and [API design](docs/architecture/api-design.md).
+```bash
+pnpm install --frozen-lockfile
+cp apps/api/.env.example apps/api/.env      # local-only values
+cp apps/web/.env.example apps/web/.env.local
+docker compose up -d postgres redis         # Postgres+PostGIS on 127.0.0.1:5433, Redis on 127.0.0.1:6379
+pnpm --filter @quickerrand/api migration:run
+pnpm seed:api
+pnpm dev:api    # http://localhost:4000/api/v1/health
+pnpm dev:web    # http://localhost:3000
+```
+
+Tests: see [TESTING_STRATEGY.md](docs/TESTING_STRATEGY.md#running-tests-locally).
 
 ## Documentation map
 
-- [Product scope](docs/product/mvp-scope.md) and [user flows](docs/product/user-flows.md)
-- [Architecture](docs/architecture/architecture-baseline.md), [order workflows](docs/architecture/order-workflows.md), [database](docs/architecture/database-design.md), and [API](docs/architecture/api-design.md)
-- [Design system](docs/design/design-system.md), [Phase 1 frontend contract](docs/design/phase-1-frontend-contract.md), and [security](docs/SECURITY.md)
-- [Roadmap](docs/operations/roadmap.md), [testing strategy](docs/TESTING_STRATEGY.md), [decisions](docs/DECISIONS.md)
-- [Development standards](docs/development/standards.md), [feature planning](docs/development/feature-planning.md), and [Codex instructions](AGENTS.md)
-- [Master blueprint](QuickErrand_Master_Product_Blueprint.md) (with current-decision precedence note)
+- [Status](docs/STATUS.md), [launch gates](docs/operations/launch-gates.md), [roadmap](docs/operations/roadmap.md)
+- [Product scope](docs/product/mvp-scope.md), [user flows](docs/product/user-flows.md), [business model](docs/product/business-model.md)
+- [Architecture](docs/architecture/architecture-baseline.md), [order workflows](docs/architecture/order-workflows.md), [database](docs/architecture/database-design.md), [API](docs/architecture/api-design.md)
+- [Decisions](docs/DECISIONS.md) and [ADRs](docs/adr/README.md), [security](docs/SECURITY.md), [testing](docs/TESTING_STRATEGY.md)
+- [Design system](docs/design/design-system.md), [development standards](docs/development/standards.md), [contributor instructions](AGENTS.md)
+- [Master blueprint](QuickErrand_Master_Product_Blueprint.md) (historical; newer decisions take precedence)
 
-## Current status
-
-Frontend Phase 1 is implemented under `apps/web` with the Welcome and Buyer Home routes; the existing `mockup/` remains a reference prototype. No backend, migrations, provider integrations, production fees, compliance approvals, or live service zones are implemented. Proposed choices and unresolved decisions remain labeled in the linked documents. Do not treat illustrative examples or acceptance targets as approved tariffs or guarantees.
-
-## Before later frontend and backend phases
-
-Approve Phase 1 before continuing to the remaining Buyer screens. Resolve the relevant approval items in [DECISIONS.md](docs/DECISIONS.md) before backend or regulated-service implementation, then continue with vertical slices, tests, and operational recovery paths.
+Do not treat illustrative examples, seed fees or acceptance targets as approved tariffs or guarantees.

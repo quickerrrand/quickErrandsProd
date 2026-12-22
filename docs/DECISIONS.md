@@ -1,6 +1,6 @@
 # Product and Architecture Decisions
 
-This log separates user-approved product requirements from technical recommendations and items still awaiting explicit approval. An entry marked “approved” records product intent—not compliance clearance, provider capability, operational readiness, or implementation completion. Use an ADR for consequential technical decisions. Existing accepted ADRs: [0001 modular monolith](adr/ADR-0001-modular-monolith.md), [0002 service-specific workflows](adr/ADR-0002-service-specific-workflows.md), [0003 payment/dispatch sequencing](adr/ADR-0003-payment-and-dispatch-sequencing.md).
+This log separates user-approved product requirements from technical recommendations and items still awaiting explicit approval. An entry marked “approved” records product intent—not compliance clearance, provider capability, operational readiness, or implementation completion. Use an ADR for consequential technical decisions. ADRs: [0001 modular monolith](adr/ADR-0001-modular-monolith.md), [0002 service-specific workflows](adr/ADR-0002-service-specific-workflows.md), [0003 payment/dispatch sequencing](adr/ADR-0003-payment-and-dispatch-sequencing.md) (superseded by 0006 if approved), [0004 wallet/financial boundaries](adr/ADR-0004-wallet-financial-boundaries.md), [0005 frontend stack](adr/ADR-0005-frontend-stack-and-structure.md), [0006 payment capture and refunds](adr/ADR-0006-payment-capture-and-refunds.md) (Proposed), [0007 runner payouts](adr/ADR-0007-runner-payouts.md) (Proposed). Build status: [STATUS.md](STATUS.md).
 
 ## Approved product requirements
 
@@ -26,14 +26,28 @@ This log separates user-approved product requirements from technical recommendat
 | Backend architecture | Accepted direction | NestJS + TypeScript modular monolith (`apps/api`), shared domain capabilities, distinct service workflows, separate durable background worker process; avoid premature microservices |
 | Persistence | Accepted direction | PostgreSQL 16 + PostGIS 3 for transactional, financial, and spatial constraints; reviewed additive migrations |
 | Async and queues | Accepted direction | Redis 7 + BullMQ for queues and distributed locking; transactional outbox for reliable async event delivery |
-| Storage | Accepted direction | Cloudflare R2 (production) + MinIO (local Docker/test); S3-compatible `@aws-sdk/client-s3`. Segregated public CDN bucket (storefront/menus) and locked private bucket with 5-minute presigned URLs (KYC/identity) |
+| Storage | As implemented | Cloudflare R2 via the S3 API (`@aws-sdk/client-s3`) for private files (identity, vendor and gas evidence) with short-lived presigned URLs; ImageKit for public images (catalog, avatars). MinIO in docker-compose is optional and not wired into the code |
 | API/web stack | Accepted direction | TypeScript, Next.js web (`apps/web`), NestJS API (`apps/api`), Docker Compose containerization |
 | Runner surface | Recommended, not final | React Native/Expo Android-first; native capability adds permission and release overhead but supports field-work requirements |
 | Web styling | Approved | Tailwind CSS with shared semantic tokens and solid-colour UI surfaces; do not reproduce Prechop appearance; see ADR-0005 |
 | Data and time | Recommended standard | Integer minor units and explicit currency; UTC instants plus named `Africa/Lagos` timezone for scheduled windows |
 | Financial record | Recommended | Append-only balanced double-entry journal; provider and bank reconciliation; ledger-derived views, not mutable balances |
 | Wallet boundary | Product split approved; financial model unresolved | Buyer credits and runner payables are separate legal/accounting concepts. Internal records do not imply QuickErrand holds customer funds or may issue e-money. |
-| Implementation priority | Approved direction | Complete non-financial production backend first (Auth, Users, Vendors, Catalogs, Runner Onboarding, Orders, Dispatch, PostGIS tracking, Scheduling, Messaging, Admin). Live Paystack checkout, vendor split settlements, runner bank payouts, and wallet custody are deferred. Payment-ready schema interfaces and test-only simulation maintained. |
+| Implementation priority | Approved direction (superseded in practice) | Non-financial backend first was the plan; a Paystack checkout/refund adapter was nevertheless built (untested in production, ADR-0006). Vendor settlements, runner payouts and wallet custody remain not built (ADR-0007). Test-only simulation via `ENABLE_PAYMENT_SIMULATION`. |
+
+| Gas runner eligibility | As implemented | Per-service eligibility (`eligibleServices`) plus gas-specific evidence document, approver and expiry; gas is eligible only while unexpired. Not a regulatory clearance |
+| Campus scope | Pilot | ABU Samaru only; ABU Kongo is roadmap only |
+| Pharmacy | Out of scope | Not offered (including OTC) pending PCN/NAFDAC counsel review; server rejects it |
+
+## Proposed – needs owner approval
+
+| Topic | Proposal | Reference |
+|---|---|---|
+| Fees | Seed pricing policy: delivery ₦500 (first 2 km) + ₦100 per 500 m; service fee 5% (₦100–₦500); vendor commission 10%; platform delivery share 15%; VAT 7.5%. **Seed values, pending owner approval** | [business model](product/business-model.md) |
+| Payment sequencing | Capture on payment, refund to original method on cancel/no runner | [ADR-0006](adr/ADR-0006-payment-capture-and-refunds.md) |
+| Runner payouts | Scheduled automatic PSP transfers, no withdrawal fee | [ADR-0007](adr/ADR-0007-runner-payouts.md) |
+| Custom errand item costs | Buyer-declared estimate, capped (cap value open) | [order workflows](architecture/order-workflows.md) |
+| Launch gates | Legal/compliance/ops checklist | [launch gates](operations/launch-gates.md) |
 
 ## Decisions requiring approval before implementation
 
