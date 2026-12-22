@@ -13,9 +13,12 @@ export declare class VendorService {
     createVendor(ownerId: string, dto: CreateVendorDto): Promise<Vendor>;
     updateVendor(vendorId: string, dto: UpdateVendorDto): Promise<Vendor>;
     setOperatingHours(vendorId: string, hours: VendorHoursItemDto[]): Promise<VendorHours[]>;
+    listOwnedVendors(ownerId: string): Promise<Vendor[]>;
     getVendorById(idOrSlug: string): Promise<Vendor & {
         isOpenNow: boolean;
     }>;
     listVendors(campusId: string, category?: VendorCategory, search?: string): Promise<Vendor[]>;
     isVendorOpenAt(hours: VendorHours[], date: Date): boolean;
+    private validateOperatingHours;
+    private asComparableTime;
 }

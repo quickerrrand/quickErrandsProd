@@ -114,19 +114,29 @@ let VendorService = class VendorService {
         return this.vendorRepo.save(vendor);
     }
     async setOperatingHours(vendorId, hours) {
-        const vendor = await this.vendorRepo.findOne({ where: { id: vendorId } });
-        if (!vendor) {
-            throw new common_1.NotFoundException(`Vendor with id ${vendorId} not found`);
-        }
-        await this.hoursRepo.delete({ vendorId });
-        const newHours = hours.map((h) => this.hoursRepo.create({
-            vendorId,
-            dayOfWeek: h.dayOfWeek,
-            openTime: h.openTime,
-            closeTime: h.closeTime,
-            isClosed: h.isClosed ?? false,
-        }));
-        return this.hoursRepo.save(newHours);
+        this.validateOperatingHours(hours);
+        return this.hoursRepo.manager.transaction(async (manager) => {
+            const vendor = await manager.findOne(vendor_entity_1.Vendor, { where: { id: vendorId } });
+            if (!vendor) {
+                throw new common_1.NotFoundException(`Vendor with id ${vendorId} not found`);
+            }
+            await manager.delete(vendor_hours_entity_1.VendorHours, { vendorId });
+            const newHours = hours.map((hour) => manager.create(vendor_hours_entity_1.VendorHours, {
+                vendorId,
+                dayOfWeek: hour.dayOfWeek,
+                openTime: hour.openTime,
+                closeTime: hour.closeTime,
+                isClosed: hour.isClosed ?? false,
+            }));
+            return manager.save(vendor_hours_entity_1.VendorHours, newHours);
+        });
+    }
+    async listOwnedVendors(ownerId) {
+        return this.vendorRepo.find({
+            where: { ownerId },
+            relations: ["hours"],
+            order: { createdAt: "DESC" },
+        });
     }
     async getVendorById(idOrSlug) {
         const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(idOrSlug);
@@ -190,6 +200,24 @@ let VendorService = class VendorService {
         const secondsStr = String(date.getSeconds()).padStart(2, "0");
         const currentTime = `${hoursStr}:${minutesStr}:${secondsStr}`;
         return currentTime >= dayHours.openTime && currentTime <= dayHours.closeTime;
+    }
+    validateOperatingHours(hours) {
+        if (!hours.length) {
+            throw new common_1.BadRequestException("Provide at least one operating-hours entry");
+        }
+        const seenDays = new Set();
+        for (const hour of hours) {
+            if (seenDays.has(hour.dayOfWeek)) {
+                throw new common_1.BadRequestException("Each day may have only one operating-hours entry");
+            }
+            seenDays.add(hour.dayOfWeek);
+            if (!hour.isClosed && this.asComparableTime(hour.openTime) >= this.asComparableTime(hour.closeTime)) {
+                throw new common_1.BadRequestException("Opening time must be earlier than closing time");
+            }
+        }
+    }
+    asComparableTime(value) {
+        return value.length === 5 ? `${value}:00` : value;
     }
 };
 exports.VendorService = VendorService;

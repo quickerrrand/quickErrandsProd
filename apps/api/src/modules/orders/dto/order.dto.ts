@@ -273,3 +273,10 @@ export class UpdateOrderStatusDto {
   @IsOptional()
   cancelReason?: string;
 }
+
+export class CancelOrderDto {
+  @ApiPropertyOptional({ example: "I no longer need this order" })
+  @IsString()
+  @IsOptional()
+  cancelReason?: string;
+}

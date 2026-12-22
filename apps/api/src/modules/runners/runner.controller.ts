@@ -3,7 +3,6 @@ import {
   Get,
   Post,
   Patch,
-  Param,
   Body,
   UseGuards,
   HttpCode,
@@ -16,14 +15,9 @@ import {
   OnboardRunnerDto,
   UpdateRunnerLocationDto,
   ToggleOnlineStatusDto,
-  SetGasEligibilityDto,
-  UpdateRunnerStatusDto,
 } from "./dto/runner.dto";
 import { JwtAuthGuard } from "../../common/guards/jwt-auth.guard";
-import { RolesGuard } from "../../common/guards/roles.guard";
-import { Roles } from "../../common/decorators/roles.decorator";
 import { CurrentUser } from "../../common/decorators/current-user.decorator";
-import { AccountRoleType } from "../auth/entities/account-role.entity";
 
 @ApiTags("Runners & Presence")
 @Controller("runners")
@@ -38,14 +32,14 @@ export class RunnerController {
   async onboard(
     @CurrentUser("id") accountId: string,
     @Body() dto: OnboardRunnerDto,
-  ): Promise<RunnerProfile> {
-    return this.runnerService.onboardRunner(accountId, dto);
+  ): Promise<Omit<RunnerProfile, "studentIdUrl" | "nationalIdUrl">> {
+    return this.publicProfile(await this.runnerService.onboardRunner(accountId, dto));
   }
 
   @Get("me/profile")
   @ApiOperation({ summary: "Get current authenticated runner profile and presence status" })
-  async getProfile(@CurrentUser("id") accountId: string): Promise<RunnerProfile> {
-    return this.runnerService.getProfile(accountId);
+  async getProfile(@CurrentUser("id") accountId: string): Promise<Omit<RunnerProfile, "studentIdUrl" | "nationalIdUrl">> {
+    return this.publicProfile(await this.runnerService.getProfile(accountId));
   }
 
   @Patch("me/status")
@@ -67,32 +61,9 @@ export class RunnerController {
     await this.runnerService.updateLocation(accountId, dto);
     return { success: true };
   }
-}
 
-@ApiTags("Admin Operations")
-@Controller("admin/runners")
-@UseGuards(JwtAuthGuard, RolesGuard)
-@Roles(AccountRoleType.SUPER_ADMIN)
-@ApiBearerAuth()
-export class AdminRunnerController {
-  constructor(private readonly runnerService: RunnerService) {}
-
-  @Patch(":id/status")
-  @ApiOperation({ summary: "Admin approve or suspend runner profile" })
-  async updateStatus(
-    @Param("id") runnerId: string,
-    @Body() dto: UpdateRunnerStatusDto,
-  ): Promise<RunnerProfile> {
-    return this.runnerService.setRunnerStatus(runnerId, dto.status);
-  }
-
-  @Patch(":id/gas-eligibility")
-  @ApiOperation({ summary: "Admin explicit grant or revocation of Cooking Gas Refill safety eligibility" })
-  async setGasEligibility(
-    @CurrentUser("id") adminId: string,
-    @Param("id") runnerId: string,
-    @Body() dto: SetGasEligibilityDto,
-  ): Promise<RunnerProfile> {
-    return this.runnerService.setGasEligibility(adminId, runnerId, dto.isEligible);
+  private publicProfile(runner: RunnerProfile): Omit<RunnerProfile, "studentIdUrl" | "nationalIdUrl"> {
+    const { studentIdUrl: _studentIdUrl, nationalIdUrl: _nationalIdUrl, ...publicRunner } = runner;
+    return publicRunner;
   }
 }

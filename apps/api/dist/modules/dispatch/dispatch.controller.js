@@ -33,8 +33,8 @@ let DispatchController = class DispatchController {
         const lng = query.longitude ?? 7.649;
         return this.dispatchService.checkCapacity(query.campusId, lat, lng, query.serviceType);
     }
-    async initiateDispatch(orderId) {
-        return this.dispatchService.initiateDispatch(orderId);
+    async initiateDispatch(actor, orderId) {
+        return this.dispatchService.initiateDispatch(orderId, actor);
     }
     async claimOffer(accountId, offerId) {
         const runner = await this.runnerService.getProfile(accountId);
@@ -56,8 +56,8 @@ let DispatchController = class DispatchController {
         const runner = await this.runnerService.getProfile(accountId);
         return this.dispatchService.getActiveAssignmentForRunner(runner.id);
     }
-    async getJob(orderId) {
-        return this.dispatchService.getJobByOrderId(orderId);
+    async getJob(actor, orderId) {
+        return this.dispatchService.getJobForActor(orderId, actor);
     }
 };
 exports.DispatchController = DispatchController;
@@ -75,9 +75,10 @@ __decorate([
     (0, common_1.Post)("orders/:orderId/initiate"),
     (0, swagger_1.ApiOperation)({ summary: "Initiate dispatch matching for a confirmed order" }),
     (0, swagger_1.ApiResponse)({ status: 201, description: "Dispatch initiated and offers broadcasted" }),
-    __param(0, (0, common_1.Param)("orderId")),
+    __param(0, (0, current_user_decorator_1.CurrentUser)()),
+    __param(1, (0, common_1.Param)("orderId")),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String]),
+    __metadata("design:paramtypes", [Object, String]),
     __metadata("design:returntype", Promise)
 ], DispatchController.prototype, "initiateDispatch", null);
 __decorate([
@@ -132,9 +133,10 @@ __decorate([
 __decorate([
     (0, common_1.Get)("orders/:orderId/job"),
     (0, swagger_1.ApiOperation)({ summary: "Get fulfillment job and assigned runner details" }),
-    __param(0, (0, common_1.Param)("orderId")),
+    __param(0, (0, current_user_decorator_1.CurrentUser)()),
+    __param(1, (0, common_1.Param)("orderId")),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String]),
+    __metadata("design:paramtypes", [Object, String]),
     __metadata("design:returntype", Promise)
 ], DispatchController.prototype, "getJob", null);
 exports.DispatchController = DispatchController = __decorate([

@@ -8,9 +8,11 @@ import { RunnerPresence } from "../runners/entities/runner-presence.entity";
 import { Order } from "../orders/entities/order.entity";
 import { AdminService } from "./admin.service";
 import { AdminController } from "./admin.controller";
+import { StorageModule } from "../../common/storage/storage.module";
 
 @Module({
   imports: [
+    StorageModule,
     TypeOrmModule.forFeature([
       AuditLog,
       Campus,

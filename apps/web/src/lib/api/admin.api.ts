@@ -26,6 +26,20 @@ export interface AuditLogDto {
   createdAt: string;
 }
 
+export interface BackendSupportTicketDto {
+  id: string;
+  creatorId: string;
+  orderId?: string;
+  category: string;
+  subject: string;
+  description: string;
+  status: "OPEN" | "IN_PROGRESS" | "RESOLVED" | "CLOSED";
+  assignedTo?: string;
+  resolutionNote?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export const adminApi = {
   async getDashboardStats(): Promise<DashboardStatsDto> {
     return apiClient<DashboardStatsDto>("/admin/stats");
@@ -55,17 +69,37 @@ export const adminApi = {
   async updateRunnerStatus(
     runnerId: string,
     status: "APPROVED" | "REJECTED" | "SUSPENDED" | "PENDING_REVIEW",
+    reason?: string,
   ): Promise<RunnerProfileDto> {
     return apiClient<RunnerProfileDto>(`/admin/runners/${runnerId}/status`, {
       method: "PATCH",
-      body: JSON.stringify({ status }),
+      body: JSON.stringify({ status, reason }),
     });
   },
 
-  async setRunnerGasEligibility(runnerId: string, isEligible: boolean): Promise<RunnerProfileDto> {
+  async setRunnerGasEligibility(
+    runnerId: string,
+    isEligible: boolean,
+    reason: string,
+  ): Promise<RunnerProfileDto> {
     return apiClient<RunnerProfileDto>(`/admin/runners/${runnerId}/gas-eligibility`, {
       method: "PATCH",
-      body: JSON.stringify({ isEligible }),
+      body: JSON.stringify({ isEligible, reason }),
+    });
+  },
+
+  async listSupportTickets(limit = 50): Promise<BackendSupportTicketDto[]> {
+    return apiClient<BackendSupportTicketDto[]>(`/support/staff/tickets?limit=${limit}`);
+  },
+
+  async updateSupportTicket(
+    ticketId: string,
+    status: BackendSupportTicketDto["status"],
+    resolutionNote?: string,
+  ): Promise<BackendSupportTicketDto> {
+    return apiClient<BackendSupportTicketDto>(`/support/staff/tickets/${ticketId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status, resolutionNote }),
     });
   },
 };

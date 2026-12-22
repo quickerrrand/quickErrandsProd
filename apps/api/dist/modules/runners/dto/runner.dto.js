@@ -32,13 +32,13 @@ __decorate([
     __metadata("design:type", String)
 ], OnboardRunnerDto.prototype, "vehicleType", void 0);
 __decorate([
-    (0, swagger_1.ApiProperty)({ example: "runners/student_id_123.pdf" }),
+    (0, swagger_1.ApiPropertyOptional)({ example: "runners/student_id_123.pdf", description: "Private object key; provide exactly one identity document" }),
     (0, class_validator_1.IsString)(),
-    (0, class_validator_1.IsNotEmpty)(),
+    (0, class_validator_1.IsOptional)(),
     __metadata("design:type", String)
 ], OnboardRunnerDto.prototype, "studentIdUrl", void 0);
 __decorate([
-    (0, swagger_1.ApiPropertyOptional)({ example: "runners/nin_slip_123.pdf" }),
+    (0, swagger_1.ApiPropertyOptional)({ example: "runners/nin_slip_123.pdf", description: "Private object key; provide exactly one identity document" }),
     (0, class_validator_1.IsString)(),
     (0, class_validator_1.IsOptional)(),
     __metadata("design:type", String)
@@ -76,7 +76,7 @@ __decorate([
 ], ToggleOnlineStatusDto.prototype, "isOnline", void 0);
 class SetGasEligibilityDto {
     isEligible;
-    note;
+    reason;
 }
 exports.SetGasEligibilityDto = SetGasEligibilityDto;
 __decorate([
@@ -85,26 +85,26 @@ __decorate([
     __metadata("design:type", Boolean)
 ], SetGasEligibilityDto.prototype, "isEligible", void 0);
 __decorate([
-    (0, swagger_1.ApiPropertyOptional)({ example: "Certified safety equipment verified" }),
+    (0, swagger_1.ApiProperty)({ example: "Certified safety equipment verified" }),
     (0, class_validator_1.IsString)(),
-    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsNotEmpty)(),
     __metadata("design:type", String)
-], SetGasEligibilityDto.prototype, "note", void 0);
+], SetGasEligibilityDto.prototype, "reason", void 0);
 class UpdateRunnerStatusDto {
     status;
-    note;
+    reason;
 }
 exports.UpdateRunnerStatusDto = UpdateRunnerStatusDto;
 __decorate([
-    (0, swagger_1.ApiProperty)({ enum: ["PENDING_REVIEW", "APPROVED", "SUSPENDED", "REJECTED"], example: "APPROVED" }),
-    (0, class_validator_1.IsString)(),
+    (0, swagger_1.ApiProperty)({ enum: runner_profile_entity_1.RunnerStatus, example: runner_profile_entity_1.RunnerStatus.APPROVED }),
+    (0, class_validator_1.IsEnum)(runner_profile_entity_1.RunnerStatus),
     (0, class_validator_1.IsNotEmpty)(),
-    __metadata("design:type", Object)
+    __metadata("design:type", String)
 ], UpdateRunnerStatusDto.prototype, "status", void 0);
 __decorate([
-    (0, swagger_1.ApiPropertyOptional)({ example: "Onboarding documents verified" }),
+    (0, swagger_1.ApiPropertyOptional)({ example: "Onboarding documents verified; required when rejecting or suspending" }),
     (0, class_validator_1.IsString)(),
     (0, class_validator_1.IsOptional)(),
     __metadata("design:type", String)
-], UpdateRunnerStatusDto.prototype, "note", void 0);
+], UpdateRunnerStatusDto.prototype, "reason", void 0);
 //# sourceMappingURL=runner.dto.js.map

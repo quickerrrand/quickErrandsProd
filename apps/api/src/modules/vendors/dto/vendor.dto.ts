@@ -1,13 +1,19 @@
 import {
   IsEnum,
+  IsArray,
+  IsBoolean,
   IsNotEmpty,
   IsNumber,
   IsOptional,
   IsString,
+  ArrayMaxSize,
+  ArrayMinSize,
   Min,
   Max,
   Matches,
+  ValidateNested,
 } from "class-validator";
+import { Type } from "class-transformer";
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
 import { VendorCategory } from "../entities/vendor.entity";
 
@@ -133,10 +139,16 @@ export class VendorHoursItemDto {
 
   @ApiPropertyOptional({ example: false })
   @IsOptional()
+  @IsBoolean()
   isClosed?: boolean;
 }
 
 export class UpdateVendorHoursDto {
   @ApiProperty({ type: [VendorHoursItemDto] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(7)
+  @ValidateNested({ each: true })
+  @Type(() => VendorHoursItemDto)
   hours!: VendorHoursItemDto[];
 }

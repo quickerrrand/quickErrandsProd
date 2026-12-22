@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { NotFoundException, ConflictException } from "@nestjs/common";
-import { Repository } from "typeorm";
+import { BadRequestException, NotFoundException } from "@nestjs/common";
+import { EntityManager, Repository } from "typeorm";
 import { VendorService } from "../src/modules/vendors/vendor.service";
 import { Vendor, VendorCategory } from "../src/modules/vendors/entities/vendor.entity";
 import { VendorHours } from "../src/modules/vendors/entities/vendor-hours.entity";
@@ -11,6 +11,7 @@ describe("VendorService", () => {
   let service: VendorService;
   let vendorRepo: Partial<Repository<Vendor>>;
   let hoursRepo: Partial<Repository<VendorHours>>;
+  let hoursManager: Partial<EntityManager>;
   let campusRepo: Partial<Repository<Campus>>;
   let roleRepo: Partial<Repository<AccountRole>>;
 
@@ -26,6 +27,14 @@ describe("VendorService", () => {
       save: vi.fn(),
       delete: vi.fn(),
     };
+    hoursManager = {
+      transaction: vi.fn(async (callback) => callback(hoursManager as EntityManager)),
+      findOne: vi.fn(),
+      delete: vi.fn(),
+      create: vi.fn((_entity, value) => value),
+      save: vi.fn(async (_entity, value) => value),
+    };
+    (hoursRepo as any).manager = hoursManager;
     campusRepo = {
       findOne: vi.fn(),
     };
@@ -107,5 +116,36 @@ describe("VendorService", () => {
     const sundayNight = new Date("2026-11-01T23:00:00Z");
     const isClosedAtNight = service.isVendorOpenAt(hours, sundayNight);
     expect(isClosedAtNight).toBe(false);
+  });
+
+  it("lists only the authenticated owner's businesses", async () => {
+    (vendorRepo.find as any).mockResolvedValue([{ id: "vendor-1", ownerId: "owner-1" }]);
+
+    await expect(service.listOwnedVendors("owner-1")).resolves.toEqual([
+      expect.objectContaining({ ownerId: "owner-1" }),
+    ]);
+    expect(vendorRepo.find).toHaveBeenCalledWith(expect.objectContaining({ where: { ownerId: "owner-1" } }));
+  });
+
+  it("rejects duplicate days and invalid open-close ranges before replacing hours", async () => {
+    await expect(service.setOperatingHours("vendor-1", [
+      { dayOfWeek: 1, openTime: "09:00", closeTime: "09:00" },
+    ])).rejects.toThrow(BadRequestException);
+    await expect(service.setOperatingHours("vendor-1", [
+      { dayOfWeek: 1, openTime: "08:00", closeTime: "17:00" },
+      { dayOfWeek: 1, openTime: "09:00", closeTime: "18:00" },
+    ])).rejects.toThrow(BadRequestException);
+  });
+
+  it("replaces valid operating hours inside one transaction", async () => {
+    (hoursManager.findOne as any).mockResolvedValue({ id: "vendor-1" });
+
+    await service.setOperatingHours("vendor-1", [
+      { dayOfWeek: 1, openTime: "08:00", closeTime: "17:00" },
+    ]);
+
+    expect(hoursManager.transaction).toHaveBeenCalledOnce();
+    expect(hoursManager.delete).toHaveBeenCalledWith(VendorHours, { vendorId: "vendor-1" });
+    expect(hoursManager.save).toHaveBeenCalled();
   });
 });

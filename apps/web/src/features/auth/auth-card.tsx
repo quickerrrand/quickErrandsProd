@@ -1,18 +1,16 @@
 "use client";
 
-import Image from "next/image";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState, type FormEvent } from "react";
 import { ArrowLeft, Eye, EyeOff } from "lucide-react";
+import { OrbitalLogo } from "@/components/brand/orbital-logo";
 import { Button } from "@/components/ui/button";
 import { FormField, TextInput } from "@/components/ui/form-field";
-import { useBuyerDemo } from "@/features/buyer-state/buyer-demo-provider";
 import { authApi } from "@/lib/api/auth.api";
 import { routes } from "@/lib/routes";
 
 function AuthCardContent({ mode }: { mode: "login" | "signup" | "recovery" }) {
-  const { dispatch } = useBuyerDemo();
   const router = useRouter();
   const searchParams = useSearchParams();
   const [sent, setSent] = useState(false);
@@ -56,18 +54,6 @@ function AuthCardContent({ mode }: { mode: "login" | "signup" | "recovery" }) {
         try {
           const res = await authApi.login({ identifier, password: pass });
           userRoles = res.user.roles || [];
-          const isRunnerRole = userRoles.includes("RUNNER");
-          const parts = (res.user.fullName || "").split(" ");
-          dispatch({
-            type: "UPDATE_PROFILE",
-            profile: {
-              firstName: parts[0] || "User",
-              lastName: parts.slice(1).join(" ") || "",
-              email: res.user.email,
-              phone: res.user.phone,
-              isRunner: isRunnerRole,
-            },
-          });
         } catch (apiErr: any) {
           if (apiErr?.status === 401) {
             setErrorMessage("Invalid email or password. Please try again.");
@@ -86,16 +72,6 @@ function AuthCardContent({ mode }: { mode: "login" | "signup" | "recovery" }) {
             fullName: name.trim() || "Campus User",
           });
           userRoles = res.user.roles || [];
-          const parts = (res.user.fullName || "").split(" ");
-          dispatch({
-            type: "UPDATE_PROFILE",
-            profile: {
-              firstName: parts[0] || name,
-              lastName: parts.slice(1).join(" ") || "",
-              email: res.user.email,
-              phone: res.user.phone,
-            },
-          });
         } catch (apiErr: any) {
           if (apiErr?.status === 409) {
             setErrorMessage("An account with this email already exists.");
@@ -107,7 +83,6 @@ function AuthCardContent({ mode }: { mode: "login" | "signup" | "recovery" }) {
         }
       }
 
-      dispatch({ type: "SIGN_IN" });
       if (typeof window !== "undefined") {
         window.sessionStorage.removeItem("quickerrand-guest");
       }
@@ -152,15 +127,10 @@ function AuthCardContent({ mode }: { mode: "login" | "signup" | "recovery" }) {
         >
         <Link
           href={routes.welcome}
-          className="inline-flex items-center gap-2 text-sm font-medium text-text"
+          className="flex flex-col items-center gap-2 text-sm font-medium text-text"
         >
-          <Image
-            src="/brand/quickerrand-icon.png"
-            alt=""
-            width={38}
-            height={38}
-          />{" "}
-          QuickErrand
+          <OrbitalLogo compact />
+          <span>QuickErrand</span>
         </Link>
         <h1 id="auth-title" className="mt-7 text-2xl font-semibold">
           {copy[0]}

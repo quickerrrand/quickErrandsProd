@@ -9,6 +9,18 @@ import {
 } from "@nestjs/websockets";
 import { Server, Socket } from "socket.io";
 import { Logger } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
+import { JwtService } from "@nestjs/jwt";
+import { InjectRepository } from "@nestjs/typeorm";
+import { Repository } from "typeorm";
+import { Account } from "../auth/entities/account.entity";
+import { AccountRoleType } from "../auth/entities/account-role.entity";
+import { Order } from "../orders/entities/order.entity";
+import { Vendor } from "../vendors/entities/vendor.entity";
+import { FulfillmentJob } from "./entities/fulfillment-job.entity";
+import { RunnerAssignment, AssignmentStatus } from "./entities/runner-assignment.entity";
+import { RunnerService } from "../runners/runner.service";
+import type { JwtPayload } from "../auth/jwt.strategy";
 
 export interface RunnerPositionPayload {
   orderId: string;
@@ -27,7 +39,6 @@ export interface OrderStatusPayload {
 }
 
 @WebSocketGateway({
-  cors: { origin: "*" },
   namespace: "/tracking",
 })
 export class TrackingGateway implements OnGatewayConnection, OnGatewayDisconnect {
@@ -36,8 +47,48 @@ export class TrackingGateway implements OnGatewayConnection, OnGatewayDisconnect
 
   private readonly logger = new Logger(TrackingGateway.name);
 
-  handleConnection(client: Socket) {
-    this.logger.debug(`Tracking client connected: ${client.id}`);
+  constructor(
+    private readonly jwtService: JwtService,
+    private readonly configService: ConfigService,
+    @InjectRepository(Account)
+    private readonly accountRepo: Repository<Account>,
+    @InjectRepository(Order)
+    private readonly orderRepo: Repository<Order>,
+    @InjectRepository(Vendor)
+    private readonly vendorRepo: Repository<Vendor>,
+    @InjectRepository(FulfillmentJob)
+    private readonly jobRepo: Repository<FulfillmentJob>,
+    @InjectRepository(RunnerAssignment)
+    private readonly assignmentRepo: Repository<RunnerAssignment>,
+    private readonly runnerService: RunnerService,
+  ) {}
+
+  async handleConnection(client: Socket) {
+    const token = client.handshake.auth?.token;
+    if (typeof token !== "string" || !token) {
+      client.emit("error", { message: "Authentication is required for tracking" });
+      client.disconnect(true);
+      return;
+    }
+
+    try {
+      const payload = await this.jwtService.verifyAsync<JwtPayload>(token, {
+        secret: this.configService.get<string>("JWT_SECRET"),
+      });
+      const account = await this.accountRepo.findOne({
+        where: { id: payload.sub },
+        relations: ["roles"],
+      });
+      if (!account?.isActive) throw new Error("Inactive account");
+      client.data.actor = {
+        id: account.id,
+        roles: account.roles?.map((role) => role.role) || [],
+      };
+      this.logger.debug(`Authenticated tracking client connected: ${client.id}`);
+    } catch {
+      client.emit("error", { message: "Tracking session is invalid" });
+      client.disconnect(true);
+    }
   }
 
   handleDisconnect(client: Socket) {
@@ -45,12 +96,15 @@ export class TrackingGateway implements OnGatewayConnection, OnGatewayDisconnect
   }
 
   @SubscribeMessage("join_order_tracking")
-  handleJoinOrder(
+  async handleJoinOrder(
     @ConnectedSocket() client: Socket,
     @MessageBody() data: { orderId: string },
   ) {
     if (!data?.orderId) {
       return { event: "error", message: "orderId is required" };
+    }
+    if (!(await this.canAccessOrder(client, data.orderId))) {
+      return { event: "error", message: "You are not allowed to track this order" };
     }
     const room = `order:${data.orderId}`;
     client.join(room);
@@ -73,12 +127,17 @@ export class TrackingGateway implements OnGatewayConnection, OnGatewayDisconnect
   }
 
   @SubscribeMessage("join_runner_channel")
-  handleJoinRunner(
+  async handleJoinRunner(
     @ConnectedSocket() client: Socket,
     @MessageBody() data: { runnerId: string },
   ) {
     if (!data?.runnerId) {
       return { event: "error", message: "runnerId is required" };
+    }
+    const actor = this.getActor(client);
+    const runner = actor ? await this.runnerService.getProfileById(data.runnerId) : null;
+    if (!runner || runner.accountId !== actor?.id) {
+      return { event: "error", message: "You are not allowed to access this runner channel" };
     }
     const room = `runner:${data.runnerId}`;
     client.join(room);
@@ -108,6 +167,10 @@ export class TrackingGateway implements OnGatewayConnection, OnGatewayDisconnect
     if (!data?.userId) {
       return { event: "error", message: "userId is required" };
     }
+    const actor = this.getActor(client);
+    if (!actor || actor.id !== data.userId) {
+      return { event: "error", message: "You are not allowed to access this user channel" };
+    }
     const room = `user:${data.userId}`;
     client.join(room);
     this.logger.log(`User ${client.id} joined channel: ${room}`);
@@ -115,7 +178,7 @@ export class TrackingGateway implements OnGatewayConnection, OnGatewayDisconnect
   }
 
   @SubscribeMessage("runner_location_update")
-  handleLocationUpdate(
+  async handleLocationUpdate(
     @ConnectedSocket() client: Socket,
     @MessageBody()
     data: {
@@ -128,6 +191,9 @@ export class TrackingGateway implements OnGatewayConnection, OnGatewayDisconnect
   ) {
     if (!data?.orderId || typeof data.latitude !== "number" || typeof data.longitude !== "number") {
       return { event: "error", message: "Invalid location update payload" };
+    }
+    if (!(await this.isAssignedRunner(client, data.orderId))) {
+      return { event: "error", message: "Only the assigned runner may share this location" };
     }
     const room = `order:${data.orderId}`;
     const payload: RunnerPositionPayload = {
@@ -199,5 +265,40 @@ export class TrackingGateway implements OnGatewayConnection, OnGatewayDisconnect
       ...notificationPayload,
       timestamp: new Date().toISOString(),
     });
+  }
+
+  private getActor(client: Socket): { id: string; roles: string[] } | null {
+    const actor = client.data.actor;
+    return actor?.id && Array.isArray(actor.roles) ? actor : null;
+  }
+
+  private async canAccessOrder(client: Socket, orderId: string): Promise<boolean> {
+    const actor = this.getActor(client);
+    if (!actor) return false;
+    if (actor.roles.includes(AccountRoleType.SUPER_ADMIN)) return true;
+
+    const order = await this.orderRepo.findOne({ where: { id: orderId } });
+    if (!order) return false;
+    if (order.buyerId === actor.id) return true;
+
+    if (order.vendorId) {
+      const vendor = await this.vendorRepo.findOne({ where: { id: order.vendorId } });
+      if (vendor?.ownerId === actor.id) return true;
+    }
+
+    return this.isAssignedRunner(client, orderId);
+  }
+
+  private async isAssignedRunner(client: Socket, orderId: string): Promise<boolean> {
+    const actor = this.getActor(client);
+    if (!actor) return false;
+    const job = await this.jobRepo.findOne({ where: { orderId } });
+    if (!job) return false;
+    const assignment = await this.assignmentRepo.findOne({
+      where: { jobId: job.id, status: AssignmentStatus.ACCEPTED },
+    });
+    if (!assignment) return false;
+    const runner = await this.runnerService.getProfileById(assignment.runnerId);
+    return runner?.accountId === actor.id;
   }
 }

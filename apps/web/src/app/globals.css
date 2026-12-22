@@ -83,6 +83,18 @@ html {
   scroll-behavior: smooth;
 }
 
+@keyframes orbital-clockwise {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes orbital-counterclockwise {
+  to {
+    transform: rotate(-360deg);
+  }
+}
+
 body {
   margin: 0;
   font-family: var(--font-geist), Arial, sans-serif;

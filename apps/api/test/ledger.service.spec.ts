@@ -13,6 +13,9 @@ describe("LedgerService (Double-Entry Financial Accounting)", () => {
   let accountRepo: Partial<Repository<LedgerAccount>>;
   let transactionRepo: Partial<Repository<JournalTransaction>>;
   let postingRepo: Partial<Repository<JournalPosting>>;
+  let orderRepo: Partial<Repository<any>>;
+  let vendorRepo: Partial<Repository<any>>;
+  let runnerRepo: Partial<Repository<any>>;
   let dataSource: Partial<DataSource>;
   let mockEntityManager: Partial<EntityManager>;
 
@@ -30,6 +33,9 @@ describe("LedgerService (Double-Entry Financial Accounting)", () => {
       create: vi.fn().mockImplementation((dto: any) => ({ ...dto, id: "posting-id" })),
       save: vi.fn().mockImplementation(async (p: any) => p),
     };
+    orderRepo = { find: vi.fn() };
+    vendorRepo = { findOne: vi.fn() };
+    runnerRepo = { findOne: vi.fn() };
 
     const savedAccounts: Record<string, LedgerAccount> = {};
 
@@ -46,6 +52,7 @@ describe("LedgerService (Double-Entry Financial Accounting)", () => {
         const id = opts?.where?.id;
         return savedAccounts[id] || { id, balanceKobo: 0, accountType: LedgerAccountType.VENDOR_PAYABLE };
       }),
+      getRepository: vi.fn().mockReturnValue(accountRepo),
     };
 
     dataSource = {
@@ -58,6 +65,9 @@ describe("LedgerService (Double-Entry Financial Accounting)", () => {
       accountRepo as Repository<LedgerAccount>,
       transactionRepo as Repository<JournalTransaction>,
       postingRepo as Repository<JournalPosting>,
+      orderRepo as Repository<any>,
+      vendorRepo as Repository<any>,
+      runnerRepo as Repository<any>,
       dataSource as DataSource,
     );
   });
@@ -101,5 +111,24 @@ describe("LedgerService (Double-Entry Financial Accounting)", () => {
 
     expect(tx).toBeDefined();
     expect(mockEntityManager.save).toHaveBeenCalled();
+  });
+
+  it("uses a supplied transaction manager without opening a nested transaction", async () => {
+    await ledgerService.recordOrderPayment(
+      {
+        orderId: "order-managed-1",
+        subtotalKobo: 10000,
+        deliveryFeeKobo: 0,
+        packagingFeeKobo: 0,
+        serviceFeeKobo: 1000,
+        tipKobo: 0,
+        totalKobo: 11000,
+        vendorId: "vendor-1",
+      },
+      mockEntityManager as EntityManager,
+    );
+
+    expect(dataSource.transaction).not.toHaveBeenCalled();
+    expect(mockEntityManager.getRepository).toHaveBeenCalledWith(LedgerAccount);
   });
 });

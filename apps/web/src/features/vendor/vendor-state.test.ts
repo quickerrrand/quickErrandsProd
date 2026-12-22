@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   vendorWorkspaceReducer,
   vendorWorkspaceSeed,
+  mapOwnedVendor,
   type VendorWorkspaceAction,
 } from "./vendor-state";
 import type { VendorWorkspaceState } from "./vendor-types";
@@ -78,6 +79,59 @@ describe("vendor workspace safeguards", () => {
     });
 
     expect(next).toBe(vendorWorkspaceSeed);
+  });
+
+  it("scopes an authenticated owner workspace to their businesses and clears fixture records", () => {
+    const ownedBusiness = {
+      ...vendorWorkspaceSeed.businesses[0],
+      id: "f4d1a6a0-2b01-4b6c-9d17-5e8d6b3c1a11",
+      products: [],
+    };
+    const next = reduce(vendorWorkspaceSeed, {
+      type: "HYDRATE_OWNER_BUSINESSES",
+      businesses: [ownedBusiness],
+    });
+
+    expect(next.selectedBusinessId).toBe(ownedBusiness.id);
+    expect(next.businesses).toEqual([ownedBusiness]);
+    expect(next.orders).toEqual([]);
+    expect(next.inquiries).toEqual([]);
+    expect(next.notifications).toEqual([]);
+  });
+
+  it("does not expose fixture businesses after a successful empty owner response", () => {
+    const next = reduce(vendorWorkspaceSeed, {
+      type: "HYDRATE_OWNER_BUSINESSES",
+      businesses: [],
+    });
+
+    expect(next.selectedBusinessId).toBe("no-owned-business");
+    expect(next.businesses).toHaveLength(1);
+    expect(next.businesses[0].settings.profile.name).toBe("No business registered");
+    expect(next.businesses[0].products).toEqual([]);
+    expect(next.orders).toEqual([]);
+  });
+
+  it("does not carry fixture settings into live backend businesses", () => {
+    const liveBusiness = mapOwnedVendor({
+      id: "f4d1a6a0-2b01-4b6c-9d17-5e8d6b3c1a12",
+      ownerId: "owner-1",
+      campusId: "campus-1",
+      name: "Owner's store",
+      slug: "owners-store",
+      category: "GROCERIES_AND_SHOPS",
+      addressText: "Campus gate",
+      phone: "08000000000",
+      isVerified: false,
+      isOpen: true,
+      autoAcceptOrders: false,
+      location: { type: "Point", coordinates: [7.6, 11.1] },
+    });
+
+    expect(liveBusiness.settings.staff).toEqual([]);
+    expect(liveBusiness.settings.documents).toEqual([]);
+    expect(liveBusiness.categories).toEqual([]);
+    expect(liveBusiness.settings.profile.logo).toBe("/brand/quickerrand-icon.png");
   });
 
   it("lets an approved gas station set storefront status without enabling ordinary runner delivery", () => {

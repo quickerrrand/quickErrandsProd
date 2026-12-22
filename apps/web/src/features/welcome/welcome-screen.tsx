@@ -1,5 +1,5 @@
-import Image from "next/image";
 import { ArrowRight, Bike, Package, ShoppingBag, Store } from "lucide-react";
+import { OrbitalLogo } from "@/components/brand/orbital-logo";
 import { BrandLogo } from "@/components/layout/brand-logo";
 import { ButtonLink } from "@/components/ui/button";
 import { routes } from "@/lib/routes";
@@ -13,32 +13,24 @@ export function WelcomeScreen() {
       <a className="skip-link" href="#main-content">
         Skip to main content
       </a>
-      <div
-        aria-hidden="true"
-        className="absolute -bottom-32 -left-28 h-72 w-[58%] rounded-[50%] bg-[#eaf8ee]"
-      />
-      <div
-        aria-hidden="true"
-        className="absolute -right-36 -top-36 size-96 rounded-full bg-[#eff9f1]"
-      />
+      <div aria-hidden="true" className="absolute -bottom-40 -left-32 h-80 w-[55%] rounded-[50%] bg-[#eaf8ee]" />
+      <div aria-hidden="true" className="absolute -right-44 -top-44 size-[28rem] rounded-full bg-[#eff9f1]" />
+      <header className="absolute inset-x-0 top-5 z-10 flex items-center justify-between px-5 sm:top-7 sm:px-10 lg:px-16">
+        <BrandLogo className="h-10 w-44 sm:h-12 sm:w-52" />
+        <ButtonLink
+          href={routes.login}
+          variant="ghost"
+          className="min-h-9 px-2 text-sm font-medium text-[#075c35] sm:text-base"
+        >
+          Log In <span aria-hidden="true">↗</span>
+        </ButtonLink>
+      </header>
       <section
-        className="relative z-10 flex w-full max-w-3xl flex-col items-center text-center"
+        className="relative z-10 flex w-full max-w-2xl flex-col items-center pt-12 text-center sm:pt-16"
         aria-labelledby="welcome-title"
       >
-        <header className="absolute inset-x-0 -top-1 flex items-center justify-between px-1 sm:-top-2">
-          <BrandLogo className="h-10 !w-40 sm:h-12 sm:!w-48" />
-          <ButtonLink
-            href={routes.login}
-            variant="ghost"
-            className="min-h-9 px-2 text-sm font-medium text-[#075c35]"
-          >
-            Log In <span aria-hidden="true">↗</span>
-          </ButtonLink>
-        </header>
-        <div className="mt-14 grid size-20 place-items-center rounded-[1.65rem] bg-action shadow-card sm:mt-16 sm:size-24">
-          <Image src="/brand/quickerrand-icon.png" alt="" width={96} height={96} className="size-full rounded-[1.65rem] object-cover" priority />
-        </div>
-        <h1 id="welcome-title" className="mt-5 text-[2rem] font-semibold leading-[1.08] tracking-[-.04em] sm:mt-6 sm:text-5xl">
+        <OrbitalLogo priority />
+        <h1 id="welcome-title" className="mt-6 text-[2rem] font-semibold leading-[1.08] tracking-[-.04em] sm:mt-8 sm:text-5xl lg:text-6xl">
           <span className="block text-[#075c35]">Go about your day.</span>
           <span className="block text-action">We&apos;ll handle the errands.</span>
         </h1>
@@ -51,21 +43,17 @@ export function WelcomeScreen() {
             return <div key={String(label)} className="flex items-center gap-1.5 px-2.5 first:pl-0 last:pr-0 sm:gap-2 sm:px-4"><ServiceIcon className="size-4 text-action sm:size-5" aria-hidden="true" />{label as string}</div>;
           })}
         </div>
-        <div className="grid w-full max-w-md gap-2.5 sm:grid-cols-2">
-          <ButtonLink href={routes.signup} className="w-full">
+        <div className="grid w-full max-w-xl gap-3 sm:gap-4">
+          <ButtonLink href={routes.signup} className="min-h-13 w-full rounded-2xl text-base sm:min-h-15 sm:text-lg">
             Get Started <ArrowRight className="size-4" aria-hidden="true" />
           </ButtonLink>
-          <ButtonLink href={`${routes.home}?guest=1`} variant="secondary" className="w-full">
+          <ButtonLink href={`${routes.home}?guest=1`} variant="secondary" className="min-h-13 w-full rounded-2xl border-2 border-[#075c35] text-base text-[#075c35] sm:min-h-15 sm:text-lg">
             Explore as Guest
           </ButtonLink>
         </div>
-        <p className="mt-4 text-center text-xs text-text-muted sm:text-sm">
+        <p className="mt-4 text-center text-xs text-text-muted sm:mt-5 sm:text-sm">
           Already have an account?{" "}
-          <ButtonLink
-            href={routes.login}
-            variant="ghost"
-            className="min-h-11 px-2"
-          >
+          <ButtonLink href={routes.login} variant="ghost" className="min-h-9 px-1.5 text-xs sm:text-sm">
             Log In
           </ButtonLink>
         </p>

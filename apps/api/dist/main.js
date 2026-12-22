@@ -4,10 +4,13 @@ require("reflect-metadata");
 const core_1 = require("@nestjs/core");
 const common_1 = require("@nestjs/common");
 const swagger_1 = require("@nestjs/swagger");
+const config_1 = require("@nestjs/config");
 const helmet_1 = require("helmet");
 const cookieParser = require("cookie-parser");
 const app_module_1 = require("./app.module");
 const http_exception_filter_1 = require("./common/filters/http-exception.filter");
+const cors_policy_1 = require("./config/cors.policy");
+const tracking_io_adapter_1 = require("./common/adapters/tracking-io.adapter");
 async function bootstrap() {
     const logger = new common_1.Logger("Bootstrap");
     const app = await core_1.NestFactory.create(app_module_1.AppModule, { rawBody: true });
@@ -16,20 +19,13 @@ async function bootstrap() {
         crossOriginOpenerPolicy: { policy: "same-origin-allow-popups" },
     }));
     app.use(cookieParser());
-    const allowedOrigins = process.env.CORS_ORIGIN
-        ? process.env.CORS_ORIGIN.split(",").map((o) => o.trim())
-        : ["http://localhost:3000", "http://127.0.0.1:3000"];
+    const config = app.get(config_1.ConfigService);
+    const allowedOrigins = (0, cors_policy_1.parseAllowedOrigins)(config.get("CORS_ORIGIN"), config.get("NODE_ENV"));
     app.enableCors({
-        origin: (origin, callback) => {
-            if (!origin || allowedOrigins.includes(origin) || allowedOrigins.includes("*")) {
-                callback(null, true);
-            }
-            else {
-                callback(null, true);
-            }
-        },
+        origin: (0, cors_policy_1.createCorsOriginValidator)(allowedOrigins),
         credentials: true,
     });
+    app.useWebSocketAdapter(new tracking_io_adapter_1.TrackingIoAdapter(app, allowedOrigins));
     app.useGlobalPipes(new common_1.ValidationPipe({
         whitelist: true,
         forbidNonWhitelisted: true,

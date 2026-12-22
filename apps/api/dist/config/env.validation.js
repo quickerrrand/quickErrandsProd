@@ -56,6 +56,7 @@ class EnvironmentVariables {
     TERMII_API_KEY = "termii_test_api_key_placeholder";
     TERMII_SENDER_ID = "QuickErrand";
     TERMII_BASE_URL = "https://api.ng.termii.com";
+    CORS_ORIGIN;
 }
 exports.EnvironmentVariables = EnvironmentVariables;
 __decorate([
@@ -237,6 +238,11 @@ __decorate([
     (0, class_validator_1.IsOptional)(),
     __metadata("design:type", String)
 ], EnvironmentVariables.prototype, "TERMII_BASE_URL", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsOptional)(),
+    __metadata("design:type", String)
+], EnvironmentVariables.prototype, "CORS_ORIGIN", void 0);
 function validateConfig(config) {
     const validatedConfig = (0, class_transformer_1.plainToInstance)(EnvironmentVariables, config, {
         enableImplicitConversion: true,
@@ -246,6 +252,27 @@ function validateConfig(config) {
     });
     if (errors.length > 0) {
         throw new Error(`Config validation error: ${errors.toString()}`);
+    }
+    if (validatedConfig.NODE_ENV === Environment.Production) {
+        const origins = validatedConfig.CORS_ORIGIN
+            ?.split(",")
+            .map((origin) => origin.trim())
+            .filter(Boolean) ?? [];
+        if (origins.length === 0 || origins.includes("*")) {
+            throw new Error("Config validation error: CORS_ORIGIN must list explicit origins in production");
+        }
+        for (const origin of origins) {
+            let parsed;
+            try {
+                parsed = new URL(origin);
+            }
+            catch {
+                throw new Error("Config validation error: CORS_ORIGIN must contain valid HTTPS origins in production");
+            }
+            if (parsed.protocol !== "https:" || parsed.origin !== origin) {
+                throw new Error("Config validation error: CORS_ORIGIN must contain exact HTTPS origins in production");
+            }
+        }
     }
     return validatedConfig;
 }

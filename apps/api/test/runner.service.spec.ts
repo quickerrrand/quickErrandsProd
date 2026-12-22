@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { NotFoundException, ConflictException, ForbiddenException } from "@nestjs/common";
+import { BadRequestException, ForbiddenException } from "@nestjs/common";
 import { Repository } from "typeorm";
 import { RunnerService } from "../src/modules/runners/runner.service";
 import { RunnerProfile, RunnerStatus, VehicleType } from "../src/modules/runners/entities/runner-profile.entity";
@@ -62,7 +62,7 @@ describe("RunnerService", () => {
     const result = await service.onboardRunner("account-1", {
       campusId: "campus-1",
       vehicleType: VehicleType.BICYCLE,
-      studentIdUrl: "https://r2.quickerrand.app/private/student_id.pdf",
+      studentIdUrl: "runners/student_id.pdf",
     });
 
     expect(result).toHaveProperty("id", "runner-1");
@@ -100,19 +100,36 @@ describe("RunnerService", () => {
     expect(result.isOnline).toBe(true);
   });
 
-  it("should allow Super Admin to grant cooking gas safety eligibility", async () => {
-    const profile = {
-      id: "runner-1",
-      isGasEligible: false,
-      gasEligibilityApprovedBy: null,
-      gasEligibilityApprovedAt: null,
-    };
-    (runnerRepo.findOne as any).mockResolvedValue(profile);
-    (runnerRepo.save as any).mockImplementation(async (r: any) => r);
+  it("requires exactly one opaque private runner identity object key", async () => {
+    await expect(service.onboardRunner("account-1", {
+      campusId: "campus-1",
+      vehicleType: VehicleType.BICYCLE,
+      studentIdUrl: "https://cdn.example/runners/id.pdf",
+    })).rejects.toThrow(BadRequestException);
 
-    const updated = await service.setGasEligibility("admin-uuid", "runner-1", true);
-    expect(updated.isGasEligible).toBe(true);
-    expect(updated.gasEligibilityApprovedBy).toBe("admin-uuid");
-    expect(updated.gasEligibilityApprovedAt).toBeInstanceOf(Date);
+    await expect(service.onboardRunner("account-1", {
+      campusId: "campus-1",
+      vehicleType: VehicleType.BICYCLE,
+      studentIdUrl: "runners/student_id.pdf",
+      nationalIdUrl: "runners/national_id.pdf",
+    })).rejects.toThrow("exactly one identity document");
+  });
+
+  it("stores a national identity key canonically in the existing student field", async () => {
+    (campusRepo.findOne as any).mockResolvedValue({ id: "campus-1", isActive: true });
+    (runnerRepo.findOne as any).mockResolvedValue(null);
+    (runnerRepo.create as any).mockImplementation((dto: any) => ({ ...dto, id: "runner-1" }));
+    (runnerRepo.save as any).mockImplementation(async (r: any) => r);
+    (presenceRepo.create as any).mockImplementation((p: any) => p);
+    (presenceRepo.save as any).mockResolvedValue({});
+    (roleRepo.findOne as any).mockResolvedValue({});
+
+    const result = await service.onboardRunner("account-1", {
+      campusId: "campus-1",
+      vehicleType: VehicleType.BICYCLE,
+      nationalIdUrl: "runners/national_id.pdf",
+    });
+    expect(result.studentIdUrl).toBe("runners/national_id.pdf");
+    expect(result.nationalIdUrl).toBe("runners/national_id.pdf");
   });
 });

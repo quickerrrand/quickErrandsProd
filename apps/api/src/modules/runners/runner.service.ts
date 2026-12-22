@@ -3,6 +3,7 @@ import {
   NotFoundException,
   ConflictException,
   ForbiddenException,
+  BadRequestException,
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
@@ -32,6 +33,7 @@ export class RunnerService {
   ) {}
 
   async onboardRunner(accountId: string, dto: OnboardRunnerDto): Promise<RunnerProfile> {
+    const identityDocumentKey = this.validateIdentityDocument(dto);
     const campus = await this.campusRepo.findOne({
       where: { id: dto.campusId, isActive: true },
     });
@@ -49,8 +51,10 @@ export class RunnerService {
       accountId,
       campusId: dto.campusId,
       vehicleType: dto.vehicleType,
-      studentIdUrl: dto.studentIdUrl,
-      nationalIdUrl: dto.nationalIdUrl,
+      // student_id_url is the existing non-null canonical private identity reference.
+      // Keep the legacy national field only as a compatibility duplicate.
+      studentIdUrl: identityDocumentKey,
+      nationalIdUrl: dto.nationalIdUrl ? identityDocumentKey : undefined,
       isVerified: false,
       isGasEligible: false,
       status: RunnerStatus.PENDING_REVIEW,
@@ -159,39 +163,6 @@ export class RunnerService {
     await this.presenceRepo.save(presence);
   }
 
-  // SAFETY GATED OPERATION: Only Super Admin can approve cooking gas eligibility
-  async setGasEligibility(
-    adminId: string,
-    runnerId: string,
-    isEligible: boolean,
-  ): Promise<RunnerProfile> {
-    const runner = await this.runnerRepo.findOne({
-      where: [{ id: runnerId }, { accountId: runnerId }],
-    });
-    if (!runner) {
-      throw new NotFoundException(`Runner ${runnerId} not found`);
-    }
-
-    runner.isGasEligible = isEligible;
-    runner.gasEligibilityApprovedBy = isEligible ? adminId : undefined;
-    runner.gasEligibilityApprovedAt = isEligible ? new Date() : undefined;
-
-    return this.runnerRepo.save(runner);
-  }
-
-  async setRunnerStatus(runnerId: string, status: RunnerStatus): Promise<RunnerProfile> {
-    const runner = await this.runnerRepo.findOne({
-      where: [{ id: runnerId }, { accountId: runnerId }],
-    });
-    if (!runner) {
-      throw new NotFoundException(`Runner ${runnerId} not found`);
-    }
-
-    runner.status = status;
-    runner.isVerified = status === RunnerStatus.APPROVED;
-    return this.runnerRepo.save(runner);
-  }
-
   // PostGIS spatial proximity runner search with Gas Refill gating
   async findAvailableRunners(
     campusId: string,
@@ -225,5 +196,25 @@ export class RunnerService {
     );
 
     return qb.getMany();
+  }
+
+  private validateIdentityDocument(dto: OnboardRunnerDto): string {
+    const provided = [dto.studentIdUrl, dto.nationalIdUrl].filter(
+      (value): value is string => typeof value === "string" && value.trim().length > 0,
+    );
+    if (
+      provided.length !== 1 ||
+      (typeof dto.studentIdUrl === "string" && !dto.studentIdUrl.trim()) ||
+      (typeof dto.nationalIdUrl === "string" && !dto.nationalIdUrl.trim())
+    ) {
+      throw new BadRequestException("Provide exactly one identity document: studentIdUrl or nationalIdUrl");
+    }
+
+    const key = provided[0];
+    const safeRunnerKey = /^runners\/(?:[A-Za-z0-9][A-Za-z0-9._-]*)(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
+    if (!safeRunnerKey.test(key) || key.includes("..") || /[\\?#]/.test(key)) {
+      throw new BadRequestException("Identity document must be a private runners/ object key");
+    }
+    return key;
   }
 }

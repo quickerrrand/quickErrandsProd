@@ -27,6 +27,7 @@ import { LedgerModule } from "./modules/ledger/ledger.module";
 import { InquiryModule } from "./modules/inquiries/inquiry.module";
 import { PaymentsModule } from "./modules/payments/payments.module";
 import { NotificationModule } from "./modules/notifications/notification.module";
+import { SupportModule } from "./modules/support/support.module";
 
 @Module({
   imports: [
@@ -59,6 +60,7 @@ import { NotificationModule } from "./modules/notifications/notification.module"
     InquiryModule,
     PaymentsModule,
     NotificationModule,
+    SupportModule,
     BullModule.forRootAsync({
       imports: [ConfigModule],
       inject: [ConfigService],

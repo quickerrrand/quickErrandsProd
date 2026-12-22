@@ -1,7 +1,7 @@
 "use client";
 
 import React, { createContext, useContext, useState, useEffect, useMemo, type ReactNode } from "react";
-import { adminApi, type BackendVendorDto, type RunnerProfileDto } from "@/lib/api";
+import { adminApi, type BackendSupportTicketDto, type BackendVendorDto, type RunnerProfileDto } from "@/lib/api";
 import type {
   BuyerUser,
   Vendor,
@@ -114,6 +114,28 @@ function mapBackendRunnerToAdminRunner(br: RunnerProfileDto): Runner {
   };
 }
 
+function mapBackendSupportTicket(ticket: BackendSupportTicketDto): SupportTicket {
+  const categoryMap: Record<string, SupportTicket["category"]> = {
+    order: "Missing items", payment: "Payment issue", delivery: "Delivery delay",
+    safety: "Safety incident", account: "Account restriction", feedback: "Account restriction", other: "Account restriction",
+  };
+  const statusMap: Record<BackendSupportTicketDto["status"], SupportTicket["status"]> = {
+    OPEN: "open", IN_PROGRESS: "investigating", RESOLVED: "resolved", CLOSED: "closed",
+  };
+  const isSafety = ticket.category === "safety";
+  return {
+    id: ticket.id, reference: `SUP-${ticket.id.slice(0, 8).toUpperCase()}`,
+    reporterName: "QuickErrand user", reporterRole: "buyer", reporterPhone: "Private",
+    orderId: ticket.orderId, category: categoryMap[ticket.category] || "Account restriction",
+    priority: isSafety ? "critical" : "medium", assignedStaff: ticket.assignedTo ? "Support staff" : undefined,
+    status: statusMap[ticket.status],
+    createdAt: new Date(ticket.createdAt).toLocaleString("en-NG", { dateStyle: "medium", timeStyle: "short" }),
+    subject: ticket.subject, description: ticket.description,
+    internalNotes: ticket.resolutionNote ? [{ author: "Support staff", time: "Updated", text: ticket.resolutionNote }] : [],
+    resolutionNote: ticket.resolutionNote, safetyEscalated: isSafety,
+  };
+}
+
 interface AdminContextType {
   // Active Filters
   selectedCampus: string;
@@ -137,6 +159,8 @@ interface AdminContextType {
   financials: FinancialMetric;
   transactions: Transaction[];
   tickets: SupportTicket[];
+  supportTicketsLoading: boolean;
+  supportTicketsError: string | null;
   promotions: Promotion[];
   adminTeam: AdminStaff[];
   auditLogs: AuditEntry[];
@@ -144,13 +168,13 @@ interface AdminContextType {
   // Mutator Actions with automated Audit Logging
   updateBuyerStatus: (buyerId: string, status: AccountStatus, reason: string) => void;
   updateVendorStatus: (vendorId: string, status: VerificationStatus, reason: string) => void;
-  updateRunnerStatus: (runnerId: string, status: VerificationStatus, reason: string) => void;
-  updateRunnerEligibility: (runnerId: string, services: ("food" | "groceries" | "package" | "errand" | "gas" | "pharmacy")[], reason: string) => void;
+  updateRunnerStatus: (runnerId: string, status: VerificationStatus, reason: string) => Promise<boolean>;
+  updateRunnerEligibility: (runnerId: string, services: ("food" | "groceries" | "package" | "errand" | "gas" | "pharmacy")[], reason: string) => Promise<boolean>;
   reassignOrderRunner: (orderId: string, newRunnerId: string, reason: string) => void;
   cancelOrderDispatch: (orderId: string, reason: string) => void;
   toggleService: (serviceId: OrderService, enabled: boolean, reason: string) => void;
   savePricingPolicy: (policy: PricingPolicy, reason: string) => void;
-  resolveTicket: (ticketId: string, resolutionNote: string) => void;
+  resolveTicket: (ticketId: string, resolutionNote: string) => Promise<boolean>;
   escalateSafetyTicket: (ticketId: string, reason: string) => void;
   reconcileRefund: (transactionId: string, reason: string) => void;
   togglePromotion: (promoId: string) => void;
@@ -176,7 +200,9 @@ export function AdminProvider({ children }: { children: ReactNode }) {
   const [pricingPolicies, setPricingPolicies] = useState<PricingPolicy[]>(initialPricingPolicies);
   const [financials, setFinancials] = useState<FinancialMetric>(initialFinancialMetrics);
   const [transactions, setTransactions] = useState<Transaction[]>(initialTransactions);
-  const [tickets, setTickets] = useState<SupportTicket[]>(initialSupportTickets);
+  const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [supportTicketsLoading, setSupportTicketsLoading] = useState(true);
+  const [supportTicketsError, setSupportTicketsError] = useState<string | null>(null);
   const [promotions, setPromotions] = useState<Promotion[]>(initialPromotions);
   const [adminTeam, setAdminTeam] = useState<AdminStaff[]>(initialAdminTeam);
   const [auditLogs, setAuditLogs] = useState<AuditEntry[]>(initialAuditEntries);
@@ -185,11 +211,12 @@ export function AdminProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
     async function loadAdminData() {
       try {
-        const [pendingRunners, pendingVendors, stats, logs] = await Promise.all([
+        const [pendingRunners, pendingVendors, stats, logs, supportResult] = await Promise.all([
           adminApi.listPendingRunners().catch(() => []),
           adminApi.listPendingVendors().catch(() => []),
           adminApi.getDashboardStats().catch(() => null),
           adminApi.getAuditLogs(1, 20).catch(() => null),
+          adminApi.listSupportTickets().then((data) => ({ data, error: null as string | null })).catch(() => ({ data: null, error: "Live support tickets are unavailable right now." })),
         ]);
 
         if (!cancelled) {
@@ -234,6 +261,10 @@ export function AdminProvider({ children }: { children: ReactNode }) {
               return [...liveEntries, ...prev.filter((e: AuditEntry) => !liveIds.has(e.id))];
             });
           }
+
+          setSupportTicketsLoading(false);
+          setSupportTicketsError(supportResult.error);
+          setTickets(supportResult.data ? supportResult.data.map(mapBackendSupportTicket) : []);
         }
       } catch (err) {
         console.warn("Failed to load live admin data:", err);
@@ -302,56 +333,52 @@ export function AdminProvider({ children }: { children: ReactNode }) {
     notify(`Vendor verification status set to ${status}.`);
   };
 
-  const updateRunnerStatus = (runnerId: string, status: VerificationStatus, reason: string) => {
-    setRunners((prev) =>
-      prev.map((r) => (r.id === runnerId ? { ...r, status, isOnline: status === "verified" ? r.isOnline : false } : r))
-    );
+  const updateRunnerStatus = async (runnerId: string, status: VerificationStatus, reason: string): Promise<boolean> => {
     const runner = runners.find((r) => r.id === runnerId);
-    addAuditLog({
-      actorName: "Super Admin",
-      actorRole: "Platform Owner",
-      action: `Updated runner status to ${status}`,
-      targetRecord: runner ? `${runner.name} (${runnerId})` : runnerId,
-      targetType: "Runner",
-      reason,
-      outcome: "success",
-    });
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(runnerId);
+    const apply = (): boolean => {
+      setRunners((prev) => prev.map((r) => r.id === runnerId ? { ...r, status, isOnline: status === "verified" ? r.isOnline : false } : r));
+      addAuditLog({ actorName: "Super Admin", actorRole: "Platform Owner", action: `Updated runner status to ${status}`, targetRecord: runner ? `${runner.name} (${runnerId})` : runnerId, targetType: "Runner", reason, outcome: "success" });
+      notify(`Runner status updated to ${status}.`);
+      return true;
+    };
     if (isUuid) {
       const backendStatus = status === "verified" ? "APPROVED" : status === "rejected" ? "REJECTED" : "SUSPENDED";
-      adminApi
-        .updateRunnerStatus(runnerId, backendStatus)
-        .catch((err) => console.warn("Failed to update live runner status:", err));
+      return adminApi
+        .updateRunnerStatus(runnerId, backendStatus, reason)
+        .then(apply)
+        .catch(() => {
+          notify("Runner status was not updated. Please review the reason and try again.");
+          return false;
+        });
     }
-    notify(`Runner status updated to ${status}.`);
+    return Promise.resolve(apply());
   };
 
   const updateRunnerEligibility = (
     runnerId: string,
     eligibleServices: ("food" | "groceries" | "package" | "errand" | "gas" | "pharmacy")[],
     reason: string
-  ) => {
-    setRunners((prev) =>
-      prev.map((r) => (r.id === runnerId ? { ...r, eligibleServices } : r))
-    );
+  ): Promise<boolean> => {
     const runner = runners.find((r) => r.id === runnerId);
-    addAuditLog({
-      actorName: "Super Admin",
-      actorRole: "Compliance Gatekeeper",
-      action: `Configured approved service categories (${eligibleServices.join(", ")})`,
-      targetRecord: runner ? `${runner.name} (${runnerId})` : runnerId,
-      targetType: "Runner",
-      reason,
-      outcome: "success",
-    });
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(runnerId);
+    const apply = (): boolean => {
+      setRunners((prev) => prev.map((r) => r.id === runnerId ? { ...r, eligibleServices } : r));
+      addAuditLog({ actorName: "Super Admin", actorRole: "Compliance Gatekeeper", action: `Configured approved service categories (${eligibleServices.join(", ")})`, targetRecord: runner ? `${runner.name} (${runnerId})` : runnerId, targetType: "Runner", reason, outcome: "success" });
+      notify("Runner service eligibility updated with verified credentials.");
+      return true;
+    };
     if (isUuid) {
       const isGas = eligibleServices.includes("gas");
-      adminApi
-        .setRunnerGasEligibility(runnerId, isGas)
-        .catch((err) => console.warn("Failed to update live runner gas eligibility:", err));
+      return adminApi
+        .setRunnerGasEligibility(runnerId, isGas, reason)
+        .then(apply)
+        .catch(() => {
+          notify("Runner eligibility was not updated. Please review the reason and try again.");
+          return false;
+        });
     }
-    notify(`Runner service eligibility updated with verified credentials.`);
+    return Promise.resolve(apply());
   };
 
   const reassignOrderRunner = (orderId: string, newRunnerId: string, reason: string) => {
@@ -441,32 +468,28 @@ export function AdminProvider({ children }: { children: ReactNode }) {
     notify(`Pricing policy saved for future quotes.`);
   };
 
-  const resolveTicket = (ticketId: string, resolutionNote: string) => {
-    setTickets((prev) =>
-      prev.map((t) =>
-        t.id === ticketId
-          ? {
-              ...t,
-              status: "resolved",
-              resolutionNote,
-              internalNotes: [
-                ...t.internalNotes,
-                { author: "Super Admin", time: "Just now", text: `Resolution: ${resolutionNote}` },
-              ],
-            }
-          : t
-      )
-    );
-    addAuditLog({
-      actorName: "Super Admin",
-      actorRole: "Support Officer",
-      action: `Resolved support ticket`,
-      targetRecord: ticketId,
-      targetType: "Support Ticket",
-      reason: resolutionNote,
-      outcome: "success",
-    });
-    notify(`Ticket ${ticketId} resolved with notes.`);
+  const resolveTicket = async (ticketId: string, resolutionNote: string): Promise<boolean> => {
+    const apply = () => {
+      setTickets((prev) => prev.map((t) => t.id === ticketId ? {
+        ...t, status: "resolved", resolutionNote,
+        internalNotes: [...t.internalNotes, { author: "Super Admin", time: "Just now", text: `Resolution: ${resolutionNote}` }],
+      } : t));
+      addAuditLog({ actorName: "Super Admin", actorRole: "Support Officer", action: "Resolved support ticket", targetRecord: ticketId, targetType: "Support Ticket", reason: resolutionNote, outcome: "success" });
+      notify(`Ticket ${ticketId} resolved with notes.`);
+    };
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(ticketId);
+    if (!isUuid) {
+      apply();
+      return true;
+    }
+    try {
+      await adminApi.updateSupportTicket(ticketId, "RESOLVED", resolutionNote);
+      apply();
+      return true;
+    } catch {
+      notify("Ticket resolution was not saved. Please try again.");
+      return false;
+    }
   };
 
   const escalateSafetyTicket = (ticketId: string, reason: string) => {
@@ -561,6 +584,8 @@ export function AdminProvider({ children }: { children: ReactNode }) {
       financials,
       transactions,
       tickets,
+      supportTicketsLoading,
+      supportTicketsError,
       promotions,
       adminTeam,
       auditLogs,
@@ -595,6 +620,8 @@ export function AdminProvider({ children }: { children: ReactNode }) {
       financials,
       transactions,
       tickets,
+      supportTicketsLoading,
+      supportTicketsError,
       promotions,
       adminTeam,
       auditLogs,

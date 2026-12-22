@@ -31,7 +31,14 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
-import { inquiryApi, type SharedVendorInquiry } from "@/lib/api";
+import {
+  ApiError,
+  financeApi,
+  getStoredUser,
+  inquiryApi,
+  type PayableLedgerResponseDto,
+  type SharedVendorInquiry,
+} from "@/lib/api";
 import { Button, ButtonLink } from "@/components/ui/button";
 import { FormField, SelectInput, TextArea, TextInput } from "@/components/ui/form-field";
 import { StatusPill } from "@/components/ui/status-pill";
@@ -454,8 +461,26 @@ function VendorAvailabilityContent() {
 }
 
 export function VendorEarningsTab() {
-  const { orders, settlements, permissions } = useVendorWorkspace();
+  const { business, orders, settlements, permissions } = useVendorWorkspace();
   const [tab, setTab] = useState<"Overview" | "Transactions" | "Settlements" | "Refunds & adjustments" | "Reports">("Overview");
+  const [ledger, setLedger] = useState<PayableLedgerResponseDto | null>(null);
+  const [ledgerNotice, setLedgerNotice] = useState("");
+  const storedUser = getStoredUser();
+  const canReadLedger = storedUser?.activeRole === "VENDOR_OWNER" || storedUser?.roles.includes("VENDOR_OWNER") === true;
+  useEffect(() => {
+    let mounted = true;
+    if (!canReadLedger) return;
+    financeApi.getVendorLedger(business.id)
+      .then((result) => {
+        if (mounted) setLedger(result);
+      })
+      .catch((error: unknown) => {
+        if (mounted && error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+          setLedgerNotice("Settlement ledger is available only to the verified business owner.");
+        }
+      });
+    return () => { mounted = false; };
+  }, [business.id, canReadLedger]);
   const captured = orders.filter((order) => order.payment === "Payment confirmed").reduce((sum, order) => sum + order.totalMinor, 0);
   const paidOrders = orders.filter((order) => order.payment === "Payment confirmed");
   const pending = settlements.filter((item) => item.status === "Pending reconciliation").reduce((sum, item) => sum + item.amountMinor, 0);
@@ -464,11 +489,19 @@ export function VendorEarningsTab() {
     <section className="space-y-5">
       <div className="flex gap-2 overflow-x-auto pb-1" role="tablist" aria-label="Earnings sections">{(["Overview", "Transactions", "Settlements", "Refunds & adjustments", "Reports"] as const).map((item) => <button key={item} type="button" role="tab" aria-selected={tab === item} onClick={() => setTab(item)} className={`min-h-10 shrink-0 rounded-xl border px-3 text-sm ${tab === item ? "border-border-strong bg-surface-brand-soft text-action" : "border-border bg-surface text-text-muted"}`}>{item}</button>)}</div>
       <MetricGrid values={[["Accepted orders", orders.filter((item) => !["Awaiting response", "Rejected"].includes(item.status)).length], ["Captured value", formatNaira(captured)], ["Pending reconciliation", formatNaira(pending)]]} />
-      {tab === "Overview" && <section className="grid gap-3 sm:grid-cols-3"><InfoLine icon={<ReceiptText />} label="Gross product sales" value={formatNaira(captured)} /><InfoLine icon={<WalletCards />} label="Refunds & adjustments" value="No recorded adjustment" /><InfoLine icon={<Landmark />} label="Net settlement tracking" value={`${formatNaira(Math.max(0, captured - pending))} reconciled`} /></section>}
+      {ledgerNotice && <p className="rounded-xl border border-warning/20 bg-warning-soft px-4 py-3 text-xs leading-5 text-text-muted">{ledgerNotice}</p>}
+      {tab === "Overview" && <section className="grid gap-3 sm:grid-cols-3"><InfoLine icon={<ReceiptText />} label="Gross product sales" value={formatNaira(captured)} /><InfoLine icon={<WalletCards />} label="Refunds & adjustments" value="No recorded adjustment" /><InfoLine icon={<Landmark />} label="Net settlement tracking" value={ledger ? `${formatNaira(ledger.balanceKobo)} payable tracking` : `${formatNaira(Math.max(0, captured - pending))} reconciled`} /></section>}
       {(tab === "Settlements" || tab === "Overview") && <section className="overflow-hidden rounded-card border border-border bg-surface">
         <div className="border-b border-border px-4 py-4 sm:px-5"><h2 className="font-medium">Settlement history</h2><p className="mt-1 text-sm text-text-muted">Provider settlement is reconciled separately after a buyer payment is captured.</p></div>
         <div className="divide-y divide-border">
-          {settlements.length ? settlements.map((settlement) => (
+          {ledger ? ledger.entries.map((entry) => (
+            <div key={entry.transactionId} className="flex flex-wrap items-center gap-3 px-4 py-4 sm:px-5">
+              <span className="grid size-10 place-items-center rounded-xl bg-surface-brand-soft text-action"><WalletCards className="size-5" /></span>
+              <div className="min-w-0 flex-1"><p className="text-sm font-medium">{entry.referenceId}</p><p className="mt-1 text-xs text-text-muted">{formatLagosDate(entry.occurredAt)} · {entry.description}</p></div>
+              <strong className="text-sm font-medium">{formatNaira(entry.amountKobo)}</strong>
+              <StatusPill tone="info">Payable tracking</StatusPill>
+            </div>
+          )) : settlements.length ? settlements.map((settlement) => (
             <div key={settlement.id} className="flex flex-wrap items-center gap-3 px-4 py-4 sm:px-5">
               <span className="grid size-10 place-items-center rounded-xl bg-surface-brand-soft text-action"><WalletCards className="size-5" /></span>
               <div className="min-w-0 flex-1"><p className="text-sm font-medium">{settlement.reference}</p><p className="mt-1 text-xs text-text-muted">{formatLagosDate(settlement.occurredAt)}</p></div>

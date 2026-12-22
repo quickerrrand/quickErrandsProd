@@ -23,6 +23,7 @@ export declare class OrderService {
     constructor(orderRepo: Repository<Order>, lineRepo: Repository<OrderLineSnapshot>, paymentRepo: Repository<PaymentIntent>, reservationRepo: Repository<InventoryReservation>, vendorRepo: Repository<Vendor>, itemRepo: Repository<CatalogItem>, campusRepo: Repository<Campus>, pricingService: PricingService, dataSource: DataSource, dispatchService: DispatchService);
     calculateOrderQuote(buyerId: string, dto: OrderQuoteRequestDto): Promise<OrderQuoteResponseDto>;
     createOrder(buyerId: string, dto: CreateOrderDto): Promise<Order>;
+    private assertVendorOrderingIsAllowed;
     reviseOrderPrice(vendorOwnerId: string, vendorId: string, orderId: string, dto: RevisePriceDto): Promise<Order>;
     confirmPriceRevision(buyerId: string, orderId: string, dto: ConfirmPriceRevisionDto): Promise<Order>;
     simulatePayment(orderId: string): Promise<{
@@ -33,5 +34,7 @@ export declare class OrderService {
     listBuyerOrders(buyerId: string): Promise<Order[]>;
     listVendorOrders(vendorIdOrSlug: string): Promise<Order[]>;
     updateOrderStatus(orderId: string, newStatus: OrderStatus, cancelReason?: string): Promise<Order>;
+    cancelOrderByBuyer(buyerId: string, orderId: string, cancelReason?: string): Promise<Order>;
+    updateVendorOrderStatus(vendorOwnerId: string, vendorId: string, orderId: string, newStatus: OrderStatus, cancelReason?: string): Promise<Order>;
     private estimateDistanceMeters;
 }

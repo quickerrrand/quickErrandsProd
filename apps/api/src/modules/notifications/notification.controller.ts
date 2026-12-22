@@ -3,13 +3,18 @@ import {
   Post,
   Delete,
   Body,
+  Get,
+  Patch,
+  Param,
+  Query,
   UseGuards,
   HttpCode,
   HttpStatus,
 } from "@nestjs/common";
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from "@nestjs/swagger";
 import { NotificationService } from "./notification.service";
-import { SubscribePushDto, UnsubscribePushDto, SendNotificationDto } from "./dto/notification.dto";
+import { ListNotificationsDto, SubscribePushDto, UnsubscribePushDto, SendNotificationDto } from "./dto/notification.dto";
+import { Notification } from "./entities/notification.entity";
 import { JwtAuthGuard } from "../../common/guards/jwt-auth.guard";
 import { CurrentUser } from "../../common/decorators/current-user.decorator";
 
@@ -42,6 +47,31 @@ export class NotificationController {
   ): Promise<{ success: boolean }> {
     await this.notificationService.deactivateSubscription(userId, dto.endpoint);
     return { success: true };
+  }
+
+  @Get()
+  @ApiOperation({ summary: "List the authenticated user's notifications" })
+  async listNotifications(
+    @CurrentUser("id") userId: string,
+    @Query() query: ListNotificationsDto,
+  ): Promise<{ data: Notification[]; unreadCount: number }> {
+    return this.notificationService.listForUser(userId, query.limit);
+  }
+
+  @Patch("read-all")
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: "Mark all authenticated-user notifications as read" })
+  async markAllRead(@CurrentUser("id") userId: string): Promise<void> {
+    await this.notificationService.markAllRead(userId);
+  }
+
+  @Patch(":id/read")
+  @ApiOperation({ summary: "Mark one of the authenticated user's notifications as read" })
+  async markRead(
+    @CurrentUser("id") userId: string,
+    @Param("id") notificationId: string,
+  ): Promise<Notification> {
+    return this.notificationService.markRead(userId, notificationId);
   }
 
   @Post("test-alert")

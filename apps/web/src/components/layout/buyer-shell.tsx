@@ -1,9 +1,9 @@
 "use client";
 
-import Image from "next/image";
 import Link from "next/link";
+import Image from "next/image";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { Suspense, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   Bell,
   Home,
@@ -15,8 +15,10 @@ import {
   WalletCards,
 } from "lucide-react";
 import { useBuyerDemo } from "@/features/buyer-state/buyer-demo-provider";
+import { useSession } from "@/features/session/session-provider";
 import { routes } from "@/lib/routes";
 import { BrandLogo } from "./brand-logo";
+import { notificationApi, type NotificationItem } from "@/lib/api";
 
 const items = [
   { label: "Home", icon: Home, href: routes.home },
@@ -56,33 +58,84 @@ export function BuyerShell({
   firstName?: string;
   avatar?: string;
 }) {
+  return (
+    <Suspense fallback={<div className="min-h-dvh bg-canvas" aria-busy="true" />}>
+      <BuyerShellContent firstName={firstName} avatar={avatar}>
+        {children}
+      </BuyerShellContent>
+    </Suspense>
+  );
+}
+
+function BuyerShellContent({
+  children,
+  firstName,
+  avatar,
+}: {
+  children: ReactNode;
+  firstName?: string;
+  avatar?: string;
+}) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const router = useRouter();
   const { state, cartCount } = useBuyerDemo();
+  const { status: sessionStatus, user: sessionUser } = useSession();
   const [query, setQuery] = useState("");
-  const [isGuest, setIsGuest] = useState(searchParams.get("guest") === "1");
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [apiUnreadCount, setApiUnreadCount] = useState<number | null>(null);
+  const [notificationError, setNotificationError] = useState("");
+  const [notificationsLoading, setNotificationsLoading] = useState(false);
+  const notificationRequestVersion = useRef(0);
+  const notificationSummaryLoaded = useRef(false);
+  const [requestedGuest, setRequestedGuest] = useState(
+    searchParams.get("guest") === "1",
+  );
+  const isGuest = requestedGuest || sessionStatus !== "authenticated";
   const isGuestPath = protectedPaths.some(
     (path) => pathname === path || pathname.startsWith(`${path}/`),
   );
-  const displayName = firstName ?? state.profile.firstName;
-  const displayAvatar = avatar ?? state.profile.avatar;
-  const unreadCount = state.conversations.filter(
-    (conversation) => conversation.unread,
-  ).length;
+  const displayName =
+    firstName ?? sessionUser?.fullName.split(" ")[0] ?? "QuickErrand user";
+  const displayAvatar = avatar;
+  const notificationUnreadCount = apiUnreadCount ?? 0;
 
   useEffect(() => {
     if (searchParams.get("guest") === "1") {
       window.sessionStorage.setItem("quickerrand-guest", "1");
-      setIsGuest(true);
+      setRequestedGuest(true);
       return;
     }
     if (window.sessionStorage.getItem("quickerrand-guest") === "1") {
-      setIsGuest(true);
+      setRequestedGuest(true);
       return;
     }
-    setIsGuest(false);
+    setRequestedGuest(false);
   }, [searchParams]);
+
+  useEffect(() => {
+    if (isGuest || (!notificationsOpen && notificationSummaryLoaded.current)) return;
+    let active = true;
+    const requestVersion = ++notificationRequestVersion.current;
+    setNotificationsLoading(true);
+    setNotificationError("");
+    notificationApi.list()
+      .then((result) => {
+        if (active && requestVersion === notificationRequestVersion.current) {
+          setNotifications(result.data);
+          setApiUnreadCount(result.unreadCount);
+          notificationSummaryLoaded.current = true;
+        }
+      })
+      .catch(() => {
+        if (active && requestVersion === notificationRequestVersion.current) setNotificationError("Notifications are unavailable right now.");
+      })
+      .finally(() => {
+        if (active && requestVersion === notificationRequestVersion.current) setNotificationsLoading(false);
+      });
+    return () => { active = false; };
+  }, [isGuest, notificationsOpen]);
 
   function guestHref(href: string) {
     return isGuest ? `${href}?guest=1` : href;
@@ -96,6 +149,38 @@ export function BuyerShell({
         ? `${routes.food}?query=${encodeURIComponent(trimmed)}${isGuest ? "&guest=1" : ""}`
         : guestHref(routes.food),
     );
+  }
+
+  async function markNotificationRead(item: NotificationItem) {
+    notificationRequestVersion.current += 1;
+    const previousNotifications = notifications;
+    const previousUnreadCount = apiUnreadCount;
+    setNotifications((current) => current.map((entry) => entry.id === item.id ? { ...entry, read: true } : entry));
+    if (!item.read && apiUnreadCount !== null) setApiUnreadCount(Math.max(0, apiUnreadCount - 1));
+    try {
+      await notificationApi.markRead(item.id);
+    } catch {
+      setNotifications(previousNotifications);
+      setApiUnreadCount(previousUnreadCount);
+      setNotificationError("Could not update that notification.");
+    }
+    setNotificationsOpen(false);
+    if (item.href) router.push(item.href);
+  }
+
+  async function markAllNotificationsRead() {
+    notificationRequestVersion.current += 1;
+    const previousNotifications = notifications;
+    const previousUnreadCount = apiUnreadCount;
+    setNotifications((current) => current.map((item) => ({ ...item, read: true })));
+    if (apiUnreadCount !== null) setApiUnreadCount(0);
+    try {
+      await notificationApi.markAllRead();
+    } catch {
+      setNotifications(previousNotifications);
+      setApiUnreadCount(previousUnreadCount);
+      setNotificationError("Could not mark all notifications as read.");
+    }
   }
 
   return (
@@ -158,23 +243,26 @@ export function BuyerShell({
               );
             })}
           </nav>}
-          {!isGuest && <div className="ml-auto flex items-center gap-2 lg:ml-0">
-            <Link
-              href={routes.messages}
-              aria-label={
-                unreadCount > 0
-                  ? `Notifications with ${unreadCount} unread item${unreadCount === 1 ? "" : "s"}`
-                  : "Notifications"
-              }
-              className="relative grid size-9 shrink-0 place-items-center rounded-lg border border-border text-text-muted hover:bg-surface-subtle lg:hidden"
+          {!isGuest && <div className="relative ml-auto flex items-center gap-2 lg:ml-0">
+            <button
+              type="button"
+              aria-label={notificationUnreadCount > 0 ? `Notifications with ${notificationUnreadCount} unread item${notificationUnreadCount === 1 ? "" : "s"}` : "Notifications"}
+              aria-expanded={notificationsOpen}
+              aria-controls="buyer-notifications"
+              onClick={() => setNotificationsOpen((open) => !open)}
+              className="relative grid size-9 shrink-0 place-items-center rounded-lg border border-border text-text-muted hover:bg-surface-subtle"
             >
               <Bell className="size-4" aria-hidden="true" />
-              {unreadCount > 0 && (
+              {notificationUnreadCount > 0 && (
                 <span className="absolute -right-1 -top-1 grid min-h-4 min-w-4 place-items-center rounded-full bg-action px-1 text-[9px] font-medium text-on-action">
-                  {unreadCount}
+                  {notificationUnreadCount}
                 </span>
               )}
-            </Link>
+            </button>
+            {notificationsOpen && <section id="buyer-notifications" aria-label="Notifications" className="absolute right-0 top-11 z-40 w-[min(22rem,calc(100vw-2rem))] rounded-card border border-border bg-surface p-3 shadow-card">
+              <div className="flex items-center justify-between gap-3"><h2 className="text-sm font-medium">Notifications</h2><button type="button" onClick={markAllNotificationsRead} disabled={!notifications.some((item) => !item.read)} className="text-xs font-medium text-action disabled:text-text-muted">Mark all read</button></div>
+              {notificationsLoading ? <p className="py-5 text-center text-sm text-text-muted">Loading notifications…</p> : notificationError ? <p role="alert" className="py-4 text-sm text-danger">{notificationError}</p> : notifications.length ? <div className="mt-2 max-h-80 divide-y divide-border overflow-y-auto">{notifications.map((item) => <button key={item.id} type="button" onClick={() => markNotificationRead(item)} className={`w-full px-1 py-3 text-left hover:bg-surface-subtle ${item.read ? "" : "bg-surface-brand-soft/40"}`}><p className="text-sm font-medium">{item.title}</p><p className="mt-0.5 text-xs leading-5 text-text-muted">{item.body}</p><p className="mt-1 text-[11px] text-text-muted">{new Date(item.createdAt).toLocaleString("en-NG", { dateStyle: "medium", timeStyle: "short" })}</p></button>)}</div> : <p className="py-5 text-center text-sm text-text-muted">You are up to date.</p>}
+            </section>}
             {cartCount > 0 && (
               <Link
                 href={routes.cart}
@@ -192,13 +280,22 @@ export function BuyerShell({
             href={routes.profile}
             className="hidden items-center gap-2 border-l border-border pl-4 xl:flex"
           >
-            <Image
-              src={displayAvatar}
-              alt=""
-              width={36}
-              height={36}
-              className="size-9 rounded-full object-cover"
-            />
+            {displayAvatar ? (
+              <Image
+                src={displayAvatar}
+                alt=""
+                width={36}
+                height={36}
+                className="size-9 rounded-full object-cover"
+              />
+            ) : (
+              <span
+                aria-hidden="true"
+                className="grid size-9 place-items-center rounded-full bg-surface-brand-soft text-xs font-semibold text-action"
+              >
+                {displayName.slice(0, 1).toUpperCase()}
+              </span>
+            )}
             <span className="text-sm">{displayName}</span>
           </Link>}
         </div>

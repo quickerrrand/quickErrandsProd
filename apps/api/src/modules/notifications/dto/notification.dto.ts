@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
-import { IsNotEmpty, IsOptional, IsString, IsUrl } from "class-validator";
+import { IsInt, IsNotEmpty, IsOptional, IsString, IsUrl, Max, Min } from "class-validator";
+import { Type } from "class-transformer";
 
 export class SubscribePushDto {
   @ApiProperty({ description: "Browser Web Push subscription endpoint URL" })
@@ -58,4 +59,13 @@ export class SendNotificationDto {
   @ApiPropertyOptional({ description: "Optional metadata payload" })
   @IsOptional()
   data?: Record<string, any>;
+}
+
+export class ListNotificationsDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit?: number = 30;
 }

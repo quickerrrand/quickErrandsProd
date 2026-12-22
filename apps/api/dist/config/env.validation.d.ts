@@ -40,5 +40,6 @@ export declare class EnvironmentVariables {
     TERMII_API_KEY: string;
     TERMII_SENDER_ID: string;
     TERMII_BASE_URL: string;
+    CORS_ORIGIN?: string;
 }
 export declare function validateConfig(config: Record<string, unknown>): EnvironmentVariables;

@@ -13,6 +13,7 @@ import {
   vendorApi,
   mapBackendOrderToVendorOrder,
   mapBackendCatalogItemToVendorProduct,
+  type BackendVendorDto,
 } from "@/lib/api/vendor.api";
 import type {
   VendorBusiness,
@@ -108,6 +109,141 @@ function capabilities(type: VendorBusinessType): VendorCapabilities {
         workflow: "laundry",
       };
   }
+}
+
+function businessTypeFor(category: string): VendorBusinessType {
+  switch (category) {
+    case "FOOD_AND_DRINKS":
+      return "food";
+    case "PHARMACY":
+      return "pharmacy";
+    case "COOKING_GAS":
+      return "gas";
+    case "GROCERIES_AND_SHOPS":
+    default:
+      return "grocery";
+  }
+}
+
+function mapBackendHours(vendor: BackendVendorDto, fallback: VendorBusiness["hours"]) {
+  if (!vendor.hours?.length) return fallback.map((hour) => ({ ...hour }));
+  return days.map((day, index) => {
+    // Backend uses Sunday = 0 while the workspace starts at Monday.
+    const backendDay = (index + 1) % 7;
+    const source = vendor.hours?.find((hour) => hour.dayOfWeek === backendDay);
+    return {
+      day,
+      enabled: source ? !source.isClosed : false,
+      open: source?.openTime?.slice(0, 5) || "08:00",
+      close: source?.closeTime?.slice(0, 5) || "20:00",
+    };
+  });
+}
+
+export function mapOwnedVendor(vendor: BackendVendorDto): VendorBusiness {
+  const type = businessTypeFor(vendor.category);
+  return {
+    id: vendor.id,
+    type,
+    status: vendor.isOpen ? "Open" : "Closed",
+    categories: [],
+    products: [],
+    hours: mapBackendHours(vendor, days.map((day) => ({ day, enabled: false, open: "08:00", close: "20:00" }))),
+    capabilities: capabilities(type),
+    settings: {
+      profile: {
+        name: vendor.name,
+        category: vendor.category.replaceAll("_", " "),
+        description: vendor.description || "",
+        address: vendor.addressText,
+        phone: vendor.phone,
+        email: "",
+        logo: vendor.logoUrl || "/brand/quickerrand-icon.png",
+        banner: vendor.bannerUrl || "/brand/quickerrand-icon.png",
+      },
+      verification: vendor.isVerified ? "verified" : "pending",
+      documents: [],
+      settlement: {
+        bank: "",
+        accountName: "",
+        last4: "",
+        cadence: "Weekly",
+        status: "not connected",
+      },
+      staff: [],
+      notifications: {
+        orders: false,
+        inquiries: false,
+        messages: false,
+        cancellations: false,
+        settlements: false,
+      },
+      service: {
+        pickup: false,
+        delivery: false,
+        inquiries: false,
+        handlingNote: "",
+      },
+      security: { twoFactor: false, loginAlerts: false },
+    },
+  };
+}
+
+function noBusinessWorkspace(templates: VendorBusiness[]): VendorBusiness {
+  const template = templates[0];
+  return {
+    ...template,
+    id: "no-owned-business",
+    status: "Closed",
+    categories: [],
+    products: [],
+    hours: [],
+    capabilities: {
+      ...template.capabilities,
+      supportsCatalog: false,
+      supportsQuotes: false,
+      supportsScheduledOrders: false,
+      supportsRunnerDelivery: false,
+    },
+    settings: {
+      ...template.settings,
+      profile: {
+        ...template.settings.profile,
+        name: "No business registered",
+        category: "Vendor workspace",
+        description: "Register a business to begin receiving orders and managing operations.",
+        address: "",
+        phone: "",
+        email: "",
+        logo: "/brand/quickerrand-icon.png",
+        banner: "/brand/quickerrand-icon.png",
+      },
+      verification: "pending",
+      documents: [],
+      staff: [],
+      settlement: {
+        bank: "",
+        accountName: "",
+        last4: "",
+        cadence: "Weekly",
+        status: "not connected",
+      },
+      notifications: {
+        orders: false,
+        inquiries: false,
+        messages: false,
+        cancellations: false,
+        settlements: false,
+      },
+      service: {
+        pickup: false,
+        delivery: false,
+        inquiries: false,
+        handlingNote: "",
+      },
+      security: { twoFactor: false, loginAlerts: false },
+    },
+  };
 }
 
 function permissionsFor(role: VendorRole) {
@@ -770,6 +906,7 @@ let vendorSessionState = initialState;
 
 export type VendorWorkspaceAction =
   | { type: "SELECT_BUSINESS"; id: string }
+  | { type: "HYDRATE_OWNER_BUSINESSES"; businesses: VendorBusiness[] }
   | { type: "SET_ACTIVE_ROLE"; role: VendorRole }
   | { type: "MARK_NOTIFICATION_READ"; notificationId: string }
   | { type: "MARK_ALL_NOTIFICATIONS_READ"; businessId: string }
@@ -889,6 +1026,25 @@ export function vendorWorkspaceReducer(
   action: VendorWorkspaceAction,
 ): VendorWorkspaceState {
   switch (action.type) {
+    case "HYDRATE_OWNER_BUSINESSES": {
+      const businesses = action.businesses.length
+        ? action.businesses
+        : [noBusinessWorkspace(initialState.businesses)];
+      const businessIds = new Set(businesses.map((business) => business.id));
+      const selectedBusinessId = businessIds.has(state.selectedBusinessId)
+        ? state.selectedBusinessId
+        : businesses[0].id;
+      return {
+        ...state,
+        selectedBusinessId,
+        businesses,
+        // Do not carry fixture data into an authenticated owner's workspace.
+        orders: state.orders.filter((order) => businessIds.has(order.businessId)),
+        inquiries: state.inquiries.filter((inquiry) => businessIds.has(inquiry.businessId)),
+        settlements: state.settlements.filter((settlement) => businessIds.has(settlement.businessId)),
+        notifications: state.notifications.filter((notification) => businessIds.has(notification.businessId)),
+      };
+    }
     case "SELECT_BUSINESS":
       return state.businesses.some((business) => business.id === action.id)
         ? { ...state, selectedBusinessId: action.id }
@@ -1199,6 +1355,11 @@ interface VendorWorkspaceContextValue {
     orderId: string,
     status: VendorOrder["status"],
   ) => Promise<void> | void;
+  requestPriceRevision: (
+    orderId: string,
+    revisedTotalMinor: number,
+    reason: string,
+  ) => Promise<void> | void;
   sendQuote: (inquiryId: string, quote: VendorQuote) => void;
   setStoreStatus: (status: VendorStoreStatus) => void;
   saveHours: (hours: VendorBusiness["hours"]) => void;
@@ -1257,6 +1418,26 @@ function getEffectiveVendorId(businessId: string): string | null {
 
 export function VendorWorkspaceProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(sessionReducer, vendorSessionState);
+
+  useEffect(() => {
+    let cancelled = false;
+    vendorApi
+      .listMyVendors()
+      .then((vendors) => {
+        if (!cancelled) {
+          dispatch({
+            type: "HYDRATE_OWNER_BUSINESSES",
+            businesses: vendors.map(mapOwnedVendor),
+          });
+        }
+      })
+      .catch(() => {
+        // The approved workspace remains usable against mock data until the API is available.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -1416,9 +1597,10 @@ export function VendorWorkspaceProvider({ children }: { children: ReactNode }) {
           status,
         }),
       transitionOrder: async (orderId, status) => {
-        dispatch({ type: "ORDER_TRANSITION", orderId, status });
         const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId);
         if (isUuid) {
+          const vendorId = getEffectiveVendorId(business.id);
+          if (!vendorId) return;
           let backendStatus = "PREPARING";
           if (status === "Preparing") backendStatus = "PREPARING";
           else if (status === "Packing") backendStatus = "PACKING";
@@ -1427,14 +1609,37 @@ export function VendorWorkspaceProvider({ children }: { children: ReactNode }) {
           else if (status === "Cancelled") backendStatus = "CANCELLED";
           else if (status === "Completed") backendStatus = "DELIVERED";
           else if (status === "Awaiting buyer payment") backendStatus = "PAYMENT_REQUIRED";
-          else if (status === "Price revision requested") backendStatus = "PRICE_REVISION_REQUESTED";
-
-          try {
-            await vendorApi.updateOrderStatus(orderId, backendStatus);
-          } catch (err) {
-            console.warn("Live order transition warning:", err);
+          else if (status === "Price revision requested") {
+            throw new Error("Use requestPriceRevision for live orders.");
           }
+
+          await vendorApi.updateOrderStatus(vendorId, orderId, backendStatus);
+          dispatch({ type: "ORDER_TRANSITION", orderId, status });
+          return;
         }
+        dispatch({ type: "ORDER_TRANSITION", orderId, status });
+      },
+      requestPriceRevision: async (orderId, revisedTotalMinor, reason) => {
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId);
+        if (!isUuid) {
+          dispatch({
+            type: "ORDER_TRANSITION",
+            orderId,
+            status: "Price revision requested",
+          });
+          return;
+        }
+        const vendorId = getEffectiveVendorId(business.id);
+        if (!vendorId) throw new Error("This business is not available for live order updates.");
+        await vendorApi.reviseOrderPrice(vendorId, orderId, {
+          revisedTotalKobo: revisedTotalMinor,
+          reason,
+        });
+        dispatch({
+          type: "ORDER_TRANSITION",
+          orderId,
+          status: "Price revision requested",
+        });
       },
       sendQuote: (inquiryId, quote) =>
         dispatch({ type: "SEND_QUOTE", inquiryId, quote }),

@@ -1,12 +1,13 @@
-import { Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { Repository } from "typeorm";
+import { EntityManager, Repository } from "typeorm";
 import { AuditLog } from "./entities/audit-log.entity";
 import { Campus } from "../campus/entities/campus.entity";
 import { Vendor } from "../vendors/entities/vendor.entity";
 import { RunnerProfile, RunnerStatus } from "../runners/entities/runner-profile.entity";
 import { RunnerPresence } from "../runners/entities/runner-presence.entity";
 import { Order, OrderStatus } from "../orders/entities/order.entity";
+import { StorageService } from "../../common/storage/storage.service";
 
 export interface DashboardStats {
   campusesCount: number;
@@ -33,6 +34,7 @@ export class AdminService {
     private readonly presenceRepo: Repository<RunnerPresence>,
     @InjectRepository(Order)
     private readonly orderRepo: Repository<Order>,
+    private readonly storageService: StorageService,
   ) {}
 
   async recordAuditLog(entry: {
@@ -99,6 +101,132 @@ export class AdminService {
       relations: ["account"],
       order: { createdAt: "ASC" },
     });
+  }
+
+  async setRunnerStatus(
+    adminId: string,
+    runnerId: string,
+    status: RunnerStatus,
+    reason?: string,
+  ): Promise<RunnerProfile> {
+    if ((status === RunnerStatus.REJECTED || status === RunnerStatus.SUSPENDED) && !reason?.trim()) {
+      throw new BadRequestException("A nonempty reason is required when rejecting or suspending a runner");
+    }
+
+    return this.runnerRepo.manager.transaction((manager) =>
+      this.updateRunnerStatusInTransaction(manager, adminId, runnerId, status, reason),
+    );
+  }
+
+  async setRunnerGasEligibility(
+    adminId: string,
+    runnerId: string,
+    isEligible: boolean,
+    reason: string,
+  ): Promise<RunnerProfile> {
+    if (!reason?.trim()) {
+      throw new BadRequestException("A nonempty reason is required to change gas eligibility");
+    }
+    return this.runnerRepo.manager.transaction((manager) =>
+      this.updateRunnerGasEligibilityInTransaction(manager, adminId, runnerId, isEligible, reason),
+    );
+  }
+
+  async getRunnerIdentityDocumentDownload(adminId: string, runnerId: string): Promise<{ downloadUrl: string; expiresInSeconds: number }> {
+    const runner = await this.findRunner(runnerId);
+    if (!runner.studentIdUrl?.startsWith("runners/")) {
+      throw new BadRequestException("The runner identity document is not available for secure download");
+    }
+    const downloadUrl = await this.storageService.getPresignedDownloadUrl(runner.studentIdUrl, 300);
+    await this.recordAuditLog({
+      actorId: adminId,
+      actorRole: "SUPER_ADMIN",
+      action: "RUNNER_IDENTITY_DOCUMENT_DOWNLOAD",
+      resourceType: "RUNNER",
+      resourceId: runner.id,
+      beforeState: { identityDocumentAccessed: false },
+      afterState: { identityDocumentAccessed: true, expiresInSeconds: 300 },
+    });
+    return { downloadUrl, expiresInSeconds: 300 };
+  }
+
+  private async findRunner(runnerId: string, manager?: EntityManager): Promise<RunnerProfile> {
+    const runner = await (manager
+      ? manager.findOne(RunnerProfile, { where: [{ id: runnerId }, { accountId: runnerId }] })
+      : this.runnerRepo.findOne({ where: [{ id: runnerId }, { accountId: runnerId }] }));
+    if (!runner) {
+      throw new NotFoundException(`Runner ${runnerId} not found`);
+    }
+    return runner;
+  }
+
+  private runnerState(runner: RunnerProfile): Record<string, unknown> {
+    return {
+      status: runner.status,
+      isVerified: runner.isVerified,
+      isGasEligible: runner.isGasEligible,
+      gasEligibilityApprovedBy: runner.gasEligibilityApprovedBy,
+      gasEligibilityApprovedAt: runner.gasEligibilityApprovedAt,
+    };
+  }
+
+  private async updateRunnerStatusInTransaction(
+    manager: EntityManager,
+    adminId: string,
+    runnerId: string,
+    status: RunnerStatus,
+    reason?: string,
+  ): Promise<RunnerProfile> {
+    const runner = await this.findRunner(runnerId, manager);
+    const beforeState = this.runnerState(runner);
+    runner.status = status;
+    runner.isVerified = status === RunnerStatus.APPROVED;
+    if (status === RunnerStatus.REJECTED || status === RunnerStatus.SUSPENDED) {
+      runner.isGasEligible = false;
+      runner.gasEligibilityApprovedBy = undefined;
+      runner.gasEligibilityApprovedAt = undefined;
+    }
+    const saved = await manager.save(RunnerProfile, runner);
+    const audit = manager.create(AuditLog, {
+      actorId: adminId,
+      actorRole: "SUPER_ADMIN",
+      action: `RUNNER_STATUS_${status}`,
+      resourceType: "RUNNER",
+      resourceId: saved.id,
+      beforeState,
+      afterState: { ...this.runnerState(saved), reason: reason?.trim() },
+    });
+    await manager.save(AuditLog, audit);
+    return saved;
+  }
+
+  private async updateRunnerGasEligibilityInTransaction(
+    manager: EntityManager,
+    adminId: string,
+    runnerId: string,
+    isEligible: boolean,
+    reason: string,
+  ): Promise<RunnerProfile> {
+    const runner = await this.findRunner(runnerId, manager);
+    if (isEligible && (runner.status !== RunnerStatus.APPROVED || !runner.isVerified)) {
+      throw new BadRequestException("Only approved and verified runners may be granted gas eligibility");
+    }
+    const beforeState = this.runnerState(runner);
+    runner.isGasEligible = isEligible;
+    runner.gasEligibilityApprovedBy = isEligible ? adminId : undefined;
+    runner.gasEligibilityApprovedAt = isEligible ? new Date() : undefined;
+    const saved = await manager.save(RunnerProfile, runner);
+    const audit = manager.create(AuditLog, {
+      actorId: adminId,
+      actorRole: "SUPER_ADMIN",
+      action: isEligible ? "RUNNER_GAS_ELIGIBILITY_GRANTED" : "RUNNER_GAS_ELIGIBILITY_REVOKED",
+      resourceType: "RUNNER",
+      resourceId: saved.id,
+      beforeState,
+      afterState: { ...this.runnerState(saved), reason: reason.trim() },
+    });
+    await manager.save(AuditLog, audit);
+    return saved;
   }
 
   async listPendingVendors(): Promise<Vendor[]> {

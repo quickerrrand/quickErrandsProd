@@ -188,6 +188,11 @@ export interface CreateVendorApplicationDto {
 }
 
 export const vendorApi = {
+  /** Returns only businesses owned by the authenticated vendor account. */
+  async listMyVendors(): Promise<BackendVendorDto[]> {
+    return apiClient<BackendVendorDto[]>("/vendors/mine");
+  },
+
   async listVendors(campusId: string): Promise<BackendVendorDto[]> {
     return apiClient<BackendVendorDto[]>(`/campuses/${campusId}/vendors`);
   },
@@ -244,8 +249,8 @@ export const vendorApi = {
     return apiClient<import("./order.api").BackendOrderDto[]>(`/vendors/${vendorId}/orders`);
   },
 
-  async updateOrderStatus(orderId: string, status: string, cancelReason?: string): Promise<any> {
-    return apiClient<any>(`/orders/${orderId}/status`, {
+  async updateOrderStatus(vendorId: string, orderId: string, status: string, cancelReason?: string): Promise<any> {
+    return apiClient<any>(`/vendors/${vendorId}/orders/${orderId}/status`, {
       method: "PATCH",
       body: JSON.stringify({ status, cancelReason }),
     });

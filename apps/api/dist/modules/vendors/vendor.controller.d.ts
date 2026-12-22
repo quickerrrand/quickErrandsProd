@@ -6,6 +6,7 @@ export declare class VendorController {
     private readonly vendorService;
     constructor(vendorService: VendorService);
     listVendors(campusId: string, category?: VendorCategory, search?: string): Promise<Vendor[]>;
+    listMyVendors(ownerId: string): Promise<Vendor[]>;
     getVendorById(id: string): Promise<Vendor & {
         isOpenNow: boolean;
     }>;

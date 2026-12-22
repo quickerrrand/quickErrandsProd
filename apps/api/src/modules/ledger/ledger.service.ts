@@ -2,10 +2,16 @@ import {
   Injectable,
   InternalServerErrorException,
   NotFoundException,
+  ForbiddenException,
   Logger,
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository, DataSource } from "typeorm";
+import { EntityManager } from "typeorm";
+import { Order } from "../orders/entities/order.entity";
+import { PaymentIntent, PaymentStatus } from "../orders/entities/payment-intent.entity";
+import { Vendor } from "../vendors/entities/vendor.entity";
+import { RunnerProfile } from "../runners/entities/runner-profile.entity";
 import {
   LedgerAccount,
   LedgerAccountType,
@@ -40,6 +46,12 @@ export class LedgerService {
     private readonly transactionRepo: Repository<JournalTransaction>,
     @InjectRepository(JournalPosting)
     private readonly postingRepo: Repository<JournalPosting>,
+    @InjectRepository(Order)
+    private readonly orderRepo: Repository<Order>,
+    @InjectRepository(Vendor)
+    private readonly vendorRepo: Repository<Vendor>,
+    @InjectRepository(RunnerProfile)
+    private readonly runnerRepo: Repository<RunnerProfile>,
     private readonly dataSource: DataSource,
   ) {}
 
@@ -49,19 +61,24 @@ export class LedgerService {
   async getOrCreateAccount(
     accountType: LedgerAccountType,
     ownerId?: string,
+    entityManager?: EntityManager,
   ): Promise<LedgerAccount> {
-    let account = await this.accountRepo.findOne({
+    const accountRepo = entityManager
+      ? entityManager.getRepository(LedgerAccount)
+      : this.accountRepo;
+
+    let account = await accountRepo.findOne({
       where: { accountType, ownerId: ownerId ?? undefined },
     });
 
     if (!account) {
-      account = this.accountRepo.create({
+      account = accountRepo.create({
         accountType,
         ownerId,
         currency: "NGN",
         balanceKobo: 0,
       });
-      account = await this.accountRepo.save(account);
+      account = await accountRepo.save(account);
     }
 
     return account;
@@ -71,8 +88,11 @@ export class LedgerService {
    * Records payment settlement in double-entry ledger.
    * Total Debits must exactly match Total Credits in minor kobo units.
    */
-  async recordOrderPayment(allocation: OrderPaymentAllocation): Promise<JournalTransaction> {
-    return this.dataSource.transaction(async (em) => {
+  async recordOrderPayment(
+    allocation: OrderPaymentAllocation,
+    entityManager?: EntityManager,
+  ): Promise<JournalTransaction> {
+    const recordPayment = async (em: EntityManager): Promise<JournalTransaction> => {
       // 1. Calculate splits in integer Kobo
       const vendorCommissionKobo = allocation.vendorId
         ? Math.round(allocation.subtotalKobo * this.VENDOR_COMMISSION_PERCENT)
@@ -92,13 +112,21 @@ export class LedgerService {
         allocation.serviceFeeKobo + vendorCommissionKobo + platformDeliveryCutKobo;
 
       // 2. Fetch or create the involved accounts
-      const cashAccount = await this.getOrCreateAccount(LedgerAccountType.CASH_GATEWAY_RECEIVABLE);
-      const platformAccount = await this.getOrCreateAccount(LedgerAccountType.PLATFORM_REVENUE);
+      const cashAccount = await this.getOrCreateAccount(
+        LedgerAccountType.CASH_GATEWAY_RECEIVABLE,
+        undefined,
+        em,
+      );
+      const platformAccount = await this.getOrCreateAccount(
+        LedgerAccountType.PLATFORM_REVENUE,
+        undefined,
+        em,
+      );
       const vendorAccount = allocation.vendorId
-        ? await this.getOrCreateAccount(LedgerAccountType.VENDOR_PAYABLE, allocation.vendorId)
+        ? await this.getOrCreateAccount(LedgerAccountType.VENDOR_PAYABLE, allocation.vendorId, em)
         : null;
       const runnerAccount = allocation.runnerId
-        ? await this.getOrCreateAccount(LedgerAccountType.RUNNER_PAYABLE, allocation.runnerId)
+        ? await this.getOrCreateAccount(LedgerAccountType.RUNNER_PAYABLE, allocation.runnerId, em)
         : null;
 
       // 3. Prepare balanced postings
@@ -197,12 +225,128 @@ export class LedgerService {
       );
 
       return savedTx;
-    });
+    };
+
+    return entityManager
+      ? recordPayment(entityManager)
+      : this.dataSource.transaction(recordPayment);
   }
 
   async getAccountBalance(accountId: string): Promise<number> {
     const acc = await this.accountRepo.findOne({ where: { id: accountId } });
     if (!acc) throw new NotFoundException(`Ledger account ${accountId} not found`);
     return acc.balanceKobo;
+  }
+
+  async getBuyerActivity(actorId: string): Promise<{
+    currency: "NGN";
+    activities: Array<{
+      orderId: string;
+      orderNumber: string;
+      amountKobo: number;
+      status: "paid" | "pending" | "failed";
+      occurredAt: Date;
+    }>;
+  }> {
+    const orders = await this.orderRepo.find({
+      where: { buyerId: actorId },
+      relations: ["paymentIntent"],
+      order: { createdAt: "DESC" },
+      take: 30,
+    });
+
+    return {
+      currency: "NGN",
+      activities: orders.map((order) => ({
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        amountKobo: order.paymentIntent?.amountKobo ?? order.totalKobo,
+        status: this.toActivityPaymentStatus(order.paymentIntent?.status),
+        occurredAt: order.paymentIntent?.updatedAt ?? order.createdAt,
+      })),
+    };
+  }
+
+  async getVendorPayableActivity(actorId: string, vendorId: string): Promise<{
+    currency: string;
+    balanceKobo: number;
+    entries: Array<{
+      transactionId: string;
+      referenceId: string;
+      amountKobo: number;
+      occurredAt: Date;
+      description: string;
+    }>;
+  }> {
+    const vendor = await this.vendorRepo.findOne({ where: { id: vendorId } });
+    if (!vendor || vendor.ownerId !== actorId) {
+      // Do not disclose whether a vendor exists or who owns it.
+      throw new ForbiddenException("Forbidden");
+    }
+
+    return this.getPayableActivity(LedgerAccountType.VENDOR_PAYABLE, vendorId);
+  }
+
+  async getRunnerPayableActivity(actorId: string): Promise<{
+    currency: string;
+    balanceKobo: number;
+    entries: Array<{
+      transactionId: string;
+      referenceId: string;
+      amountKobo: number;
+      occurredAt: Date;
+      description: string;
+    }>;
+  }> {
+    const runner = await this.runnerRepo.findOne({ where: { accountId: actorId } });
+    if (!runner) {
+      return { currency: "NGN", balanceKobo: 0, entries: [] };
+    }
+
+    return this.getPayableActivity(LedgerAccountType.RUNNER_PAYABLE, runner.id);
+  }
+
+  private async getPayableActivity(accountType: LedgerAccountType, ownerId: string): Promise<{
+    currency: string;
+    balanceKobo: number;
+    entries: Array<{
+      transactionId: string;
+      referenceId: string;
+      amountKobo: number;
+      occurredAt: Date;
+      description: string;
+    }>;
+  }> {
+    const account = await this.accountRepo.findOne({ where: { accountType, ownerId } });
+    if (!account) {
+      return { currency: "NGN", balanceKobo: 0, entries: [] };
+    }
+
+    const postings = await this.postingRepo.find({
+      where: { accountId: account.id },
+      relations: ["transaction"],
+      order: { createdAt: "DESC" },
+      take: 30,
+    });
+
+    return {
+      currency: account.currency,
+      balanceKobo: account.balanceKobo,
+      entries: postings.map((posting) => ({
+        transactionId: posting.transactionId,
+        referenceId: posting.transaction.referenceId,
+        amountKobo: posting.amountKobo,
+        occurredAt: posting.createdAt,
+        description: posting.transaction.description,
+      })),
+    };
+  }
+
+  private toActivityPaymentStatus(
+    status?: PaymentStatus,
+  ): "paid" | "pending" | "failed" {
+    if (status === PaymentStatus.PAID) return "paid";
+    if (status === PaymentStatus.FAILED) return "failed";
+    return "pending";
   }
 }

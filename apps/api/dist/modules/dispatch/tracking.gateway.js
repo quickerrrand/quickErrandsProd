@@ -17,18 +17,75 @@ exports.TrackingGateway = void 0;
 const websockets_1 = require("@nestjs/websockets");
 const socket_io_1 = require("socket.io");
 const common_1 = require("@nestjs/common");
+const config_1 = require("@nestjs/config");
+const jwt_1 = require("@nestjs/jwt");
+const typeorm_1 = require("@nestjs/typeorm");
+const typeorm_2 = require("typeorm");
+const account_entity_1 = require("../auth/entities/account.entity");
+const account_role_entity_1 = require("../auth/entities/account-role.entity");
+const order_entity_1 = require("../orders/entities/order.entity");
+const vendor_entity_1 = require("../vendors/entities/vendor.entity");
+const fulfillment_job_entity_1 = require("./entities/fulfillment-job.entity");
+const runner_assignment_entity_1 = require("./entities/runner-assignment.entity");
+const runner_service_1 = require("../runners/runner.service");
 let TrackingGateway = TrackingGateway_1 = class TrackingGateway {
+    jwtService;
+    configService;
+    accountRepo;
+    orderRepo;
+    vendorRepo;
+    jobRepo;
+    assignmentRepo;
+    runnerService;
     server;
     logger = new common_1.Logger(TrackingGateway_1.name);
-    handleConnection(client) {
-        this.logger.debug(`Tracking client connected: ${client.id}`);
+    constructor(jwtService, configService, accountRepo, orderRepo, vendorRepo, jobRepo, assignmentRepo, runnerService) {
+        this.jwtService = jwtService;
+        this.configService = configService;
+        this.accountRepo = accountRepo;
+        this.orderRepo = orderRepo;
+        this.vendorRepo = vendorRepo;
+        this.jobRepo = jobRepo;
+        this.assignmentRepo = assignmentRepo;
+        this.runnerService = runnerService;
+    }
+    async handleConnection(client) {
+        const token = client.handshake.auth?.token;
+        if (typeof token !== "string" || !token) {
+            client.emit("error", { message: "Authentication is required for tracking" });
+            client.disconnect(true);
+            return;
+        }
+        try {
+            const payload = await this.jwtService.verifyAsync(token, {
+                secret: this.configService.get("JWT_SECRET"),
+            });
+            const account = await this.accountRepo.findOne({
+                where: { id: payload.sub },
+                relations: ["roles"],
+            });
+            if (!account?.isActive)
+                throw new Error("Inactive account");
+            client.data.actor = {
+                id: account.id,
+                roles: account.roles?.map((role) => role.role) || [],
+            };
+            this.logger.debug(`Authenticated tracking client connected: ${client.id}`);
+        }
+        catch {
+            client.emit("error", { message: "Tracking session is invalid" });
+            client.disconnect(true);
+        }
     }
     handleDisconnect(client) {
         this.logger.debug(`Tracking client disconnected: ${client.id}`);
     }
-    handleJoinOrder(client, data) {
+    async handleJoinOrder(client, data) {
         if (!data?.orderId) {
             return { event: "error", message: "orderId is required" };
+        }
+        if (!(await this.canAccessOrder(client, data.orderId))) {
+            return { event: "error", message: "You are not allowed to track this order" };
         }
         const room = `order:${data.orderId}`;
         client.join(room);
@@ -44,9 +101,14 @@ let TrackingGateway = TrackingGateway_1 = class TrackingGateway {
         this.logger.log(`Client ${client.id} left tracking room: ${room}`);
         return { event: "left_order_tracking", room };
     }
-    handleJoinRunner(client, data) {
+    async handleJoinRunner(client, data) {
         if (!data?.runnerId) {
             return { event: "error", message: "runnerId is required" };
+        }
+        const actor = this.getActor(client);
+        const runner = actor ? await this.runnerService.getProfileById(data.runnerId) : null;
+        if (!runner || runner.accountId !== actor?.id) {
+            return { event: "error", message: "You are not allowed to access this runner channel" };
         }
         const room = `runner:${data.runnerId}`;
         client.join(room);
@@ -66,14 +128,21 @@ let TrackingGateway = TrackingGateway_1 = class TrackingGateway {
         if (!data?.userId) {
             return { event: "error", message: "userId is required" };
         }
+        const actor = this.getActor(client);
+        if (!actor || actor.id !== data.userId) {
+            return { event: "error", message: "You are not allowed to access this user channel" };
+        }
         const room = `user:${data.userId}`;
         client.join(room);
         this.logger.log(`User ${client.id} joined channel: ${room}`);
         return { event: "joined_user_channel", room };
     }
-    handleLocationUpdate(client, data) {
+    async handleLocationUpdate(client, data) {
         if (!data?.orderId || typeof data.latitude !== "number" || typeof data.longitude !== "number") {
             return { event: "error", message: "Invalid location update payload" };
+        }
+        if (!(await this.isAssignedRunner(client, data.orderId))) {
+            return { event: "error", message: "Only the assigned runner may share this location" };
         }
         const room = `order:${data.orderId}`;
         const payload = {
@@ -131,6 +200,43 @@ let TrackingGateway = TrackingGateway_1 = class TrackingGateway {
             timestamp: new Date().toISOString(),
         });
     }
+    getActor(client) {
+        const actor = client.data.actor;
+        return actor?.id && Array.isArray(actor.roles) ? actor : null;
+    }
+    async canAccessOrder(client, orderId) {
+        const actor = this.getActor(client);
+        if (!actor)
+            return false;
+        if (actor.roles.includes(account_role_entity_1.AccountRoleType.SUPER_ADMIN))
+            return true;
+        const order = await this.orderRepo.findOne({ where: { id: orderId } });
+        if (!order)
+            return false;
+        if (order.buyerId === actor.id)
+            return true;
+        if (order.vendorId) {
+            const vendor = await this.vendorRepo.findOne({ where: { id: order.vendorId } });
+            if (vendor?.ownerId === actor.id)
+                return true;
+        }
+        return this.isAssignedRunner(client, orderId);
+    }
+    async isAssignedRunner(client, orderId) {
+        const actor = this.getActor(client);
+        if (!actor)
+            return false;
+        const job = await this.jobRepo.findOne({ where: { orderId } });
+        if (!job)
+            return false;
+        const assignment = await this.assignmentRepo.findOne({
+            where: { jobId: job.id, status: runner_assignment_entity_1.AssignmentStatus.ACCEPTED },
+        });
+        if (!assignment)
+            return false;
+        const runner = await this.runnerService.getProfileById(assignment.runnerId);
+        return runner?.accountId === actor.id;
+    }
 };
 exports.TrackingGateway = TrackingGateway;
 __decorate([
@@ -143,7 +249,7 @@ __decorate([
     __param(1, (0, websockets_1.MessageBody)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [socket_io_1.Socket, Object]),
-    __metadata("design:returntype", void 0)
+    __metadata("design:returntype", Promise)
 ], TrackingGateway.prototype, "handleJoinOrder", null);
 __decorate([
     (0, websockets_1.SubscribeMessage)("leave_order_tracking"),
@@ -159,7 +265,7 @@ __decorate([
     __param(1, (0, websockets_1.MessageBody)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [socket_io_1.Socket, Object]),
-    __metadata("design:returntype", void 0)
+    __metadata("design:returntype", Promise)
 ], TrackingGateway.prototype, "handleJoinRunner", null);
 __decorate([
     (0, websockets_1.SubscribeMessage)("leave_runner_channel"),
@@ -183,12 +289,24 @@ __decorate([
     __param(1, (0, websockets_1.MessageBody)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [socket_io_1.Socket, Object]),
-    __metadata("design:returntype", void 0)
+    __metadata("design:returntype", Promise)
 ], TrackingGateway.prototype, "handleLocationUpdate", null);
 exports.TrackingGateway = TrackingGateway = TrackingGateway_1 = __decorate([
     (0, websockets_1.WebSocketGateway)({
-        cors: { origin: "*" },
         namespace: "/tracking",
-    })
+    }),
+    __param(2, (0, typeorm_1.InjectRepository)(account_entity_1.Account)),
+    __param(3, (0, typeorm_1.InjectRepository)(order_entity_1.Order)),
+    __param(4, (0, typeorm_1.InjectRepository)(vendor_entity_1.Vendor)),
+    __param(5, (0, typeorm_1.InjectRepository)(fulfillment_job_entity_1.FulfillmentJob)),
+    __param(6, (0, typeorm_1.InjectRepository)(runner_assignment_entity_1.RunnerAssignment)),
+    __metadata("design:paramtypes", [jwt_1.JwtService,
+        config_1.ConfigService,
+        typeorm_2.Repository,
+        typeorm_2.Repository,
+        typeorm_2.Repository,
+        typeorm_2.Repository,
+        typeorm_2.Repository,
+        runner_service_1.RunnerService])
 ], TrackingGateway);
 //# sourceMappingURL=tracking.gateway.js.map

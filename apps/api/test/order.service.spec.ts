@@ -105,6 +105,14 @@ describe("OrderService (Hybrid Checkout, Concurrency & Lifecycle)", () => {
   });
 
   describe("calculateOrderQuote", () => {
+    it("blocks pharmacy checkout until compliance approval is enabled", async () => {
+      (campusRepo.findOne as any).mockResolvedValue({ id: "campus-1", isActive: true });
+      (vendorRepo.findOne as any).mockResolvedValue({ id: "pharmacy-1", category: "PHARMACY", isOpen: true });
+
+      await expect(orderService.calculateOrderQuote("buyer-1", {
+        campusId: "campus-1", vendorId: "wellcare", items: [{ name: "Wellness item", quantity: 1 }],
+      } as any)).rejects.toThrow(ForbiddenException);
+    });
     it("determines EXPRESS checkout mode for eligible Food & Drinks vendor with autoAcceptOrders enabled", async () => {
       (campusRepo.findOne as any).mockResolvedValue({ id: "campus-1", isActive: true });
       (vendorRepo.findOne as any).mockResolvedValue({
@@ -401,6 +409,79 @@ describe("OrderService (Hybrid Checkout, Concurrency & Lifecycle)", () => {
       expect(result.order.status).toBe(OrderStatus.CONFIRMED);
       expect(result.paymentIntent.status).toBe(PaymentStatus.PAID);
       expect(result.paymentIntent.simulationMode).toBe(true);
+    });
+  });
+
+  describe("buyer cancellation and vendor-scoped status updates", () => {
+    it("allows an eligible buyer cancellation and releases active reservations", async () => {
+      const order = {
+        id: "order-1",
+        buyerId: "buyer-1",
+        status: OrderStatus.AWAITING_PAYMENT,
+      } as Order;
+      (mockEntityManager.findOne as any).mockResolvedValue(order);
+      (mockEntityManager.find as any).mockResolvedValue([]);
+
+      const cancelled = await orderService.cancelOrderByBuyer(
+        "buyer-1",
+        "order-1",
+        "Changed plans",
+      );
+
+      expect(cancelled.status).toBe(OrderStatus.CANCELLED);
+      expect(cancelled.cancelReason).toBe("Changed plans");
+      expect(mockEntityManager.save).toHaveBeenCalledWith(order);
+    });
+
+    it("does not mutate an ineligible buyer cancellation", async () => {
+      (mockEntityManager.findOne as any).mockResolvedValue({
+        id: "order-1",
+        buyerId: "buyer-1",
+        status: OrderStatus.CONFIRMED,
+      });
+
+      await expect(
+        orderService.cancelOrderByBuyer("buyer-1", "order-1"),
+      ).rejects.toThrow(ConflictException);
+      expect(mockEntityManager.save).not.toHaveBeenCalled();
+    });
+
+    it("rejects a vendor status change for a different owner", async () => {
+      (orderRepo.findOne as any).mockResolvedValue({
+        id: "order-1",
+        vendorId: "vendor-1",
+        status: OrderStatus.CONFIRMED,
+        vendor: { ownerId: "owner-1", slug: "vendor-one" },
+      });
+
+      await expect(
+        orderService.updateVendorOrderStatus(
+          "owner-2",
+          "vendor-1",
+          "order-1",
+          OrderStatus.PREPARING,
+        ),
+      ).rejects.toThrow(ForbiddenException);
+      expect(orderRepo.save).not.toHaveBeenCalled();
+    });
+
+    it("requires an awaiting vendor confirmation to enter payment required", async () => {
+      (orderRepo.findOne as any).mockResolvedValue({
+        id: "order-1",
+        vendorId: "vendor-1",
+        status: OrderStatus.AWAITING_VENDOR_CONFIRMATION,
+        vendor: { ownerId: "owner-1", slug: "vendor-one" },
+      });
+
+      await expect(
+        orderService.updateVendorOrderStatus(
+          "owner-1",
+          "vendor-1",
+          "order-1",
+          OrderStatus.AWAITING_PAYMENT,
+        ),
+      ).rejects.toThrow(BadRequestException);
+      expect(orderRepo.save).not.toHaveBeenCalled();
     });
   });
 

@@ -5,7 +5,7 @@ import { RunnerPresence } from "./entities/runner-presence.entity";
 import { Campus } from "../campus/entities/campus.entity";
 import { AccountRole } from "../auth/entities/account-role.entity";
 import { RunnerService } from "./runner.service";
-import { RunnerController, AdminRunnerController } from "./runner.controller";
+import { RunnerController } from "./runner.controller";
 
 @Module({
   imports: [
@@ -16,7 +16,7 @@ import { RunnerController, AdminRunnerController } from "./runner.controller";
       AccountRole,
     ]),
   ],
-  controllers: [RunnerController, AdminRunnerController],
+  controllers: [RunnerController],
   providers: [RunnerService],
   exports: [RunnerService],
 })

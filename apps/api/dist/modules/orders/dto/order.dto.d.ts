@@ -69,3 +69,6 @@ export declare class UpdateOrderStatusDto {
     status: OrderStatus;
     cancelReason?: string;
 }
+export declare class CancelOrderDto {
+    cancelReason?: string;
+}

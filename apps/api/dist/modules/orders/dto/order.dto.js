@@ -9,7 +9,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.UpdateOrderStatusDto = exports.ConfirmPriceRevisionDto = exports.RevisePriceDto = exports.OrderQuoteResponseDto = exports.OrderQuoteRequestDto = exports.CreateOrderDto = exports.OrderItemRequestDto = exports.OrderItemOptionDto = void 0;
+exports.CancelOrderDto = exports.UpdateOrderStatusDto = exports.ConfirmPriceRevisionDto = exports.RevisePriceDto = exports.OrderQuoteResponseDto = exports.OrderQuoteRequestDto = exports.CreateOrderDto = exports.OrderItemRequestDto = exports.OrderItemOptionDto = void 0;
 const class_validator_1 = require("class-validator");
 const class_transformer_1 = require("class-transformer");
 const swagger_1 = require("@nestjs/swagger");
@@ -390,4 +390,14 @@ __decorate([
     (0, class_validator_1.IsOptional)(),
     __metadata("design:type", String)
 ], UpdateOrderStatusDto.prototype, "cancelReason", void 0);
+class CancelOrderDto {
+    cancelReason;
+}
+exports.CancelOrderDto = CancelOrderDto;
+__decorate([
+    (0, swagger_1.ApiPropertyOptional)({ example: "I no longer need this order" }),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsOptional)(),
+    __metadata("design:type", String)
+], CancelOrderDto.prototype, "cancelReason", void 0);
 //# sourceMappingURL=order.dto.js.map

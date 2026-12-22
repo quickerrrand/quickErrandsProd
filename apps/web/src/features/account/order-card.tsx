@@ -20,6 +20,8 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { StatusPill } from "@/components/ui/status-pill";
 import { useBuyerDemo } from "@/features/buyer-state/buyer-demo-provider";
+import { ApiError } from "@/lib/api/api-client";
+import { orderApi } from "@/lib/api/order.api";
 import { formatLagosDate, formatNaira } from "@/lib/buyer/format";
 import type { BuyerService, DemoOrder } from "@/lib/buyer/types";
 import { routes } from "@/lib/routes";
@@ -56,9 +58,19 @@ const services: Record<
   },
 };
 
-export function OrderCard({ order }: { order: DemoOrder }) {
+const isBackendOrder = (id: string) =>
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+
+function mutationErrorNotice(error: unknown) {
+  return error instanceof ApiError && error.status === 409
+    ? "This request can no longer be cancelled."
+    : "Couldn’t cancel this request. Try again.";
+}
+
+export function OrderCard({ order, onOrderChanged }: { order: DemoOrder; onOrderChanged?: () => Promise<void> | void }) {
   const { cancelOrder } = useBuyerDemo();
   const [notice, setNotice] = useState("");
+  const [isCancelling, setIsCancelling] = useState(false);
   const service = services[order.service];
   const ServiceIcon = service.icon;
   const canCancel = order.status === "active" || order.status === "scheduled";
@@ -206,14 +218,26 @@ export function OrderCard({ order }: { order: DemoOrder }) {
           <Button
             variant="ghost"
             className="min-h-10 px-2 text-[12px] text-danger lg:min-h-9 lg:px-3 lg:text-sm"
-            onClick={() => {
-              cancelOrder(order.id);
-              setNotice(
-                `${order.title} cancelled. Any applicable original-method refund is processing.`,
-              );
+            disabled={isCancelling}
+            onClick={async () => {
+              if (!isBackendOrder(order.id)) {
+                cancelOrder(order.id);
+                setNotice(`${order.title} cancelled. Any applicable original-method refund is processing.`);
+                return;
+              }
+              setIsCancelling(true);
+              try {
+                await orderApi.cancelOrder(order.id);
+                await onOrderChanged?.();
+                setNotice("Cancellation recorded.");
+              } catch (error) {
+                setNotice(mutationErrorNotice(error));
+              } finally {
+                setIsCancelling(false);
+              }
             }}
           >
-            Cancel
+            {isCancelling ? "Cancelling..." : "Cancel"}
           </Button>
         )}
         <Link

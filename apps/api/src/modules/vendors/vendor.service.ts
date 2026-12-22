@@ -4,7 +4,7 @@ import {
   BadRequestException,
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { Repository, ILike } from "typeorm";
+import { Repository } from "typeorm";
 import { Vendor, VendorCategory } from "./entities/vendor.entity";
 import { VendorHours } from "./entities/vendor-hours.entity";
 import { Campus } from "../campus/entities/campus.entity";
@@ -117,25 +117,35 @@ export class VendorService {
   }
 
   async setOperatingHours(vendorId: string, hours: VendorHoursItemDto[]): Promise<VendorHours[]> {
-    const vendor = await this.vendorRepo.findOne({ where: { id: vendorId } });
-    if (!vendor) {
-      throw new NotFoundException(`Vendor with id ${vendorId} not found`);
-    }
+    this.validateOperatingHours(hours);
 
-    // Delete existing hours and insert updated
-    await this.hoursRepo.delete({ vendorId });
+    // A replacement must never leave a store with no hours if the insert fails.
+    return this.hoursRepo.manager.transaction(async (manager) => {
+      const vendor = await manager.findOne(Vendor, { where: { id: vendorId } });
+      if (!vendor) {
+        throw new NotFoundException(`Vendor with id ${vendorId} not found`);
+      }
 
-    const newHours = hours.map((h) =>
-      this.hoursRepo.create({
-        vendorId,
-        dayOfWeek: h.dayOfWeek,
-        openTime: h.openTime,
-        closeTime: h.closeTime,
-        isClosed: h.isClosed ?? false,
-      }),
-    );
+      await manager.delete(VendorHours, { vendorId });
+      const newHours = hours.map((hour) =>
+        manager.create(VendorHours, {
+          vendorId,
+          dayOfWeek: hour.dayOfWeek,
+          openTime: hour.openTime,
+          closeTime: hour.closeTime,
+          isClosed: hour.isClosed ?? false,
+        }),
+      );
+      return manager.save(VendorHours, newHours);
+    });
+  }
 
-    return this.hoursRepo.save(newHours);
+  async listOwnedVendors(ownerId: string): Promise<Vendor[]> {
+    return this.vendorRepo.find({
+      where: { ownerId },
+      relations: ["hours"],
+      order: { createdAt: "DESC" },
+    });
   }
 
   async getVendorById(idOrSlug: string): Promise<Vendor & { isOpenNow: boolean }> {
@@ -212,5 +222,27 @@ export class VendorService {
     const currentTime = `${hoursStr}:${minutesStr}:${secondsStr}`;
 
     return currentTime >= dayHours.openTime && currentTime <= dayHours.closeTime;
+  }
+
+  private validateOperatingHours(hours: VendorHoursItemDto[]): void {
+    if (!hours.length) {
+      throw new BadRequestException("Provide at least one operating-hours entry");
+    }
+
+    const seenDays = new Set<number>();
+    for (const hour of hours) {
+      if (seenDays.has(hour.dayOfWeek)) {
+        throw new BadRequestException("Each day may have only one operating-hours entry");
+      }
+      seenDays.add(hour.dayOfWeek);
+
+      if (!hour.isClosed && this.asComparableTime(hour.openTime) >= this.asComparableTime(hour.closeTime)) {
+        throw new BadRequestException("Opening time must be earlier than closing time");
+      }
+    }
+  }
+
+  private asComparableTime(value: string): string {
+    return value.length === 5 ? `${value}:00` : value;
   }
 }

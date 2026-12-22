@@ -2,10 +2,13 @@ import "reflect-metadata";
 import { NestFactory } from "@nestjs/core";
 import { ValidationPipe, Logger } from "@nestjs/common";
 import { SwaggerModule, DocumentBuilder } from "@nestjs/swagger";
+import { ConfigService } from "@nestjs/config";
 import helmet from "helmet";
 import cookieParser = require("cookie-parser");
 import { AppModule } from "./app.module";
 import { GlobalExceptionFilter } from "./common/filters/http-exception.filter";
+import { createCorsOriginValidator, parseAllowedOrigins } from "./config/cors.policy";
+import { TrackingIoAdapter } from "./common/adapters/tracking-io.adapter";
 
 async function bootstrap() {
   const logger = new Logger("Bootstrap");
@@ -23,20 +26,17 @@ async function bootstrap() {
   app.use(cookieParser());
 
   // CORS Configuration
-  const allowedOrigins = process.env.CORS_ORIGIN
-    ? process.env.CORS_ORIGIN.split(",").map((o) => o.trim())
-    : ["http://localhost:3000", "http://127.0.0.1:3000"];
+  const config = app.get(ConfigService);
+  const allowedOrigins = parseAllowedOrigins(
+    config.get<string>("CORS_ORIGIN"),
+    config.get<string>("NODE_ENV"),
+  );
 
   app.enableCors({
-    origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
-      if (!origin || allowedOrigins.includes(origin) || allowedOrigins.includes("*")) {
-        callback(null, true);
-      } else {
-        callback(null, true); // Permissive in dev to prevent localhost port mismatches
-      }
-    },
+    origin: createCorsOriginValidator(allowedOrigins),
     credentials: true,
   });
+  app.useWebSocketAdapter(new TrackingIoAdapter(app, allowedOrigins));
 
   // Global Validation & Exception Filters
   app.useGlobalPipes(

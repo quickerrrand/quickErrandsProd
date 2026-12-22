@@ -20,6 +20,7 @@ const config_1 = require("@nestjs/config");
 const typeorm_1 = require("@nestjs/typeorm");
 const typeorm_2 = require("typeorm");
 const account_entity_1 = require("./entities/account.entity");
+const account_role_entity_1 = require("./entities/account-role.entity");
 let JwtStrategy = class JwtStrategy extends (0, passport_1.PassportStrategy)(passport_jwt_1.Strategy) {
     accountRepo;
     constructor(configService, accountRepo) {
@@ -39,8 +40,11 @@ let JwtStrategy = class JwtStrategy extends (0, passport_1.PassportStrategy)(pas
             throw new common_1.UnauthorizedException("User session is invalid or deactivated");
         }
         const roles = account.roles?.map((r) => r.role) || [];
+        const activeRole = roles.includes(payload.activeRole)
+            ? payload.activeRole
+            : roles[0] || account_role_entity_1.AccountRoleType.BUYER;
         return Object.assign(account, {
-            activeRole: payload.activeRole || roles[0] || "BUYER",
+            activeRole,
             roles,
         });
     }

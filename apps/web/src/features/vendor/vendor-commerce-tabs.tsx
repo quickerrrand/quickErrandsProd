@@ -418,7 +418,7 @@ function OverviewOrder({ order }: { order: VendorOrder }) {
 }
 
 export function VendorOrdersTab() {
-  const { business, orders, transitionOrder, permissions } =
+  const { business, orders, transitionOrder, requestPriceRevision, permissions } =
     useVendorWorkspace();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("All");
@@ -497,7 +497,17 @@ export function VendorOrdersTab() {
                 ? "Ready for return"
                 : "Completed";
     try {
-      await Promise.resolve(transitionOrder(order.id, next));
+      if (action === "revise") {
+        await Promise.resolve(
+          requestPriceRevision(
+            order.id,
+            order.totalMinor,
+            "Vendor requested buyer confirmation of the order total.",
+          ),
+        );
+      } else {
+        await Promise.resolve(transitionOrder(order.id, next));
+      }
       setNotice(
         action === "revise"
           ? "Price change marked for buyer approval."
@@ -507,6 +517,8 @@ export function VendorOrdersTab() {
               ? "Order marked ready for its next authorised handover."
               : "Order completion recorded.",
       );
+    } catch {
+      setNotice("Couldn’t update this order. Please try again.");
     } finally {
       setTimeout(() => {
         setTransitioningIds((prev) => {

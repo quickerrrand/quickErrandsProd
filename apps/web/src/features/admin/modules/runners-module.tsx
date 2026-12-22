@@ -628,16 +628,16 @@ export function RunnersModule() {
         }
         confirmLabel="Confirm & Record Audit"
         tone={confirmState.targetStatus === "suspended" ? "danger" : "action"}
-        onConfirm={(reason) => {
+        onConfirm={async (reason) => {
           if (confirmState.runner) {
             if (confirmState.actionType === "status" && confirmState.targetStatus) {
-              updateRunnerStatus(confirmState.runner.id, confirmState.targetStatus, reason);
-              if (selectedRunner?.id === confirmState.runner.id) {
+              const saved = await updateRunnerStatus(confirmState.runner.id, confirmState.targetStatus, reason);
+              if (saved && selectedRunner?.id === confirmState.runner.id) {
                 setSelectedRunner({ ...selectedRunner, status: confirmState.targetStatus });
               }
             } else if (confirmState.actionType === "eligibility") {
-              updateRunnerEligibility(confirmState.runner.id, tempEligibility, reason);
-              if (selectedRunner?.id === confirmState.runner.id) {
+              const saved = await updateRunnerEligibility(confirmState.runner.id, tempEligibility, reason);
+              if (saved && selectedRunner?.id === confirmState.runner.id) {
                 setSelectedRunner({ ...selectedRunner, eligibleServices: tempEligibility });
               }
             }

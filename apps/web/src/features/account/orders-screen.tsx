@@ -1,7 +1,7 @@
 "use client";
 
 import { Search, SlidersHorizontal } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { BuyerPage } from "@/components/layout/buyer-page";
 import { Button } from "@/components/ui/button";
 import { SelectInput } from "@/components/ui/form-field";
@@ -20,6 +20,15 @@ export function OrdersScreen() {
   const [service, setService] = useState<"all" | BuyerService>("all");
   const [query, setQuery] = useState("");
   const [showFilters, setShowFilters] = useState(false);
+
+  const refreshLiveOrders = useCallback(async () => {
+    try {
+      const backendOrders = await orderApi.listMyOrders();
+      setLiveOrders(backendOrders.map(mapBackendOrderToDemoOrder));
+    } catch (err) {
+      console.warn("Failed to fetch live orders:", err);
+    }
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -152,7 +161,7 @@ export function OrdersScreen() {
       {orders.length ? (
         <div className="mt-4 space-y-4 lg:mt-3 lg:space-y-3">
           {orders.map((order) => (
-            <OrderCard key={order.id} order={order} />
+            <OrderCard key={order.id} order={order} onOrderChanged={refreshLiveOrders} />
           ))}
         </div>
       ) : (

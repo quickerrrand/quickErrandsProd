@@ -1,5 +1,6 @@
 import { io, Socket } from "socket.io-client";
 import type { Coordinates } from "../location/types";
+import { getStoredToken } from "./api-client";
 
 export interface RunnerPositionUpdate {
   orderId: string;
@@ -56,15 +57,29 @@ function resolveSocketUrl(): string {
 export function getTrackingSocket(): Socket {
   if (!socketInstance) {
     const url = resolveSocketUrl();
+    const token = getStoredToken();
     socketInstance = io(url, {
       transports: ["websocket", "polling"],
-      autoConnect: true,
+      // Tracking rooms are protected by the API gateway. Never put this token
+      // in a URL where it could be logged by proxies or browser history.
+      auth: token ? { token } : undefined,
+      autoConnect: Boolean(token),
       reconnection: true,
       reconnectionAttempts: 10,
       reconnectionDelay: 2000,
     });
   }
   return socketInstance;
+}
+
+function prepareAuthenticatedSocket(): Socket | null {
+  const token = getStoredToken();
+  if (!token) return null;
+
+  const socket = getTrackingSocket();
+  // Refresh the handshake token when an access token has rotated.
+  socket.auth = { token };
+  return socket;
 }
 
 /**
@@ -77,7 +92,11 @@ export function subscribeToOrderTracking(
   onStatus?: (status: OrderStatusUpdate) => void,
   onConnectionChange?: (connected: boolean) => void,
 ): () => void {
-  const socket = getTrackingSocket();
+  const socket = prepareAuthenticatedSocket();
+  if (!socket) {
+    onConnectionChange?.(false);
+    return () => undefined;
+  }
 
   const handleConnect = () => {
     onConnectionChange?.(true);
@@ -127,7 +146,8 @@ export function emitRunnerLocation(
   orderId: string,
   coords: { latitude: number; longitude: number; heading?: number; speedMps?: number },
 ): void {
-  const socket = getTrackingSocket();
+  const socket = prepareAuthenticatedSocket();
+  if (!socket) return;
   if (!socket.connected) {
     socket.connect();
   }
@@ -149,7 +169,11 @@ export function subscribeToRunnerAlerts(
   onNewOffer: (offer: IncomingRunnerOfferAlert) => void,
   onConnectionChange?: (connected: boolean) => void,
 ): () => void {
-  const socket = getTrackingSocket();
+  const socket = prepareAuthenticatedSocket();
+  if (!socket) {
+    onConnectionChange?.(false);
+    return () => undefined;
+  }
 
   const handleConnect = () => {
     onConnectionChange?.(true);

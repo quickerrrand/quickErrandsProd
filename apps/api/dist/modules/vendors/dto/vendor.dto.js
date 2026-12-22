@@ -11,6 +11,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.UpdateVendorHoursDto = exports.VendorHoursItemDto = exports.UpdateVendorDto = exports.CreateVendorDto = void 0;
 const class_validator_1 = require("class-validator");
+const class_transformer_1 = require("class-transformer");
 const swagger_1 = require("@nestjs/swagger");
 const vendor_entity_1 = require("../entities/vendor.entity");
 class CreateVendorDto {
@@ -189,6 +190,7 @@ __decorate([
 __decorate([
     (0, swagger_1.ApiPropertyOptional)({ example: false }),
     (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], VendorHoursItemDto.prototype, "isClosed", void 0);
 class UpdateVendorHoursDto {
@@ -197,6 +199,11 @@ class UpdateVendorHoursDto {
 exports.UpdateVendorHoursDto = UpdateVendorHoursDto;
 __decorate([
     (0, swagger_1.ApiProperty)({ type: [VendorHoursItemDto] }),
+    (0, class_validator_1.IsArray)(),
+    (0, class_validator_1.ArrayMinSize)(1),
+    (0, class_validator_1.ArrayMaxSize)(7),
+    (0, class_validator_1.ValidateNested)({ each: true }),
+    (0, class_transformer_1.Type)(() => VendorHoursItemDto),
     __metadata("design:type", Array)
 ], UpdateVendorHoursDto.prototype, "hours", void 0);
 //# sourceMappingURL=vendor.dto.js.map

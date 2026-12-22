@@ -1,4 +1,4 @@
-import { Repository, DataSource } from "typeorm";
+import { Repository, DataSource, EntityManager } from "typeorm";
 import { FulfillmentJob } from "./entities/fulfillment-job.entity";
 import { DispatchOffer } from "./entities/dispatch-offer.entity";
 import { RunnerAssignment } from "./entities/runner-assignment.entity";
@@ -21,7 +21,10 @@ export declare class DispatchService {
     constructor(jobRepo: Repository<FulfillmentJob>, offerRepo: Repository<DispatchOffer>, assignmentRepo: Repository<RunnerAssignment>, orderRepo: Repository<Order>, runnerService: RunnerService, dataSource: DataSource, trackingGateway?: TrackingGateway | undefined);
     hashPin(orderId: string, pin: string): string;
     checkCapacity(campusId: string, latitude: number, longitude: number, serviceType?: string): Promise<RunnerCapacityResult>;
-    initiateDispatch(orderId: string): Promise<{
+    initiateDispatch(orderId: string, actor?: {
+        id: string;
+        roles?: string[];
+    }, entityManager?: EntityManager): Promise<{
         job: FulfillmentJob;
         offers: DispatchOffer[];
         pickupPin: string;
@@ -37,7 +40,12 @@ export declare class DispatchService {
     verifyDeliveryPin(runnerId: string, jobId: string, pin: string): Promise<{
         success: boolean;
     }>;
+    private verifyPinTransition;
     getJobByOrderId(orderId: string): Promise<FulfillmentJob>;
+    getJobForActor(orderId: string, actor: {
+        id: string;
+        roles?: string[];
+    }): Promise<FulfillmentJob>;
     listOffersForRunner(runnerId: string): Promise<DispatchOffer[]>;
     getActiveAssignmentForRunner(runnerId: string): Promise<RunnerAssignment | null>;
     getAssignedRunnerForOrder(orderId: string): Promise<{

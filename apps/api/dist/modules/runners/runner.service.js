@@ -32,6 +32,7 @@ let RunnerService = class RunnerService {
         this.roleRepo = roleRepo;
     }
     async onboardRunner(accountId, dto) {
+        const identityDocumentKey = this.validateIdentityDocument(dto);
         const campus = await this.campusRepo.findOne({
             where: { id: dto.campusId, isActive: true },
         });
@@ -46,8 +47,8 @@ let RunnerService = class RunnerService {
             accountId,
             campusId: dto.campusId,
             vehicleType: dto.vehicleType,
-            studentIdUrl: dto.studentIdUrl,
-            nationalIdUrl: dto.nationalIdUrl,
+            studentIdUrl: identityDocumentKey,
+            nationalIdUrl: dto.nationalIdUrl ? identityDocumentKey : undefined,
             isVerified: false,
             isGasEligible: false,
             status: runner_profile_entity_1.RunnerStatus.PENDING_REVIEW,
@@ -141,29 +142,6 @@ let RunnerService = class RunnerService {
         }
         await this.presenceRepo.save(presence);
     }
-    async setGasEligibility(adminId, runnerId, isEligible) {
-        const runner = await this.runnerRepo.findOne({
-            where: [{ id: runnerId }, { accountId: runnerId }],
-        });
-        if (!runner) {
-            throw new common_1.NotFoundException(`Runner ${runnerId} not found`);
-        }
-        runner.isGasEligible = isEligible;
-        runner.gasEligibilityApprovedBy = isEligible ? adminId : undefined;
-        runner.gasEligibilityApprovedAt = isEligible ? new Date() : undefined;
-        return this.runnerRepo.save(runner);
-    }
-    async setRunnerStatus(runnerId, status) {
-        const runner = await this.runnerRepo.findOne({
-            where: [{ id: runnerId }, { accountId: runnerId }],
-        });
-        if (!runner) {
-            throw new common_1.NotFoundException(`Runner ${runnerId} not found`);
-        }
-        runner.status = status;
-        runner.isVerified = status === runner_profile_entity_1.RunnerStatus.APPROVED;
-        return this.runnerRepo.save(runner);
-    }
     async findAvailableRunners(campusId, latitude, longitude, radiusMeters = 5000, serviceType) {
         const qb = this.runnerRepo
             .createQueryBuilder("runner")
@@ -178,6 +156,20 @@ let RunnerService = class RunnerService {
         }
         qb.orderBy("ST_Distance(presence.location, ST_SetSRID(ST_MakePoint(:lng, :lat), 4326)::geography)", "ASC");
         return qb.getMany();
+    }
+    validateIdentityDocument(dto) {
+        const provided = [dto.studentIdUrl, dto.nationalIdUrl].filter((value) => typeof value === "string" && value.trim().length > 0);
+        if (provided.length !== 1 ||
+            (typeof dto.studentIdUrl === "string" && !dto.studentIdUrl.trim()) ||
+            (typeof dto.nationalIdUrl === "string" && !dto.nationalIdUrl.trim())) {
+            throw new common_1.BadRequestException("Provide exactly one identity document: studentIdUrl or nationalIdUrl");
+        }
+        const key = provided[0];
+        const safeRunnerKey = /^runners\/(?:[A-Za-z0-9][A-Za-z0-9._-]*)(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
+        if (!safeRunnerKey.test(key) || key.includes("..") || /[\\?#]/.test(key)) {
+            throw new common_1.BadRequestException("Identity document must be a private runners/ object key");
+        }
+        return key;
     }
 };
 exports.RunnerService = RunnerService;

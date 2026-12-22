@@ -7,6 +7,10 @@ import {
 } from "./tracking-socket";
 import { io } from "socket.io-client";
 
+vi.mock("./api-client", () => ({
+  getStoredToken: vi.fn(() => "test-access-token"),
+}));
+
 vi.mock("socket.io-client", () => {
   const listeners: Record<string, Function[]> = {};
   const mockSocket = {
@@ -81,6 +85,14 @@ describe("Tracking Socket - Runner Alerts", () => {
     expect(socket.emit).toHaveBeenCalledWith("leave_runner_channel", {
       runnerId: "runner-777",
     });
+  });
+
+  it("sends the access token through Socket.IO auth rather than the URL", () => {
+    getTrackingSocket();
+    expect(io).toHaveBeenCalledWith(
+      expect.stringContaining("/tracking"),
+      expect.objectContaining({ auth: { token: "test-access-token" } }),
+    );
   });
 
   it("emits runner GPS location updates to tracking room", () => {

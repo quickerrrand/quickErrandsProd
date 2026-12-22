@@ -1,0 +1,79 @@
+name: Quality
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NODE_ENV: test
+      DB_HOST: 127.0.0.1
+      DB_PORT: 5432
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      DB_NAME: quickerrand_ci
+      JWT_SECRET: quickerrand-ci-only-secret-must-be-at-least-32-chars
+    services:
+      postgres:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_DB: quickerrand_ci
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d quickerrand_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.3.4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies from the lockfile
+        run: pnpm install --frozen-lockfile
+
+      - name: Check diff whitespace
+        run: git diff --check HEAD^ HEAD
+
+      - name: Validate API types and tests
+        run: |
+          pnpm typecheck:api
+          pnpm test:api
+
+      - name: Validate web types, lint, and tests
+        run: |
+          pnpm typecheck:web
+          pnpm lint:web
+          pnpm test:web
+
+      - name: Build deployable applications
+        run: |
+          pnpm build:api
+          pnpm build:web
+
+      - name: Check migration discovery without applying migrations
+        run: pnpm --filter @quickerrand/api typeorm migration:show

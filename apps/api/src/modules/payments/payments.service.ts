@@ -221,8 +221,19 @@ export class PaymentsService {
     // 5. Atomic Transaction: Settle Payment, Update Order, Commit Inventory, Post to Ledger
     return this.dataSource.transaction(async (em) => {
       // Refresh PaymentIntent with lock or create
-      if (!paymentIntent) {
-        paymentIntent = await em.findOne(PaymentIntent, { where: { orderId: order.id } });
+      paymentIntent = await em.findOne(PaymentIntent, {
+        where: { orderId: order.id },
+        lock: { mode: "pessimistic_write" },
+      });
+
+      // A concurrent gateway callback can arrive after the initial check above.
+      // Re-check under the payment-intent lock before creating ledger postings.
+      if (paymentIntent?.status === PaymentStatus.PAID) {
+        return {
+          order,
+          paymentIntent,
+          alreadySettled: true,
+        };
       }
 
       if (!paymentIntent) {
@@ -285,7 +296,7 @@ export class PaymentsService {
           totalKobo: order.totalKobo,
           vendorId: order.vendorId,
           runnerId: undefined, // Runner cut assigned once dispatched/accepted
-        });
+        }, em);
         this.logger.log(`Balanced double-entry ledger postings recorded for order ${order.id}`);
       } catch (ledgerErr: any) {
         this.logger.error(`Failed to record ledger postings for order ${order.id}: ${ledgerErr.message}`);
@@ -296,7 +307,7 @@ export class PaymentsService {
       // If non-vendor order is ready for pickup, initiate dispatch runner search
       if (isNonVendorDelivery) {
         try {
-          await this.dispatchService.initiateDispatch(savedOrder.id);
+          await this.dispatchService.initiateDispatch(savedOrder.id, undefined, em);
         } catch (dispatchErr: any) {
           this.logger.warn(`Auto-dispatch initiation notice for order ${savedOrder.id}: ${dispatchErr.message}`);
         }

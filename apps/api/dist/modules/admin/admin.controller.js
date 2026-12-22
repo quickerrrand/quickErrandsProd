@@ -16,6 +16,7 @@ exports.AdminController = exports.VerifyVendorDto = void 0;
 const common_1 = require("@nestjs/common");
 const swagger_1 = require("@nestjs/swagger");
 const admin_service_1 = require("./admin.service");
+const runner_dto_1 = require("../runners/dto/runner.dto");
 const jwt_auth_guard_1 = require("../../common/guards/jwt-auth.guard");
 const roles_guard_1 = require("../../common/guards/roles.guard");
 const roles_decorator_1 = require("../../common/decorators/roles.decorator");
@@ -49,13 +50,27 @@ let AdminController = class AdminController {
         return this.adminService.getAuditLogs(page ? parseInt(page, 10) : 1, limit ? parseInt(limit, 10) : 20, resourceType);
     }
     async listPendingRunners() {
-        return this.adminService.listPendingRunners();
+        const runners = await this.adminService.listPendingRunners();
+        return runners.map((runner) => this.publicRunner(runner));
+    }
+    async updateRunnerStatus(adminId, runnerId, dto) {
+        return this.publicRunner(await this.adminService.setRunnerStatus(adminId, runnerId, dto.status, dto.reason));
+    }
+    async setRunnerGasEligibility(adminId, runnerId, dto) {
+        return this.publicRunner(await this.adminService.setRunnerGasEligibility(adminId, runnerId, dto.isEligible, dto.reason));
+    }
+    async getRunnerIdentityDocument(adminId, runnerId) {
+        return this.adminService.getRunnerIdentityDocumentDownload(adminId, runnerId);
     }
     async listPendingVendors() {
         return this.adminService.listPendingVendors();
     }
     async verifyVendor(adminId, vendorId, dto) {
         return this.adminService.verifyVendor(adminId, vendorId, dto.isVerified, dto.note);
+    }
+    publicRunner(runner) {
+        const { studentIdUrl: _studentIdUrl, nationalIdUrl: _nationalIdUrl, ...publicRunner } = runner;
+        return publicRunner;
     }
 };
 exports.AdminController = AdminController;
@@ -84,6 +99,35 @@ __decorate([
     __metadata("design:paramtypes", []),
     __metadata("design:returntype", Promise)
 ], AdminController.prototype, "listPendingRunners", null);
+__decorate([
+    (0, common_1.Patch)("runners/:id/status"),
+    (0, swagger_1.ApiOperation)({ summary: "Approve, reject, or suspend a runner profile" }),
+    __param(0, (0, current_user_decorator_1.CurrentUser)("id")),
+    __param(1, (0, common_1.Param)("id")),
+    __param(2, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, String, runner_dto_1.UpdateRunnerStatusDto]),
+    __metadata("design:returntype", Promise)
+], AdminController.prototype, "updateRunnerStatus", null);
+__decorate([
+    (0, common_1.Patch)("runners/:id/gas-eligibility"),
+    (0, swagger_1.ApiOperation)({ summary: "Explicitly grant or revoke Cooking Gas Refill safety eligibility" }),
+    __param(0, (0, current_user_decorator_1.CurrentUser)("id")),
+    __param(1, (0, common_1.Param)("id")),
+    __param(2, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, String, runner_dto_1.SetGasEligibilityDto]),
+    __metadata("design:returntype", Promise)
+], AdminController.prototype, "setRunnerGasEligibility", null);
+__decorate([
+    (0, common_1.Get)("runners/:id/identity-document"),
+    (0, swagger_1.ApiOperation)({ summary: "Create a short-lived download URL for a runner identity document" }),
+    __param(0, (0, current_user_decorator_1.CurrentUser)("id")),
+    __param(1, (0, common_1.Param)("id")),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, String]),
+    __metadata("design:returntype", Promise)
+], AdminController.prototype, "getRunnerIdentityDocument", null);
 __decorate([
     (0, common_1.Get)("pending/vendors"),
     (0, swagger_1.ApiOperation)({ summary: "List vendor store profiles pending verification" }),

@@ -17,12 +17,14 @@ const runner_presence_entity_1 = require("../runners/entities/runner-presence.en
 const order_entity_1 = require("../orders/entities/order.entity");
 const admin_service_1 = require("./admin.service");
 const admin_controller_1 = require("./admin.controller");
+const storage_module_1 = require("../../common/storage/storage.module");
 let AdminModule = class AdminModule {
 };
 exports.AdminModule = AdminModule;
 exports.AdminModule = AdminModule = __decorate([
     (0, common_1.Module)({
         imports: [
+            storage_module_1.StorageModule,
             typeorm_1.TypeOrmModule.forFeature([
                 audit_log_entity_1.AuditLog,
                 campus_entity_1.Campus,

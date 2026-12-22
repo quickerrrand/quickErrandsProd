@@ -8,6 +8,9 @@ import { DispatchService } from "./dispatch.service";
 import { DispatchController } from "./dispatch.controller";
 import { TrackingGateway } from "./tracking.gateway";
 import { RunnerModule } from "../runners/runner.module";
+import { AuthModule } from "../auth/auth.module";
+import { Account } from "../auth/entities/account.entity";
+import { Vendor } from "../vendors/entities/vendor.entity";
 
 @Module({
   imports: [
@@ -16,8 +19,11 @@ import { RunnerModule } from "../runners/runner.module";
       DispatchOffer,
       RunnerAssignment,
       Order,
+      Account,
+      Vendor,
     ]),
     RunnerModule,
+    AuthModule,
   ],
   controllers: [DispatchController],
   providers: [DispatchService, TrackingGateway],

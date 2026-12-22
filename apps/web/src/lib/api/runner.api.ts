@@ -7,6 +7,23 @@ export interface OnboardRunnerInputDto {
   nationalIdUrl?: string;
 }
 
+/**
+ * Converts a browser-selected identity filename into the private storage key
+ * accepted by runner onboarding. This deliberately produces a storage ref,
+ * never a data URL or a public asset URL.
+ */
+export function toPrivateRunnerSubmissionRef(fileName: string): string {
+  const baseName = fileName.split(/[\\/]/).pop() || "identity-document";
+  const safeFileName = baseName
+    .normalize("NFKD")
+    .replace(/[^a-zA-Z0-9._-]+/g, "-")
+    .replace(/^[._-]+|[._-]+$/g, "")
+    .slice(0, 96)
+    .toLowerCase();
+
+  return `runners/submissions/${safeFileName || "identity-document"}`;
+}
+
 export interface RunnerProfileDto {
   id: string;
   accountId: string;
@@ -22,6 +39,58 @@ export interface RunnerProfileDto {
   };
   createdAt: string;
   updatedAt: string;
+  presence?: {
+    isOnline: boolean;
+  };
+}
+
+export type DispatchJobStatus =
+  | "DISPATCH_PENDING"
+  | "SEARCHING_RUNNER"
+  | "RUNNER_ASSIGNED"
+  | "ARRIVED_AT_PICKUP"
+  | "PICKED_UP"
+  | "ARRIVED_AT_DROPOFF"
+  | "DELIVERED"
+  | "FAILED";
+
+export interface RunnerDispatchOrderDto {
+  id?: string;
+  orderNumber?: string;
+  vendor?: { name?: string };
+  buyer?: { fullName?: string; phone?: string };
+  pickupAddressText?: string;
+  dropoffAddressText?: string;
+  deliveryFeeKobo?: number;
+  serviceType?: string;
+}
+
+export interface RunnerDispatchJobDto {
+  id: string;
+  orderId: string;
+  status: DispatchJobStatus;
+  order?: RunnerDispatchOrderDto;
+}
+
+export interface RunnerDispatchOfferDto {
+  id: string;
+  jobId: string;
+  status: "OFFERED" | "ACCEPTED" | "REJECTED" | "EXPIRED";
+  expiresAt?: string;
+  job: RunnerDispatchJobDto;
+}
+
+export interface RunnerAssignmentDto {
+  id: string;
+  jobId: string;
+  runnerId: string;
+  status: "PROVISIONAL" | "ACCEPTED" | "COMPLETED" | "UNASSIGNED";
+  job: RunnerDispatchJobDto;
+}
+
+export interface ClaimOfferResponseDto {
+  assignment: Omit<RunnerAssignmentDto, "job">;
+  job: RunnerDispatchJobDto;
 }
 
 export interface UpdateRunnerLocationDto {
@@ -57,16 +126,16 @@ export const runnerApi = {
     });
   },
 
-  async getMyOffers(): Promise<any[]> {
-    return apiClient<any[]>("/dispatch/offers/me");
+  async getMyOffers(): Promise<RunnerDispatchOfferDto[]> {
+    return apiClient<RunnerDispatchOfferDto[]>("/dispatch/offers/me");
   },
 
-  async getMyActiveAssignment(): Promise<any> {
-    return apiClient<any>("/dispatch/assignments/me");
+  async getMyActiveAssignment(): Promise<RunnerAssignmentDto | null> {
+    return apiClient<RunnerAssignmentDto | null>("/dispatch/assignments/me");
   },
 
-  async claimOffer(offerId: string): Promise<any> {
-    return apiClient<any>(`/dispatch/offers/${offerId}/claim`, {
+  async claimOffer(offerId: string): Promise<ClaimOfferResponseDto> {
+    return apiClient<ClaimOfferResponseDto>(`/dispatch/offers/${offerId}/claim`, {
       method: "POST",
     });
   },
@@ -85,7 +154,7 @@ export const runnerApi = {
     });
   },
 
-  async getFulfillmentJob(orderId: string): Promise<any> {
-    return apiClient<any>(`/dispatch/orders/${orderId}/job`);
+  async getFulfillmentJob(orderId: string): Promise<RunnerDispatchJobDto> {
+    return apiClient<RunnerDispatchJobDto>(`/dispatch/orders/${orderId}/job`);
   },
 };

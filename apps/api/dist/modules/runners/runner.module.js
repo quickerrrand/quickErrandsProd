@@ -28,7 +28,7 @@ exports.RunnerModule = RunnerModule = __decorate([
                 account_role_entity_1.AccountRole,
             ]),
         ],
-        controllers: [runner_controller_1.RunnerController, runner_controller_1.AdminRunnerController],
+        controllers: [runner_controller_1.RunnerController],
         providers: [runner_service_1.RunnerService],
         exports: [runner_service_1.RunnerService],
     })

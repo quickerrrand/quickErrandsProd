@@ -19,6 +19,15 @@ const API_BASE_URL =
 const TOKEN_KEY = "quickerrand_access_token";
 const USER_KEY = "quickerrand_user_session";
 const SEVEN_DAYS_SECONDS = 7 * 24 * 60 * 60; // 604800s
+export const SESSION_CHANGE_EVENT = "quickerrand:session-change";
+
+function notifySessionChange(kind: "updated" | "cleared"): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent(SESSION_CHANGE_EVENT, { detail: kind }),
+    );
+  }
+}
 
 export interface ApiUser {
   id: string;
@@ -129,6 +138,7 @@ export function setStoredSession(auth: AuthTokensResult): void {
 
   // Start proactive renewal timer
   scheduleProactiveRefresh(auth.expiresInSeconds);
+  notifySessionChange("updated");
 }
 
 function clearStoredSessionLocal(): void {
@@ -143,6 +153,7 @@ function clearStoredSessionLocal(): void {
     localStorage.removeItem(USER_KEY);
     document.cookie = `quickerrand_token=; path=/; max-age=0`;
     document.cookie = `quickerrand_user=; path=/; max-age=0`;
+    notifySessionChange("cleared");
   }
 }
 

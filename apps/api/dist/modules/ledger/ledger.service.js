@@ -17,6 +17,10 @@ exports.LedgerService = void 0;
 const common_1 = require("@nestjs/common");
 const typeorm_1 = require("@nestjs/typeorm");
 const typeorm_2 = require("typeorm");
+const order_entity_1 = require("../orders/entities/order.entity");
+const payment_intent_entity_1 = require("../orders/entities/payment-intent.entity");
+const vendor_entity_1 = require("../vendors/entities/vendor.entity");
+const runner_profile_entity_1 = require("../runners/entities/runner-profile.entity");
 const ledger_account_entity_1 = require("./entities/ledger-account.entity");
 const journal_transaction_entity_1 = require("./entities/journal-transaction.entity");
 const journal_posting_entity_1 = require("./entities/journal-posting.entity");
@@ -24,33 +28,42 @@ let LedgerService = LedgerService_1 = class LedgerService {
     accountRepo;
     transactionRepo;
     postingRepo;
+    orderRepo;
+    vendorRepo;
+    runnerRepo;
     dataSource;
     logger = new common_1.Logger(LedgerService_1.name);
     VENDOR_COMMISSION_PERCENT = 0.10;
     PLATFORM_DELIVERY_CUT_PERCENT = 0.15;
-    constructor(accountRepo, transactionRepo, postingRepo, dataSource) {
+    constructor(accountRepo, transactionRepo, postingRepo, orderRepo, vendorRepo, runnerRepo, dataSource) {
         this.accountRepo = accountRepo;
         this.transactionRepo = transactionRepo;
         this.postingRepo = postingRepo;
+        this.orderRepo = orderRepo;
+        this.vendorRepo = vendorRepo;
+        this.runnerRepo = runnerRepo;
         this.dataSource = dataSource;
     }
-    async getOrCreateAccount(accountType, ownerId) {
-        let account = await this.accountRepo.findOne({
+    async getOrCreateAccount(accountType, ownerId, entityManager) {
+        const accountRepo = entityManager
+            ? entityManager.getRepository(ledger_account_entity_1.LedgerAccount)
+            : this.accountRepo;
+        let account = await accountRepo.findOne({
             where: { accountType, ownerId: ownerId ?? undefined },
         });
         if (!account) {
-            account = this.accountRepo.create({
+            account = accountRepo.create({
                 accountType,
                 ownerId,
                 currency: "NGN",
                 balanceKobo: 0,
             });
-            account = await this.accountRepo.save(account);
+            account = await accountRepo.save(account);
         }
         return account;
     }
-    async recordOrderPayment(allocation) {
-        return this.dataSource.transaction(async (em) => {
+    async recordOrderPayment(allocation, entityManager) {
+        const recordPayment = async (em) => {
             const vendorCommissionKobo = allocation.vendorId
                 ? Math.round(allocation.subtotalKobo * this.VENDOR_COMMISSION_PERCENT)
                 : 0;
@@ -59,13 +72,13 @@ let LedgerService = LedgerService_1 = class LedgerService {
             const runnerNetDeliveryKobo = allocation.deliveryFeeKobo - platformDeliveryCutKobo;
             const runnerNetKobo = runnerNetDeliveryKobo + allocation.tipKobo;
             const platformNetKobo = allocation.serviceFeeKobo + vendorCommissionKobo + platformDeliveryCutKobo;
-            const cashAccount = await this.getOrCreateAccount(ledger_account_entity_1.LedgerAccountType.CASH_GATEWAY_RECEIVABLE);
-            const platformAccount = await this.getOrCreateAccount(ledger_account_entity_1.LedgerAccountType.PLATFORM_REVENUE);
+            const cashAccount = await this.getOrCreateAccount(ledger_account_entity_1.LedgerAccountType.CASH_GATEWAY_RECEIVABLE, undefined, em);
+            const platformAccount = await this.getOrCreateAccount(ledger_account_entity_1.LedgerAccountType.PLATFORM_REVENUE, undefined, em);
             const vendorAccount = allocation.vendorId
-                ? await this.getOrCreateAccount(ledger_account_entity_1.LedgerAccountType.VENDOR_PAYABLE, allocation.vendorId)
+                ? await this.getOrCreateAccount(ledger_account_entity_1.LedgerAccountType.VENDOR_PAYABLE, allocation.vendorId, em)
                 : null;
             const runnerAccount = allocation.runnerId
-                ? await this.getOrCreateAccount(ledger_account_entity_1.LedgerAccountType.RUNNER_PAYABLE, allocation.runnerId)
+                ? await this.getOrCreateAccount(ledger_account_entity_1.LedgerAccountType.RUNNER_PAYABLE, allocation.runnerId, em)
                 : null;
             const postings = [];
             postings.push({
@@ -136,13 +149,78 @@ let LedgerService = LedgerService_1 = class LedgerService {
             }
             this.logger.log(`Recorded balanced double-entry transaction ${savedTx.id} for order ${allocation.orderId} (total: ${totalDebits} kobo)`);
             return savedTx;
-        });
+        };
+        return entityManager
+            ? recordPayment(entityManager)
+            : this.dataSource.transaction(recordPayment);
     }
     async getAccountBalance(accountId) {
         const acc = await this.accountRepo.findOne({ where: { id: accountId } });
         if (!acc)
             throw new common_1.NotFoundException(`Ledger account ${accountId} not found`);
         return acc.balanceKobo;
+    }
+    async getBuyerActivity(actorId) {
+        const orders = await this.orderRepo.find({
+            where: { buyerId: actorId },
+            relations: ["paymentIntent"],
+            order: { createdAt: "DESC" },
+            take: 30,
+        });
+        return {
+            currency: "NGN",
+            activities: orders.map((order) => ({
+                orderId: order.id,
+                orderNumber: order.orderNumber,
+                amountKobo: order.paymentIntent?.amountKobo ?? order.totalKobo,
+                status: this.toActivityPaymentStatus(order.paymentIntent?.status),
+                occurredAt: order.paymentIntent?.updatedAt ?? order.createdAt,
+            })),
+        };
+    }
+    async getVendorPayableActivity(actorId, vendorId) {
+        const vendor = await this.vendorRepo.findOne({ where: { id: vendorId } });
+        if (!vendor || vendor.ownerId !== actorId) {
+            throw new common_1.ForbiddenException("Forbidden");
+        }
+        return this.getPayableActivity(ledger_account_entity_1.LedgerAccountType.VENDOR_PAYABLE, vendorId);
+    }
+    async getRunnerPayableActivity(actorId) {
+        const runner = await this.runnerRepo.findOne({ where: { accountId: actorId } });
+        if (!runner) {
+            return { currency: "NGN", balanceKobo: 0, entries: [] };
+        }
+        return this.getPayableActivity(ledger_account_entity_1.LedgerAccountType.RUNNER_PAYABLE, runner.id);
+    }
+    async getPayableActivity(accountType, ownerId) {
+        const account = await this.accountRepo.findOne({ where: { accountType, ownerId } });
+        if (!account) {
+            return { currency: "NGN", balanceKobo: 0, entries: [] };
+        }
+        const postings = await this.postingRepo.find({
+            where: { accountId: account.id },
+            relations: ["transaction"],
+            order: { createdAt: "DESC" },
+            take: 30,
+        });
+        return {
+            currency: account.currency,
+            balanceKobo: account.balanceKobo,
+            entries: postings.map((posting) => ({
+                transactionId: posting.transactionId,
+                referenceId: posting.transaction.referenceId,
+                amountKobo: posting.amountKobo,
+                occurredAt: posting.createdAt,
+                description: posting.transaction.description,
+            })),
+        };
+    }
+    toActivityPaymentStatus(status) {
+        if (status === payment_intent_entity_1.PaymentStatus.PAID)
+            return "paid";
+        if (status === payment_intent_entity_1.PaymentStatus.FAILED)
+            return "failed";
+        return "pending";
     }
 };
 exports.LedgerService = LedgerService;
@@ -151,7 +229,13 @@ exports.LedgerService = LedgerService = LedgerService_1 = __decorate([
     __param(0, (0, typeorm_1.InjectRepository)(ledger_account_entity_1.LedgerAccount)),
     __param(1, (0, typeorm_1.InjectRepository)(journal_transaction_entity_1.JournalTransaction)),
     __param(2, (0, typeorm_1.InjectRepository)(journal_posting_entity_1.JournalPosting)),
+    __param(3, (0, typeorm_1.InjectRepository)(order_entity_1.Order)),
+    __param(4, (0, typeorm_1.InjectRepository)(vendor_entity_1.Vendor)),
+    __param(5, (0, typeorm_1.InjectRepository)(runner_profile_entity_1.RunnerProfile)),
     __metadata("design:paramtypes", [typeorm_2.Repository,
+        typeorm_2.Repository,
+        typeorm_2.Repository,
+        typeorm_2.Repository,
         typeorm_2.Repository,
         typeorm_2.Repository,
         typeorm_2.DataSource])

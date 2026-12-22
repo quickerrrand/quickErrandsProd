@@ -30,6 +30,9 @@ let VendorController = class VendorController {
     async listVendors(campusId, category, search) {
         return this.vendorService.listVendors(campusId, category, search);
     }
+    async listMyVendors(ownerId) {
+        return this.vendorService.listOwnedVendors(ownerId);
+    }
     async getVendorById(id) {
         return this.vendorService.getVendorById(id);
     }
@@ -56,6 +59,16 @@ __decorate([
     __metadata("design:paramtypes", [String, String, String]),
     __metadata("design:returntype", Promise)
 ], VendorController.prototype, "listVendors", null);
+__decorate([
+    (0, common_1.Get)("vendors/mine"),
+    (0, common_1.UseGuards)(jwt_auth_guard_1.JwtAuthGuard),
+    (0, swagger_1.ApiBearerAuth)(),
+    (0, swagger_1.ApiOperation)({ summary: "List businesses owned by the authenticated vendor owner" }),
+    __param(0, (0, current_user_decorator_1.CurrentUser)("id")),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String]),
+    __metadata("design:returntype", Promise)
+], VendorController.prototype, "listMyVendors", null);
 __decorate([
     (0, roles_decorator_1.Public)(),
     (0, common_1.Get)("vendors/:id"),

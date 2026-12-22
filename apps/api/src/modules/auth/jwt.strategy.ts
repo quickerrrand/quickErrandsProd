@@ -5,6 +5,7 @@ import { ConfigService } from "@nestjs/config";
 import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
 import { Account } from "./entities/account.entity";
+import { AccountRoleType } from "./entities/account-role.entity";
 
 export interface JwtPayload {
   sub: string;
@@ -38,9 +39,12 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     }
 
     const roles = account.roles?.map((r) => r.role) || [];
+    const activeRole = roles.includes(payload.activeRole as AccountRoleType)
+      ? payload.activeRole
+      : roles[0] || AccountRoleType.BUYER;
 
     return Object.assign(account, {
-      activeRole: payload.activeRole || roles[0] || "BUYER",
+      activeRole,
       roles,
     });
   }

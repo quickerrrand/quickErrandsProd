@@ -21,8 +21,11 @@ const fulfillment_job_entity_1 = require("./entities/fulfillment-job.entity");
 const dispatch_offer_entity_1 = require("./entities/dispatch-offer.entity");
 const runner_assignment_entity_1 = require("./entities/runner-assignment.entity");
 const order_entity_1 = require("../orders/entities/order.entity");
+const vendor_entity_1 = require("../vendors/entities/vendor.entity");
 const runner_service_1 = require("../runners/runner.service");
+const runner_profile_entity_1 = require("../runners/entities/runner-profile.entity");
 const tracking_gateway_1 = require("./tracking.gateway");
+const account_role_entity_1 = require("../auth/entities/account-role.entity");
 let DispatchService = class DispatchService {
     jobRepo;
     offerRepo;
@@ -78,39 +81,64 @@ let DispatchService = class DispatchService {
             estimatedPickupMinutes: 10,
         };
     }
-    async initiateDispatch(orderId) {
-        const order = await this.orderRepo.findOne({ where: { id: orderId } });
-        if (!order) {
-            throw new common_1.NotFoundException(`Order ${orderId} not found`);
-        }
-        if (order.fulfillmentMode?.toUpperCase() === "PICKUP") {
-            throw new common_1.BadRequestException("Pickup orders must not trigger runner dispatch");
-        }
-        const pickupPin = Math.floor(1000 + Math.random() * 9000).toString();
-        const deliveryPin = Math.floor(1000 + Math.random() * 9000).toString();
-        const pickupPinHash = this.hashPin(orderId, pickupPin);
-        const deliveryPinHash = this.hashPin(orderId, deliveryPin);
-        let job = await this.jobRepo.findOne({ where: { orderId } });
-        if (!job) {
-            job = this.jobRepo.create({
-                orderId,
+    async initiateDispatch(orderId, actor, entityManager) {
+        const initialize = async (em) => {
+            const order = await em.findOne(order_entity_1.Order, {
+                where: { id: orderId },
+                lock: { mode: "pessimistic_write" },
+            });
+            if (!order)
+                throw new common_1.NotFoundException(`Order ${orderId} not found`);
+            if (actor) {
+                const isAdmin = actor.roles?.includes(account_role_entity_1.AccountRoleType.SUPER_ADMIN) ?? false;
+                const vendor = order.vendorId
+                    ? await em.findOne(vendor_entity_1.Vendor, { where: { id: order.vendorId } })
+                    : null;
+                if (!isAdmin && vendor?.ownerId !== actor.id) {
+                    throw new common_1.ForbiddenException("Only the owning vendor or an administrator may initiate dispatch");
+                }
+            }
+            const existing = await em.findOne(fulfillment_job_entity_1.FulfillmentJob, {
+                where: { orderId },
+                lock: { mode: "pessimistic_write" },
+            });
+            if (existing && existing.status !== fulfillment_job_entity_1.JobStatus.DELIVERED && existing.status !== fulfillment_job_entity_1.JobStatus.FAILED) {
+                const offers = await em.find(dispatch_offer_entity_1.DispatchOffer, { where: { jobId: existing.id } });
+                return { order, job: existing, offers, existing: true };
+            }
+            if (order.fulfillmentMode?.toUpperCase() === "PICKUP") {
+                throw new common_1.BadRequestException("Pickup orders must not trigger runner dispatch");
+            }
+            if (order.status !== order_entity_1.OrderStatus.READY_FOR_PICKUP) {
+                throw new common_1.BadRequestException("Only READY_FOR_PICKUP orders may start dispatch");
+            }
+            const pickupPin = Math.floor(1000 + Math.random() * 9000).toString();
+            const deliveryPin = Math.floor(1000 + Math.random() * 9000).toString();
+            const values = {
                 status: fulfillment_job_entity_1.JobStatus.SEARCHING_RUNNER,
-                requiresGasCapability: order.serviceType === "COOKING_GAS_REFILL" ||
-                    order.serviceType === "COOKING_GAS",
-                pickupPinHash,
-                deliveryPinHash,
+                requiresGasCapability: order.serviceType === "COOKING_GAS_REFILL" || order.serviceType === "COOKING_GAS",
+                pickupPinHash: this.hashPin(orderId, pickupPin),
+                deliveryPinHash: this.hashPin(orderId, deliveryPin),
                 pickupPin,
                 deliveryPin,
-            });
-            job = await this.jobRepo.save(job);
+            };
+            const job = existing
+                ? await em.save(fulfillment_job_entity_1.FulfillmentJob, Object.assign(existing, values))
+                : await em.save(fulfillment_job_entity_1.FulfillmentJob, em.create(fulfillment_job_entity_1.FulfillmentJob, { orderId, ...values }));
+            return { order, job, offers: [], existing: false };
+        };
+        const initialized = entityManager
+            ? await initialize(entityManager)
+            : await this.dataSource.transaction(initialize);
+        if (initialized.existing) {
+            return {
+                job: initialized.job,
+                offers: initialized.offers,
+                pickupPin: initialized.job.pickupPin || "",
+                deliveryPin: initialized.job.deliveryPin || "",
+            };
         }
-        else {
-            job.pickupPin = pickupPin;
-            job.deliveryPin = deliveryPin;
-            job.pickupPinHash = pickupPinHash;
-            job.deliveryPinHash = deliveryPinHash;
-            job = await this.jobRepo.save(job);
-        }
+        const { order, job } = initialized;
         const pickupCoords = order.pickupLocation?.coordinates || [7.649, 11.152];
         const lng = pickupCoords[0];
         const lat = pickupCoords[1];
@@ -119,13 +147,18 @@ let DispatchService = class DispatchService {
         const expiresAt = new Date(Date.now() + offerDurationMs);
         const offers = [];
         for (const runner of candidates) {
-            const offer = this.offerRepo.create({
+            const offerValues = {
                 jobId: job.id,
                 runnerId: runner.id,
                 status: dispatch_offer_entity_1.OfferStatus.OFFERED,
                 expiresAt,
-            });
-            const savedOffer = await this.offerRepo.save(offer);
+            };
+            const offer = entityManager
+                ? entityManager.create(dispatch_offer_entity_1.DispatchOffer, offerValues)
+                : this.offerRepo.create(offerValues);
+            const savedOffer = entityManager
+                ? await entityManager.save(dispatch_offer_entity_1.DispatchOffer, offer)
+                : await this.offerRepo.save(offer);
             offers.push(savedOffer);
             if (this.trackingGateway) {
                 this.trackingGateway.broadcastRunnerOffer(runner.id, {
@@ -140,12 +173,7 @@ let DispatchService = class DispatchService {
                 });
             }
         }
-        return {
-            job,
-            offers,
-            pickupPin,
-            deliveryPin,
-        };
+        return { job, offers, pickupPin: job.pickupPin, deliveryPin: job.deliveryPin };
     }
     async claimOffer(runnerId, offerId) {
         try {
@@ -168,6 +196,23 @@ let DispatchService = class DispatchService {
                     await em.save(offer);
                     throw new common_1.ConflictException("Dispatch offer has expired");
                 }
+                const job = await em.findOne(fulfillment_job_entity_1.FulfillmentJob, {
+                    where: { id: offer.jobId },
+                    lock: { mode: "pessimistic_write" },
+                });
+                if (!job || job.status !== fulfillment_job_entity_1.JobStatus.SEARCHING_RUNNER) {
+                    throw new common_1.ConflictException("Dispatch job is no longer accepting runner offers");
+                }
+                const runner = await em.findOne(runner_profile_entity_1.RunnerProfile, {
+                    where: { id: runnerId },
+                    lock: { mode: "pessimistic_read" },
+                });
+                if (!runner || runner.status !== runner_profile_entity_1.RunnerStatus.APPROVED || !runner.isVerified) {
+                    throw new common_1.ForbiddenException("You are not currently eligible to accept dispatch offers");
+                }
+                if (job.requiresGasCapability && !runner.isGasEligible) {
+                    throw new common_1.ForbiddenException("Gas delivery requires current specialist eligibility");
+                }
                 const assignment = em.create(runner_assignment_entity_1.RunnerAssignment, {
                     jobId: offer.jobId,
                     runnerId,
@@ -176,7 +221,6 @@ let DispatchService = class DispatchService {
                 const savedAssignment = await em.save(assignment);
                 offer.status = dispatch_offer_entity_1.OfferStatus.ACCEPTED;
                 await em.save(offer);
-                const job = await em.findOne(fulfillment_job_entity_1.FulfillmentJob, { where: { id: offer.jobId } });
                 if (job) {
                     job.status = fulfillment_job_entity_1.JobStatus.RUNNER_ASSIGNED;
                     await em.save(job);
@@ -210,59 +254,50 @@ let DispatchService = class DispatchService {
         }
     }
     async verifyPickupPin(runnerId, jobId, pin) {
-        const job = await this.jobRepo.findOne({ where: { id: jobId } });
-        if (!job) {
-            throw new common_1.NotFoundException(`Fulfillment job ${jobId} not found`);
-        }
-        const assignment = await this.assignmentRepo.findOne({
-            where: { jobId, runnerId, status: runner_assignment_entity_1.AssignmentStatus.ACCEPTED },
-        });
-        if (!assignment) {
-            throw new common_1.ForbiddenException("Runner is not actively assigned to this job");
-        }
-        const expectedHash = this.hashPin(job.orderId, pin);
-        const isDev = process.env.NODE_ENV !== "production";
-        const matchesPin = job.pickupPin && job.pickupPin === pin;
-        if (job.pickupPinHash !== expectedHash && !matchesPin && !(isDev && pin === "1234")) {
-            throw new common_1.BadRequestException("Invalid pickup verification PIN");
-        }
-        job.status = fulfillment_job_entity_1.JobStatus.PICKED_UP;
-        await this.jobRepo.save(job);
-        const order = await this.orderRepo.findOne({ where: { id: job.orderId } });
-        if (order) {
-            order.status = order_entity_1.OrderStatus.IN_TRANSIT;
-            await this.orderRepo.save(order);
-        }
-        return { success: true };
+        return this.verifyPinTransition(runnerId, jobId, pin, "pickup");
     }
     async verifyDeliveryPin(runnerId, jobId, pin) {
-        const job = await this.jobRepo.findOne({ where: { id: jobId } });
-        if (!job) {
-            throw new common_1.NotFoundException(`Fulfillment job ${jobId} not found`);
-        }
-        const assignment = await this.assignmentRepo.findOne({
-            where: { jobId, runnerId, status: runner_assignment_entity_1.AssignmentStatus.ACCEPTED },
+        return this.verifyPinTransition(runnerId, jobId, pin, "delivery");
+    }
+    async verifyPinTransition(runnerId, jobId, pin, step) {
+        return this.dataSource.transaction(async (em) => {
+            const job = await em.findOne(fulfillment_job_entity_1.FulfillmentJob, {
+                where: { id: jobId },
+                lock: { mode: "pessimistic_write" },
+            });
+            if (!job)
+                throw new common_1.NotFoundException(`Fulfillment job ${jobId} not found`);
+            const assignment = await em.findOne(runner_assignment_entity_1.RunnerAssignment, {
+                where: { jobId, runnerId, status: runner_assignment_entity_1.AssignmentStatus.ACCEPTED },
+            });
+            if (!assignment)
+                throw new common_1.ForbiddenException("Runner is not actively assigned to this job");
+            const expectedStatus = step === "pickup" ? fulfillment_job_entity_1.JobStatus.RUNNER_ASSIGNED : fulfillment_job_entity_1.JobStatus.PICKED_UP;
+            if (job.status !== expectedStatus) {
+                throw new common_1.ConflictException(step === "pickup"
+                    ? "Pickup verification is only allowed after runner assignment"
+                    : "Delivery verification is only allowed after pickup");
+            }
+            const expectedHash = this.hashPin(job.orderId, pin);
+            const storedPin = step === "pickup" ? job.pickupPin : job.deliveryPin;
+            const storedHash = step === "pickup" ? job.pickupPinHash : job.deliveryPinHash;
+            if (storedHash !== expectedHash && storedPin !== pin) {
+                throw new common_1.BadRequestException(`Invalid ${step} verification PIN`);
+            }
+            job.status = step === "pickup" ? fulfillment_job_entity_1.JobStatus.PICKED_UP : fulfillment_job_entity_1.JobStatus.DELIVERED;
+            await em.save(job);
+            if (step === "delivery") {
+                assignment.status = runner_assignment_entity_1.AssignmentStatus.COMPLETED;
+                assignment.completedAt = new Date();
+                await em.save(assignment);
+            }
+            const order = await em.findOne(order_entity_1.Order, { where: { id: job.orderId } });
+            if (order) {
+                order.status = step === "pickup" ? order_entity_1.OrderStatus.IN_TRANSIT : order_entity_1.OrderStatus.DELIVERED;
+                await em.save(order);
+            }
+            return { success: true };
         });
-        if (!assignment) {
-            throw new common_1.ForbiddenException("Runner is not actively assigned to this job");
-        }
-        const expectedHash = this.hashPin(job.orderId, pin);
-        const isDev = process.env.NODE_ENV !== "production";
-        const matchesPin = job.deliveryPin && job.deliveryPin === pin;
-        if (job.deliveryPinHash !== expectedHash && !matchesPin && !(isDev && pin === "1234")) {
-            throw new common_1.BadRequestException("Invalid delivery verification PIN");
-        }
-        job.status = fulfillment_job_entity_1.JobStatus.DELIVERED;
-        await this.jobRepo.save(job);
-        assignment.status = runner_assignment_entity_1.AssignmentStatus.COMPLETED;
-        assignment.completedAt = new Date();
-        await this.assignmentRepo.save(assignment);
-        const order = await this.orderRepo.findOne({ where: { id: job.orderId } });
-        if (order) {
-            order.status = order_entity_1.OrderStatus.DELIVERED;
-            await this.orderRepo.save(order);
-        }
-        return { success: true };
     }
     async getJobByOrderId(orderId) {
         const job = await this.jobRepo.findOne({
@@ -273,6 +308,39 @@ let DispatchService = class DispatchService {
             throw new common_1.NotFoundException(`Fulfillment job for order ${orderId} not found`);
         }
         return job;
+    }
+    async getJobForActor(orderId, actor) {
+        const job = await this.jobRepo.findOne({
+            where: { orderId },
+            relations: ["order", "order.vendor", "assignments", "assignments.runner"],
+        });
+        if (!job)
+            throw new common_1.NotFoundException(`Fulfillment job for order ${orderId} not found`);
+        const isAdmin = actor.roles?.includes(account_role_entity_1.AccountRoleType.SUPER_ADMIN) ?? false;
+        const isBuyer = job.order?.buyerId === actor.id;
+        const isVendorOwner = job.order?.vendor?.ownerId === actor.id;
+        const runnerAssignment = job.assignments?.find((candidate) => candidate.runner?.accountId === actor.id &&
+            (candidate.status === runner_assignment_entity_1.AssignmentStatus.ACCEPTED || candidate.status === runner_assignment_entity_1.AssignmentStatus.COMPLETED));
+        if (!isAdmin && !isBuyer && !isVendorOwner && !runnerAssignment) {
+            throw new common_1.ForbiddenException("You are not allowed to view this fulfillment job");
+        }
+        const result = { ...job };
+        delete result.pickupPin;
+        delete result.deliveryPin;
+        delete result.pickupPinHash;
+        delete result.deliveryPinHash;
+        const hasAcceptedAssignment = runnerAssignment?.status === runner_assignment_entity_1.AssignmentStatus.ACCEPTED;
+        if (isAdmin || (hasAcceptedAssignment && job.status !== fulfillment_job_entity_1.JobStatus.DELIVERED)) {
+            result.pickupPin = job.pickupPin;
+            result.deliveryPin = job.deliveryPin;
+        }
+        else if (isBuyer) {
+            result.deliveryPin = job.deliveryPin;
+        }
+        else if (isVendorOwner) {
+            result.pickupPin = job.pickupPin;
+        }
+        return result;
     }
     async listOffersForRunner(runnerId) {
         const runner = await this.runnerService.getProfileById(runnerId);
@@ -316,7 +384,18 @@ let DispatchService = class DispatchService {
             order: { createdAt: "DESC" },
         });
         const now = new Date();
-        return offers.filter((o) => !o.expiresAt || new Date(o.expiresAt) > now);
+        return offers
+            .filter((o) => !o.expiresAt || new Date(o.expiresAt) > now)
+            .map((offer) => {
+            const sanitizedJob = offer.job ? { ...offer.job } : offer.job;
+            if (sanitizedJob) {
+                delete sanitizedJob.pickupPin;
+                delete sanitizedJob.deliveryPin;
+                delete sanitizedJob.pickupPinHash;
+                delete sanitizedJob.deliveryPinHash;
+            }
+            return { ...offer, job: sanitizedJob };
+        });
     }
     async getActiveAssignmentForRunner(runnerId) {
         return this.assignmentRepo.findOne({

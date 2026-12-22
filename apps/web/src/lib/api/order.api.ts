@@ -125,6 +125,10 @@ export interface ConfirmPriceRevisionDto {
   buyerNote?: string;
 }
 
+export interface CancelOrderDto {
+  cancelReason?: string;
+}
+
 export function mapBackendOrderToDemoOrder(bo: BackendOrderDto): import("@/lib/buyer/types").DemoOrder {
   let mappedStatus: import("@/lib/buyer/types").OrderStatus = "active";
   if (bo.status === "DELIVERED") {
@@ -293,6 +297,13 @@ export const orderApi = {
 
   async confirmPriceRevision(orderId: string, dto: ConfirmPriceRevisionDto): Promise<BackendOrderDto> {
     return apiClient<BackendOrderDto>(`/orders/${orderId}/confirm-price`, {
+      method: "POST",
+      body: JSON.stringify(dto),
+    });
+  },
+
+  async cancelOrder(orderId: string, dto: CancelOrderDto = {}): Promise<BackendOrderDto> {
+    return apiClient<BackendOrderDto>(`/orders/${orderId}/cancel`, {
       method: "POST",
       body: JSON.stringify(dto),
     });

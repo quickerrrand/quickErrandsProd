@@ -37,8 +37,8 @@ let OrderController = class OrderController {
     async getOrder(orderId, actorId, role) {
         return this.orderService.getOrderById(orderId, actorId, role);
     }
-    async updateStatus(orderId, dto) {
-        return this.orderService.updateOrderStatus(orderId, dto.status, dto.cancelReason);
+    async cancelOrder(orderId, buyerId, dto) {
+        return this.orderService.cancelOrderByBuyer(buyerId, orderId, dto.cancelReason);
     }
     async confirmPriceRevision(orderId, buyerId, dto) {
         return this.orderService.confirmPriceRevision(buyerId, orderId, dto);
@@ -88,14 +88,16 @@ __decorate([
     __metadata("design:returntype", Promise)
 ], OrderController.prototype, "getOrder", null);
 __decorate([
-    (0, common_1.Patch)(":id/status"),
-    (0, swagger_1.ApiOperation)({ summary: "Update order fulfillment status (vendor preparing, ready for pickup, etc.)" }),
+    (0, common_1.Post)(":id/cancel"),
+    (0, common_1.HttpCode)(common_1.HttpStatus.OK),
+    (0, swagger_1.ApiOperation)({ summary: "Cancel an eligible order as its buyer" }),
     __param(0, (0, common_1.Param)("id")),
-    __param(1, (0, common_1.Body)()),
+    __param(1, (0, current_user_decorator_1.CurrentUser)("id")),
+    __param(2, (0, common_1.Body)()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, order_dto_1.UpdateOrderStatusDto]),
+    __metadata("design:paramtypes", [String, String, order_dto_1.CancelOrderDto]),
     __metadata("design:returntype", Promise)
-], OrderController.prototype, "updateStatus", null);
+], OrderController.prototype, "cancelOrder", null);
 __decorate([
     (0, common_1.Post)(":id/confirm-price"),
     (0, common_1.HttpCode)(common_1.HttpStatus.OK),
@@ -134,6 +136,9 @@ let VendorOrderController = class VendorOrderController {
     async reviseOrderPrice(vendorId, orderId, vendorOwnerId, dto) {
         return this.orderService.reviseOrderPrice(vendorOwnerId, vendorId, orderId, dto);
     }
+    async updateVendorOrderStatus(vendorId, orderId, vendorOwnerId, dto) {
+        return this.orderService.updateVendorOrderStatus(vendorOwnerId, vendorId, orderId, dto.status, dto.cancelReason);
+    }
 };
 exports.VendorOrderController = VendorOrderController;
 __decorate([
@@ -156,6 +161,17 @@ __decorate([
     __metadata("design:paramtypes", [String, String, String, order_dto_1.RevisePriceDto]),
     __metadata("design:returntype", Promise)
 ], VendorOrderController.prototype, "reviseOrderPrice", null);
+__decorate([
+    (0, common_1.Patch)(":id/status"),
+    (0, swagger_1.ApiOperation)({ summary: "Update a vendor-owned order's fulfillment status" }),
+    __param(0, (0, common_1.Param)("vendorId")),
+    __param(1, (0, common_1.Param)("id")),
+    __param(2, (0, current_user_decorator_1.CurrentUser)("id")),
+    __param(3, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, String, String, order_dto_1.UpdateOrderStatusDto]),
+    __metadata("design:returntype", Promise)
+], VendorOrderController.prototype, "updateVendorOrderStatus", null);
 exports.VendorOrderController = VendorOrderController = __decorate([
     (0, swagger_1.ApiTags)("Vendor Order Management"),
     (0, common_1.Controller)("vendors/:vendorId/orders"),

@@ -8,7 +8,10 @@ export declare class DispatchController {
     private readonly runnerService;
     constructor(dispatchService: DispatchService, runnerService: RunnerService);
     checkCapacity(query: CheckCapacityDto): Promise<import("./dispatch.service").RunnerCapacityResult>;
-    initiateDispatch(orderId: string): Promise<{
+    initiateDispatch(actor: {
+        id: string;
+        roles?: string[];
+    }, orderId: string): Promise<{
         job: FulfillmentJob;
         offers: import("./entities/dispatch-offer.entity").DispatchOffer[];
         pickupPin: string;
@@ -26,5 +29,8 @@ export declare class DispatchController {
     }>;
     getMyOffers(accountId: string): Promise<import("./entities/dispatch-offer.entity").DispatchOffer[]>;
     getMyActiveAssignment(accountId: string): Promise<RunnerAssignment | null>;
-    getJob(orderId: string): Promise<FulfillmentJob>;
+    getJob(actor: {
+        id: string;
+        roles?: string[];
+    }, orderId: string): Promise<FulfillmentJob>;
 }

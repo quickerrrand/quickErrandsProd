@@ -3,7 +3,9 @@ import { ConfigService } from "@nestjs/config";
 import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { randomUUID } from "node:crypto";
-import ImageKit from "imagekit";
+// ImageKit uses CommonJS `export =`, so this import form preserves its constructor
+// at runtime when the Nest API is compiled as CommonJS.
+import ImageKit = require("imagekit");
 
 export interface PresignedUploadRequest {
   bucketType: "public" | "private";

@@ -12,6 +12,10 @@ const typeorm_1 = require("@nestjs/typeorm");
 const ledger_account_entity_1 = require("./entities/ledger-account.entity");
 const journal_transaction_entity_1 = require("./entities/journal-transaction.entity");
 const journal_posting_entity_1 = require("./entities/journal-posting.entity");
+const order_entity_1 = require("../orders/entities/order.entity");
+const vendor_entity_1 = require("../vendors/entities/vendor.entity");
+const runner_profile_entity_1 = require("../runners/entities/runner-profile.entity");
+const ledger_controller_1 = require("./ledger.controller");
 const ledger_service_1 = require("./ledger.service");
 let LedgerModule = class LedgerModule {
 };
@@ -23,8 +27,12 @@ exports.LedgerModule = LedgerModule = __decorate([
                 ledger_account_entity_1.LedgerAccount,
                 journal_transaction_entity_1.JournalTransaction,
                 journal_posting_entity_1.JournalPosting,
+                order_entity_1.Order,
+                vendor_entity_1.Vendor,
+                runner_profile_entity_1.RunnerProfile,
             ]),
         ],
+        controllers: [ledger_controller_1.LedgerController],
         providers: [ledger_service_1.LedgerService],
         exports: [ledger_service_1.LedgerService],
     })

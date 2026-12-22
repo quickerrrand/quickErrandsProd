@@ -21,7 +21,7 @@ import { AdminConfirmDialog } from "../components/admin-confirm-dialog";
 import type { SupportTicket } from "../types";
 
 export function SupportModule() {
-  const { tickets, resolveTicket, escalateSafetyTicket, notify } = useAdmin();
+  const { tickets, supportTicketsLoading, supportTicketsError, resolveTicket, escalateSafetyTicket, notify } = useAdmin();
 
   const [search, setSearch] = useState("");
   const [priorityFilter, setPriorityFilter] = useState("all");
@@ -74,6 +74,13 @@ export function SupportModule() {
           Buyer complaints, delivery delay investigations, damaged item disputes, and safety escalations.
         </p>
       </div>
+
+      {supportTicketsLoading && (
+        <p className="rounded-xl border border-border bg-surface p-3 text-xs text-text-muted">Loading live support tickets…</p>
+      )}
+      {supportTicketsError && (
+        <p role="status" className="rounded-xl border border-warning/30 bg-warning-soft p-3 text-xs text-text-muted">{supportTicketsError} Showing locally available records.</p>
+      )}
 
       {/* Filter Bar */}
       <AdminFilterBar
@@ -232,12 +239,13 @@ export function SupportModule() {
                 )}
                 {selectedTicket.status !== "resolved" && (
                   <button
-                    onClick={() => {
+                    onClick={async () => {
                       if (!resolveNote.trim()) {
                         alert("Please type a resolution note before resolving this ticket.");
                         return;
                       }
-                      resolveTicket(selectedTicket.id, resolveNote.trim());
+                      const saved = await resolveTicket(selectedTicket.id, resolveNote.trim());
+                      if (!saved) return;
                       setSelectedTicket({
                         ...selectedTicket,
                         status: "resolved",

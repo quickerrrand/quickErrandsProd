@@ -9,3 +9,5 @@ export * from "./chat.api";
 export * from "./inquiry.api";
 export * from "./payment.api";
 export * from "./notification.api";
+export * from "./support.api";
+export * from "./finance.api";

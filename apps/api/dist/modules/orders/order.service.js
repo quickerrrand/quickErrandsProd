@@ -99,6 +99,7 @@ let OrderService = class OrderService {
             if (!vendor) {
                 throw new common_1.NotFoundException(`Vendor ${dto.vendorId} not found`);
             }
+            this.assertVendorOrderingIsAllowed(vendor);
             if (!vendor.isOpen) {
                 checkoutMode = order_entity_1.CheckoutMode.MANUAL;
                 isExpressEligible = false;
@@ -278,6 +279,7 @@ let OrderService = class OrderService {
             if (!vendor) {
                 throw new common_1.NotFoundException(`Vendor ${dto.vendorId} not found`);
             }
+            this.assertVendorOrderingIsAllowed(vendor);
             resolvedVendorId = vendor.id;
             const isEligibleForExpress = vendor.category === "FOOD_AND_DRINKS" &&
                 vendor.isOpen &&
@@ -387,61 +389,71 @@ let OrderService = class OrderService {
             return savedOrder;
         });
     }
+    assertVendorOrderingIsAllowed(vendor) {
+        if (vendor.category === vendor_entity_1.VendorCategory.PHARMACY) {
+            throw new common_1.ForbiddenException("Pharmacy ordering is unavailable while compliance approval is pending");
+        }
+    }
     async reviseOrderPrice(vendorOwnerId, vendorId, orderId, dto) {
-        const order = await this.orderRepo.findOne({
-            where: { id: orderId },
-            relations: ["vendor", "paymentIntent"],
+        return this.dataSource.transaction(async (em) => {
+            const order = await em.findOne(order_entity_1.Order, {
+                where: { id: orderId },
+                lock: { mode: "pessimistic_write" },
+            });
+            if (!order)
+                throw new common_1.NotFoundException(`Order ${orderId} not found`);
+            const vendor = order.vendorId
+                ? await em.findOne(vendor_entity_1.Vendor, { where: { id: order.vendorId } })
+                : null;
+            const isOwner = vendor?.ownerId === vendorOwnerId;
+            const isVendorMatch = order.vendorId === vendorId || vendor?.slug === vendorId;
+            if (!isOwner || !isVendorMatch) {
+                throw new common_1.ForbiddenException("You are not authorized to revise the price for this order");
+            }
+            if (order.status !== order_entity_1.OrderStatus.AWAITING_VENDOR_CONFIRMATION &&
+                order.status !== order_entity_1.OrderStatus.SUBMITTED) {
+                throw new common_1.BadRequestException(`Cannot revise price for order in status ${order.status}. Must be in awaiting vendor confirmation.`);
+            }
+            if (dto.revisedSubtotalKobo !== undefined && dto.revisedSubtotalKobo >= 0) {
+                order.subtotalKobo = dto.revisedSubtotalKobo;
+                order.serviceFeeKobo = Math.max(10000, Math.min(50000, Math.round(order.subtotalKobo * 0.05)));
+                order.totalKobo =
+                    order.subtotalKobo +
+                        order.deliveryFeeKobo +
+                        order.packagingFeeKobo +
+                        order.serviceFeeKobo +
+                        order.tipKobo;
+            }
+            else if (dto.revisedTotalKobo !== undefined && dto.revisedTotalKobo >= 0) {
+                order.totalKobo = dto.revisedTotalKobo;
+            }
+            order.status = order_entity_1.OrderStatus.PRICE_REVISION_REQUESTED;
+            order.cancelReason = dto.reason;
+            const paymentIntent = await em.findOne(payment_intent_entity_1.PaymentIntent, {
+                where: { orderId },
+                lock: { mode: "pessimistic_write" },
+            });
+            if (paymentIntent) {
+                paymentIntent.amountKobo = order.totalKobo;
+                await em.save(paymentIntent);
+            }
+            return em.save(order);
         });
-        if (!order) {
-            throw new common_1.NotFoundException(`Order ${orderId} not found`);
-        }
-        const isOwner = order.vendor?.ownerId === vendorOwnerId;
-        const isVendorMatch = order.vendorId === vendorId || order.vendor?.slug === vendorId;
-        if (!isOwner || !isVendorMatch) {
-            throw new common_1.ForbiddenException("You are not authorized to revise the price for this order");
-        }
-        if (order.status !== order_entity_1.OrderStatus.AWAITING_VENDOR_CONFIRMATION &&
-            order.status !== order_entity_1.OrderStatus.SUBMITTED) {
-            throw new common_1.BadRequestException(`Cannot revise price for order in status ${order.status}. Must be in awaiting vendor confirmation.`);
-        }
-        if (dto.revisedSubtotalKobo !== undefined && dto.revisedSubtotalKobo >= 0) {
-            order.subtotalKobo = dto.revisedSubtotalKobo;
-            let serviceFee = Math.round(order.subtotalKobo * 0.05);
-            serviceFee = Math.max(10000, Math.min(50000, serviceFee));
-            order.serviceFeeKobo = serviceFee;
-            order.totalKobo =
-                order.subtotalKobo +
-                    order.deliveryFeeKobo +
-                    order.packagingFeeKobo +
-                    order.serviceFeeKobo +
-                    order.tipKobo;
-        }
-        else if (dto.revisedTotalKobo !== undefined && dto.revisedTotalKobo >= 0) {
-            order.totalKobo = dto.revisedTotalKobo;
-        }
-        order.status = order_entity_1.OrderStatus.PRICE_REVISION_REQUESTED;
-        order.cancelReason = dto.reason;
-        if (order.paymentIntent) {
-            order.paymentIntent.amountKobo = order.totalKobo;
-            await this.paymentRepo.save(order.paymentIntent);
-        }
-        return this.orderRepo.save(order);
     }
     async confirmPriceRevision(buyerId, orderId, dto) {
-        const order = await this.orderRepo.findOne({
-            where: { id: orderId },
-            relations: ["paymentIntent"],
-        });
-        if (!order) {
-            throw new common_1.NotFoundException(`Order ${orderId} not found`);
-        }
-        if (order.buyerId !== buyerId) {
-            throw new common_1.ForbiddenException("You are not authorized to respond to this price revision");
-        }
-        if (order.status !== order_entity_1.OrderStatus.PRICE_REVISION_REQUESTED) {
-            throw new common_1.BadRequestException(`Order is not awaiting price revision confirmation (current status: ${order.status})`);
-        }
         return this.dataSource.transaction(async (em) => {
+            const order = await em.findOne(order_entity_1.Order, {
+                where: { id: orderId },
+                lock: { mode: "pessimistic_write" },
+            });
+            if (!order)
+                throw new common_1.NotFoundException(`Order ${orderId} not found`);
+            if (order.buyerId !== buyerId) {
+                throw new common_1.ForbiddenException("You are not authorized to respond to this price revision");
+            }
+            if (order.status !== order_entity_1.OrderStatus.PRICE_REVISION_REQUESTED) {
+                throw new common_1.BadRequestException(`Order is not awaiting price revision confirmation (current status: ${order.status})`);
+            }
             if (dto.approved) {
                 order.status = order_entity_1.OrderStatus.AWAITING_PAYMENT;
             }
@@ -450,6 +462,7 @@ let OrderService = class OrderService {
                 order.cancelReason = dto.buyerNote || "Buyer rejected proposed price revision";
                 const reservations = await em.find(inventory_reservation_entity_1.InventoryReservation, {
                     where: { orderId: order.id, status: inventory_reservation_entity_1.ReservationStatus.ACTIVE },
+                    lock: { mode: "pessimistic_write" },
                 });
                 for (const res of reservations) {
                     const item = await em.findOne(catalog_item_entity_1.CatalogItem, {
@@ -464,41 +477,40 @@ let OrderService = class OrderService {
                     await em.save(res);
                 }
             }
-            return em.save(order_entity_1.Order, order);
+            return em.save(order);
         });
     }
     async simulatePayment(orderId) {
         if (process.env.NODE_ENV === "production") {
             throw new common_1.ForbiddenException("Payment simulation is strictly forbidden in production");
         }
-        const order = await this.orderRepo.findOne({ where: { id: orderId } });
-        if (!order) {
-            throw new common_1.NotFoundException(`Order ${orderId} not found`);
-        }
-        const payableStatuses = [
-            order_entity_1.OrderStatus.AWAITING_PAYMENT,
-            order_entity_1.OrderStatus.PAYMENT_REQUIRED,
-        ];
-        if (!payableStatuses.includes(order.status)) {
-            const confirmedStatuses = [
-                order_entity_1.OrderStatus.CONFIRMED,
-                order_entity_1.OrderStatus.PAYMENT_CONFIRMED,
-                order_entity_1.OrderStatus.PREPARING,
-                order_entity_1.OrderStatus.PACKING,
-                order_entity_1.OrderStatus.READY_FOR_PICKUP,
-            ];
-            if (confirmedStatuses.includes(order.status)) {
-                const existingPaymentIntent = await this.paymentRepo.findOne({
-                    where: { orderId },
-                });
-                if (existingPaymentIntent && existingPaymentIntent.status === payment_intent_entity_1.PaymentStatus.PAID) {
-                    return { order, paymentIntent: existingPaymentIntent };
-                }
-            }
-            throw new common_1.BadRequestException(`Order cannot be paid from current status: ${order.status}`);
-        }
         return this.dataSource.transaction(async (em) => {
-            let paymentIntent = await em.findOne(payment_intent_entity_1.PaymentIntent, { where: { orderId } });
+            const order = await em.findOne(order_entity_1.Order, {
+                where: { id: orderId },
+                lock: { mode: "pessimistic_write" },
+            });
+            if (!order)
+                throw new common_1.NotFoundException(`Order ${orderId} not found`);
+            let paymentIntent = await em.findOne(payment_intent_entity_1.PaymentIntent, {
+                where: { orderId },
+                lock: { mode: "pessimistic_write" },
+            });
+            const payableStatuses = [order_entity_1.OrderStatus.AWAITING_PAYMENT, order_entity_1.OrderStatus.PAYMENT_REQUIRED];
+            if (!payableStatuses.includes(order.status)) {
+                const confirmedStatuses = [
+                    order_entity_1.OrderStatus.CONFIRMED,
+                    order_entity_1.OrderStatus.PAYMENT_CONFIRMED,
+                    order_entity_1.OrderStatus.PREPARING,
+                    order_entity_1.OrderStatus.PACKING,
+                    order_entity_1.OrderStatus.READY_FOR_PICKUP,
+                ];
+                if (confirmedStatuses.includes(order.status) &&
+                    paymentIntent &&
+                    paymentIntent.status === payment_intent_entity_1.PaymentStatus.PAID) {
+                    return { order, paymentIntent };
+                }
+                throw new common_1.BadRequestException(`Order cannot be paid from current status: ${order.status}`);
+            }
             if (!paymentIntent) {
                 paymentIntent = em.create(payment_intent_entity_1.PaymentIntent, {
                     orderId,
@@ -513,6 +525,7 @@ let OrderService = class OrderService {
             await em.save(paymentIntent);
             const reservations = await em.find(inventory_reservation_entity_1.InventoryReservation, {
                 where: { orderId, status: inventory_reservation_entity_1.ReservationStatus.ACTIVE },
+                lock: { mode: "pessimistic_write" },
             });
             for (const res of reservations) {
                 const item = await em.findOne(catalog_item_entity_1.CatalogItem, {
@@ -542,7 +555,7 @@ let OrderService = class OrderService {
             const savedOrder = await em.save(order_entity_1.Order, order);
             if (isNonVendorDelivery) {
                 try {
-                    await this.dispatchService.initiateDispatch(savedOrder.id);
+                    await this.dispatchService.initiateDispatch(savedOrder.id, undefined, em);
                 }
                 catch (dispatchErr) {
                     console.warn(`[OrderService] Auto-dispatch initiation for non-vendor order ${savedOrder.id}:`, dispatchErr);
@@ -646,111 +659,183 @@ let OrderService = class OrderService {
         return orders;
     }
     async updateOrderStatus(orderId, newStatus, cancelReason) {
-        const order = await this.orderRepo.findOne({ where: { id: orderId } });
-        if (!order) {
-            throw new common_1.NotFoundException(`Order ${orderId} not found`);
-        }
-        if (order.status === newStatus) {
-            return order;
-        }
-        const allowedTransitions = {
-            [order_entity_1.OrderStatus.DRAFT]: [order_entity_1.OrderStatus.SUBMITTED, order_entity_1.OrderStatus.CANCELLED],
-            [order_entity_1.OrderStatus.SUBMITTED]: [
-                order_entity_1.OrderStatus.AWAITING_VENDOR_CONFIRMATION,
-                order_entity_1.OrderStatus.AWAITING_PAYMENT,
-                order_entity_1.OrderStatus.CANCELLED,
-            ],
-            [order_entity_1.OrderStatus.AWAITING_VENDOR_CONFIRMATION]: [
-                order_entity_1.OrderStatus.PRICE_REVISION_REQUESTED,
-                order_entity_1.OrderStatus.PAYMENT_REQUIRED,
-                order_entity_1.OrderStatus.AWAITING_PAYMENT,
-                order_entity_1.OrderStatus.CANCELLED,
-                order_entity_1.OrderStatus.REJECTED,
-            ],
-            [order_entity_1.OrderStatus.PRICE_REVISION_REQUESTED]: [
-                order_entity_1.OrderStatus.AWAITING_PAYMENT,
-                order_entity_1.OrderStatus.PAYMENT_REQUIRED,
-                order_entity_1.OrderStatus.CANCELLED,
-                order_entity_1.OrderStatus.REJECTED,
-            ],
-            [order_entity_1.OrderStatus.PAYMENT_REQUIRED]: [
-                order_entity_1.OrderStatus.AWAITING_PAYMENT,
-                order_entity_1.OrderStatus.CONFIRMED,
-                order_entity_1.OrderStatus.CANCELLED,
-                order_entity_1.OrderStatus.EXPIRED,
-            ],
-            [order_entity_1.OrderStatus.AWAITING_PAYMENT]: [
-                order_entity_1.OrderStatus.CONFIRMED,
-                order_entity_1.OrderStatus.PREPARING,
-                order_entity_1.OrderStatus.CANCELLED,
-                order_entity_1.OrderStatus.EXPIRED,
-            ],
-            [order_entity_1.OrderStatus.PAYMENT_CONFIRMED]: [
-                order_entity_1.OrderStatus.CONFIRMED,
-                order_entity_1.OrderStatus.PREPARING,
-                order_entity_1.OrderStatus.CANCELLED,
-            ],
-            [order_entity_1.OrderStatus.CONFIRMED]: [
-                order_entity_1.OrderStatus.PREPARING,
-                order_entity_1.OrderStatus.PACKING,
-                order_entity_1.OrderStatus.READY_FOR_PICKUP,
-                order_entity_1.OrderStatus.CANCELLED,
-            ],
-            [order_entity_1.OrderStatus.PREPARING]: [
-                order_entity_1.OrderStatus.PACKING,
-                order_entity_1.OrderStatus.READY_FOR_PICKUP,
-                order_entity_1.OrderStatus.CANCELLED,
-            ],
-            [order_entity_1.OrderStatus.PACKING]: [
-                order_entity_1.OrderStatus.READY_FOR_PICKUP,
-                order_entity_1.OrderStatus.CANCELLED,
-            ],
-            [order_entity_1.OrderStatus.READY_FOR_PICKUP]: [
-                order_entity_1.OrderStatus.RUNNER_ASSIGNED,
-                order_entity_1.OrderStatus.IN_TRANSIT,
-                order_entity_1.OrderStatus.DELIVERED,
-                order_entity_1.OrderStatus.CANCELLED,
-            ],
-            [order_entity_1.OrderStatus.RUNNER_ASSIGNED]: [order_entity_1.OrderStatus.IN_TRANSIT, order_entity_1.OrderStatus.CANCELLED],
-            [order_entity_1.OrderStatus.IN_TRANSIT]: [order_entity_1.OrderStatus.DELIVERED, order_entity_1.OrderStatus.CANCELLED],
-            [order_entity_1.OrderStatus.DELIVERED]: [],
-            [order_entity_1.OrderStatus.CANCELLED]: [],
-            [order_entity_1.OrderStatus.REJECTED]: [],
-            [order_entity_1.OrderStatus.EXPIRED]: [],
-        };
-        if (!allowedTransitions[order.status]?.includes(newStatus)) {
-            throw new common_1.BadRequestException(`Invalid status transition from ${order.status} to ${newStatus}`);
-        }
-        if (newStatus === order_entity_1.OrderStatus.CANCELLED ||
-            newStatus === order_entity_1.OrderStatus.REJECTED ||
-            newStatus === order_entity_1.OrderStatus.EXPIRED) {
-            const reservations = await this.reservationRepo.find({
-                where: { orderId: order.id, status: inventory_reservation_entity_1.ReservationStatus.ACTIVE },
+        const transition = await this.dataSource.transaction(async (em) => {
+            const order = await em.findOne(order_entity_1.Order, {
+                where: { id: orderId },
+                lock: { mode: "pessimistic_write" },
             });
-            for (const res of reservations) {
-                const item = await this.itemRepo.findOne({ where: { id: res.catalogItemId } });
-                if (item) {
-                    item.reservedStock = Math.max(0, (item.reservedStock || 0) - res.quantity);
-                    await this.itemRepo.save(item);
-                }
-                res.status = inventory_reservation_entity_1.ReservationStatus.RELEASED;
-                await this.reservationRepo.save(res);
+            if (!order) {
+                throw new common_1.NotFoundException(`Order ${orderId} not found`);
             }
-        }
-        order.status = newStatus;
-        if ((newStatus === order_entity_1.OrderStatus.CANCELLED || newStatus === order_entity_1.OrderStatus.REJECTED) && cancelReason) {
-            order.cancelReason = cancelReason;
-        }
-        const savedOrder = await this.orderRepo.save(order);
-        if (newStatus === order_entity_1.OrderStatus.READY_FOR_PICKUP && order.fulfillmentMode?.toUpperCase() === "DELIVERY") {
+            if (order.status === newStatus) {
+                return { order, changed: false };
+            }
+            const allowedTransitions = {
+                [order_entity_1.OrderStatus.DRAFT]: [order_entity_1.OrderStatus.SUBMITTED, order_entity_1.OrderStatus.CANCELLED],
+                [order_entity_1.OrderStatus.SUBMITTED]: [
+                    order_entity_1.OrderStatus.AWAITING_VENDOR_CONFIRMATION,
+                    order_entity_1.OrderStatus.AWAITING_PAYMENT,
+                    order_entity_1.OrderStatus.CANCELLED,
+                ],
+                [order_entity_1.OrderStatus.AWAITING_VENDOR_CONFIRMATION]: [
+                    order_entity_1.OrderStatus.PRICE_REVISION_REQUESTED,
+                    order_entity_1.OrderStatus.PAYMENT_REQUIRED,
+                    order_entity_1.OrderStatus.AWAITING_PAYMENT,
+                    order_entity_1.OrderStatus.CANCELLED,
+                    order_entity_1.OrderStatus.REJECTED,
+                ],
+                [order_entity_1.OrderStatus.PRICE_REVISION_REQUESTED]: [
+                    order_entity_1.OrderStatus.AWAITING_PAYMENT,
+                    order_entity_1.OrderStatus.PAYMENT_REQUIRED,
+                    order_entity_1.OrderStatus.CANCELLED,
+                    order_entity_1.OrderStatus.REJECTED,
+                ],
+                [order_entity_1.OrderStatus.PAYMENT_REQUIRED]: [
+                    order_entity_1.OrderStatus.AWAITING_PAYMENT,
+                    order_entity_1.OrderStatus.CONFIRMED,
+                    order_entity_1.OrderStatus.CANCELLED,
+                    order_entity_1.OrderStatus.EXPIRED,
+                ],
+                [order_entity_1.OrderStatus.AWAITING_PAYMENT]: [
+                    order_entity_1.OrderStatus.CONFIRMED,
+                    order_entity_1.OrderStatus.PREPARING,
+                    order_entity_1.OrderStatus.CANCELLED,
+                    order_entity_1.OrderStatus.EXPIRED,
+                ],
+                [order_entity_1.OrderStatus.PAYMENT_CONFIRMED]: [
+                    order_entity_1.OrderStatus.CONFIRMED,
+                    order_entity_1.OrderStatus.PREPARING,
+                    order_entity_1.OrderStatus.CANCELLED,
+                ],
+                [order_entity_1.OrderStatus.CONFIRMED]: [
+                    order_entity_1.OrderStatus.PREPARING,
+                    order_entity_1.OrderStatus.PACKING,
+                    order_entity_1.OrderStatus.READY_FOR_PICKUP,
+                    order_entity_1.OrderStatus.CANCELLED,
+                ],
+                [order_entity_1.OrderStatus.PREPARING]: [
+                    order_entity_1.OrderStatus.PACKING,
+                    order_entity_1.OrderStatus.READY_FOR_PICKUP,
+                    order_entity_1.OrderStatus.CANCELLED,
+                ],
+                [order_entity_1.OrderStatus.PACKING]: [
+                    order_entity_1.OrderStatus.READY_FOR_PICKUP,
+                    order_entity_1.OrderStatus.CANCELLED,
+                ],
+                [order_entity_1.OrderStatus.READY_FOR_PICKUP]: [
+                    order_entity_1.OrderStatus.RUNNER_ASSIGNED,
+                    order_entity_1.OrderStatus.IN_TRANSIT,
+                    order_entity_1.OrderStatus.DELIVERED,
+                    order_entity_1.OrderStatus.CANCELLED,
+                ],
+                [order_entity_1.OrderStatus.RUNNER_ASSIGNED]: [order_entity_1.OrderStatus.IN_TRANSIT, order_entity_1.OrderStatus.CANCELLED],
+                [order_entity_1.OrderStatus.IN_TRANSIT]: [order_entity_1.OrderStatus.DELIVERED, order_entity_1.OrderStatus.CANCELLED],
+                [order_entity_1.OrderStatus.DELIVERED]: [],
+                [order_entity_1.OrderStatus.CANCELLED]: [],
+                [order_entity_1.OrderStatus.REJECTED]: [],
+                [order_entity_1.OrderStatus.EXPIRED]: [],
+            };
+            if (!allowedTransitions[order.status]?.includes(newStatus)) {
+                throw new common_1.BadRequestException(`Invalid status transition from ${order.status} to ${newStatus}`);
+            }
+            if (newStatus === order_entity_1.OrderStatus.CANCELLED ||
+                newStatus === order_entity_1.OrderStatus.REJECTED ||
+                newStatus === order_entity_1.OrderStatus.EXPIRED) {
+                const reservations = await em.find(inventory_reservation_entity_1.InventoryReservation, {
+                    where: { orderId: order.id, status: inventory_reservation_entity_1.ReservationStatus.ACTIVE },
+                    lock: { mode: "pessimistic_write" },
+                });
+                for (const res of reservations) {
+                    const item = await em.findOne(catalog_item_entity_1.CatalogItem, {
+                        where: { id: res.catalogItemId },
+                        lock: { mode: "pessimistic_write" },
+                    });
+                    if (item) {
+                        item.reservedStock = Math.max(0, (item.reservedStock || 0) - res.quantity);
+                        await em.save(item);
+                    }
+                    res.status = inventory_reservation_entity_1.ReservationStatus.RELEASED;
+                    await em.save(res);
+                }
+            }
+            order.status = newStatus;
+            if ((newStatus === order_entity_1.OrderStatus.CANCELLED || newStatus === order_entity_1.OrderStatus.REJECTED) && cancelReason) {
+                order.cancelReason = cancelReason;
+            }
+            return { order: await em.save(order), changed: true };
+        });
+        const savedOrder = transition.order;
+        if (transition.changed && newStatus === order_entity_1.OrderStatus.READY_FOR_PICKUP && savedOrder.fulfillmentMode?.toUpperCase() === "DELIVERY") {
             try {
-                await this.dispatchService.initiateDispatch(order.id);
+                await this.dispatchService.initiateDispatch(savedOrder.id);
             }
             catch (dispatchErr) {
-                console.warn(`[OrderService] Dispatch initiation notice for order ${order.id}:`, dispatchErr);
+                console.warn(`[OrderService] Dispatch initiation notice for order ${savedOrder.id}:`, dispatchErr);
             }
         }
         return savedOrder;
+    }
+    async cancelOrderByBuyer(buyerId, orderId, cancelReason) {
+        return this.dataSource.transaction(async (em) => {
+            const order = await em.findOne(order_entity_1.Order, {
+                where: { id: orderId },
+                lock: { mode: "pessimistic_write" },
+            });
+            if (!order) {
+                throw new common_1.NotFoundException(`Order ${orderId} not found`);
+            }
+            if (order.buyerId !== buyerId) {
+                throw new common_1.ForbiddenException("You are not authorized to cancel this order");
+            }
+            const buyerCancellableStatuses = [
+                order_entity_1.OrderStatus.AWAITING_VENDOR_CONFIRMATION,
+                order_entity_1.OrderStatus.PRICE_REVISION_REQUESTED,
+                order_entity_1.OrderStatus.PAYMENT_REQUIRED,
+                order_entity_1.OrderStatus.AWAITING_PAYMENT,
+            ];
+            if (!buyerCancellableStatuses.includes(order.status)) {
+                throw new common_1.ConflictException(`Order cannot be cancelled by the buyer from status ${order.status}`);
+            }
+            const reservations = await em.find(inventory_reservation_entity_1.InventoryReservation, {
+                where: { orderId: order.id, status: inventory_reservation_entity_1.ReservationStatus.ACTIVE },
+                lock: { mode: "pessimistic_write" },
+            });
+            for (const reservation of reservations) {
+                const item = await em.findOne(catalog_item_entity_1.CatalogItem, {
+                    where: { id: reservation.catalogItemId },
+                    lock: { mode: "pessimistic_write" },
+                });
+                if (item) {
+                    item.reservedStock = Math.max(0, (item.reservedStock || 0) - reservation.quantity);
+                    await em.save(item);
+                }
+                reservation.status = inventory_reservation_entity_1.ReservationStatus.RELEASED;
+                await em.save(reservation);
+            }
+            order.status = order_entity_1.OrderStatus.CANCELLED;
+            if (cancelReason)
+                order.cancelReason = cancelReason;
+            return em.save(order);
+        });
+    }
+    async updateVendorOrderStatus(vendorOwnerId, vendorId, orderId, newStatus, cancelReason) {
+        const order = await this.orderRepo.findOne({
+            where: { id: orderId },
+            relations: ["vendor"],
+        });
+        if (!order) {
+            throw new common_1.NotFoundException(`Order ${orderId} not found`);
+        }
+        const isVendorMatch = order.vendorId === vendorId || order.vendor?.slug === vendorId;
+        if (!isVendorMatch || order.vendor?.ownerId !== vendorOwnerId) {
+            throw new common_1.ForbiddenException("You are not authorized to update this order");
+        }
+        if (order.status === order_entity_1.OrderStatus.AWAITING_VENDOR_CONFIRMATION &&
+            newStatus !== order_entity_1.OrderStatus.PAYMENT_REQUIRED &&
+            newStatus !== order_entity_1.OrderStatus.REJECTED) {
+            throw new common_1.BadRequestException("Vendor confirmation must transition to PAYMENT_REQUIRED or REJECTED");
+        }
+        return this.updateOrderStatus(orderId, newStatus, cancelReason);
     }
     estimateDistanceMeters(lat1, lon1, lat2, lon2) {
         const R = 6371e3;

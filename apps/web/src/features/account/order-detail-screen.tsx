@@ -33,14 +33,32 @@ import {
 import { formatLagosDate, formatNaira } from "@/lib/buyer/format";
 import { routes } from "@/lib/routes";
 import { orderApi, mapBackendOrderToDemoOrder } from "@/lib/api/order.api";
+import { ApiError } from "@/lib/api/api-client";
 import { paymentApi } from "@/lib/api/payment.api";
 import type { DemoOrder } from "@/lib/buyer/types";
+
+const isBackendOrder = (orderId: string) =>
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId);
+
+function actionErrorNotice(error: unknown, action: "cancel" | "update" | "pay") {
+  if (error instanceof ApiError && error.status === 409) {
+    return action === "cancel"
+      ? "This request can no longer be cancelled."
+      : "This request was updated elsewhere. Refresh and try again.";
+  }
+  return action === "cancel"
+    ? "Couldn’t cancel this request. Try again."
+    : action === "pay"
+      ? "Couldn’t confirm payment. Try again."
+      : "Couldn’t update this request. Try again.";
+}
 
 export function OrderDetailScreen({ id }: { id: string }) {
   const { state, cancelOrder, approveOrderPrice, payOrder } = useBuyerDemo();
   const [liveOrder, setLiveOrder] = useState<DemoOrder | null>(null);
   const [loading, setLoading] = useState(false);
   const [isPaying, setIsPaying] = useState(false);
+  const [isUpdating, setIsUpdating] = useState(false);
   const [isPaymentReviewOpen, setIsPaymentReviewOpen] = useState(false);
   const [notice, setNotice] = useState<string>();
 
@@ -135,28 +153,33 @@ export function OrderDetailScreen({ id }: { id: string }) {
       : vendorConversationId;
 
   const approveRevision = async () => {
-    approveOrderPrice(order.id);
-    setNotice("Updated total approved. You can now review payment.");
-    if (order.id.includes("-") && order.id.length > 20) {
+    if (isUpdating) return;
+    if (isBackendOrder(order.id)) {
+      setIsUpdating(true);
       try {
         await orderApi.confirmPriceRevision(order.id, { approved: true });
-      } catch (err) {
-        console.warn("Backend price revision sync notice:", err);
+        const updated = await orderApi.getOrder(order.id);
+        setLiveOrder(mapBackendOrderToDemoOrder(updated));
+        setNotice("Updated total approved. You can now review payment.");
+      } catch (error) {
+        setNotice(actionErrorNotice(error, "update"));
+      } finally {
+        setIsUpdating(false);
       }
+      return;
     }
+    approveOrderPrice(order.id);
+    setNotice("Updated total approved. You can now review payment.");
   };
 
   const confirmPayment = async () => {
     if (isPaying) return;
     setIsPaying(true);
-    payOrder(order.id);
     setIsPaymentReviewOpen(false);
-    setNotice(
-      order.service === "package"
-        ? "Payment confirmed. The accepted runner can now proceed to pickup."
-        : "Payment confirmed. The provider can now begin preparing your order.",
-    );
-    if (order.id.includes("-") && order.id.length > 20) {
+    const paymentSuccessNotice = order.service === "package"
+      ? "Payment confirmed. The accepted runner can now proceed to pickup."
+      : "Payment confirmed. The provider can now begin preparing your order.";
+    if (isBackendOrder(order.id)) {
       try {
         const callbackUrl = typeof window !== "undefined" ? window.location.href : undefined;
         try {
@@ -173,19 +196,37 @@ export function OrderDetailScreen({ id }: { id: string }) {
         if (updated) {
           setLiveOrder(mapBackendOrderToDemoOrder(updated));
         }
-      } catch (err) {
-        console.warn("Backend payment notice:", err);
+        setNotice(paymentSuccessNotice);
+      } catch (error) {
+        setNotice(actionErrorNotice(error, "pay"));
       } finally {
         setIsPaying(false);
       }
     } else {
+      payOrder(order.id);
+      setNotice(paymentSuccessNotice);
       setIsPaying(false);
     }
   };
 
-  const requestCancellation = () => {
+  const requestCancellation = async () => {
     if (!mayCancel) {
       setNotice("This request can no longer be cancelled online.");
+      return;
+    }
+    if (isUpdating) return;
+    if (isBackendOrder(order.id)) {
+      setIsUpdating(true);
+      try {
+        await orderApi.cancelOrder(order.id);
+        const updated = await orderApi.getOrder(order.id);
+        setLiveOrder(mapBackendOrderToDemoOrder(updated));
+        setNotice("Cancellation recorded.");
+      } catch (error) {
+        setNotice(actionErrorNotice(error, "cancel"));
+      } finally {
+        setIsUpdating(false);
+      }
       return;
     }
     cancelOrder(order.id);
@@ -289,6 +330,7 @@ export function OrderDetailScreen({ id }: { id: string }) {
                 <Button
                   className="min-h-10 px-4 text-xs"
                   onClick={approveRevision}
+                  disabled={isUpdating}
                 >
                   Approve updated total
                 </Button>
@@ -644,8 +686,9 @@ export function OrderDetailScreen({ id }: { id: string }) {
                 variant="ghost"
                 className="mt-2 w-full text-danger"
                 onClick={requestCancellation}
+                disabled={isUpdating}
               >
-                Cancel request
+                {isUpdating ? "Cancelling..." : "Cancel request"}
               </Button>
             )}
           </div>

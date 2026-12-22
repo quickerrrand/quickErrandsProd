@@ -1,7 +1,8 @@
 import { Injectable, Logger, NotFoundException } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { Repository } from "typeorm";
+import { IsNull, Repository } from "typeorm";
 import { PushSubscription } from "./entities/push-subscription.entity";
+import { Notification } from "./entities/notification.entity";
 import { Account } from "../auth/entities/account.entity";
 import { OutboxMessage } from "../../common/outbox/entities/outbox-message.entity";
 import { WebPushService, PushNotificationPayload } from "./services/web-push.service";
@@ -27,6 +28,8 @@ export class NotificationService {
   constructor(
     @InjectRepository(PushSubscription)
     private readonly pushRepo: Repository<PushSubscription>,
+    @InjectRepository(Notification)
+    private readonly notificationRepo: Repository<Notification>,
     @InjectRepository(Account)
     private readonly accountRepo: Repository<Account>,
     @InjectRepository(OutboxMessage)
@@ -70,6 +73,40 @@ export class NotificationService {
   async deactivateSubscription(userId: string, endpoint: string): Promise<void> {
     await this.pushRepo.update({ userId, endpoint }, { isActive: false });
     this.logger.log(`Deactivated Web Push subscription for user ${userId}`);
+  }
+
+  async listForUser(userId: string, limit = 30): Promise<{ data: Notification[]; unreadCount: number }> {
+    const [data, unreadCount] = await Promise.all([
+      this.notificationRepo.find({ where: { userId }, order: { createdAt: "DESC" }, take: limit }),
+      this.notificationRepo.count({ where: { userId, readAt: IsNull() } }),
+    ]);
+    return { data, unreadCount };
+  }
+
+  async markRead(userId: string, notificationId: string): Promise<Notification> {
+    const notification = await this.notificationRepo.findOne({ where: { id: notificationId, userId } });
+    if (!notification) throw new NotFoundException("Notification not found");
+    if (!notification.readAt) {
+      notification.readAt = new Date();
+      await this.notificationRepo.save(notification);
+    }
+    return notification;
+  }
+
+  async markAllRead(userId: string): Promise<void> {
+    await this.notificationRepo
+      .createQueryBuilder()
+      .update(Notification)
+      .set({ readAt: new Date() })
+      .where("user_id = :userId AND read_at IS NULL", { userId })
+      .execute();
+  }
+
+  async createInAppNotification(
+    userId: string,
+    payload: Pick<Notification, "type" | "title" | "body"> & { data?: Record<string, unknown> },
+  ): Promise<Notification> {
+    return this.notificationRepo.save(this.notificationRepo.create({ userId, ...payload }));
   }
 
   /**
@@ -199,6 +236,12 @@ export class NotificationService {
     body: string,
     data?: Record<string, any>,
   ): Promise<void> {
+    await this.createInAppNotification(userId, {
+      type: "ORDER_STATUS",
+      title,
+      body,
+      data: { orderNumber, ...data },
+    });
     this.trackingGateway.broadcastUserNotification(userId, {
       title,
       body,

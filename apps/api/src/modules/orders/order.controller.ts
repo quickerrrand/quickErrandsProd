@@ -16,6 +16,7 @@ import { PaymentIntent } from "./entities/payment-intent.entity";
 import {
   CreateOrderDto,
   UpdateOrderStatusDto,
+  CancelOrderDto,
   OrderQuoteRequestDto,
   OrderQuoteResponseDto,
   RevisePriceDto,
@@ -69,13 +70,15 @@ export class OrderController {
     return this.orderService.getOrderById(orderId, actorId, role);
   }
 
-  @Patch(":id/status")
-  @ApiOperation({ summary: "Update order fulfillment status (vendor preparing, ready for pickup, etc.)" })
-  async updateStatus(
+  @Post(":id/cancel")
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: "Cancel an eligible order as its buyer" })
+  async cancelOrder(
     @Param("id") orderId: string,
-    @Body() dto: UpdateOrderStatusDto,
+    @CurrentUser("id") buyerId: string,
+    @Body() dto: CancelOrderDto,
   ): Promise<Order> {
-    return this.orderService.updateOrderStatus(orderId, dto.status, dto.cancelReason);
+    return this.orderService.cancelOrderByBuyer(buyerId, orderId, dto.cancelReason);
   }
 
   @Post(":id/confirm-price")
@@ -122,5 +125,22 @@ export class VendorOrderController {
     @Body() dto: RevisePriceDto,
   ): Promise<Order> {
     return this.orderService.reviseOrderPrice(vendorOwnerId, vendorId, orderId, dto);
+  }
+
+  @Patch(":id/status")
+  @ApiOperation({ summary: "Update a vendor-owned order's fulfillment status" })
+  async updateVendorOrderStatus(
+    @Param("vendorId") vendorId: string,
+    @Param("id") orderId: string,
+    @CurrentUser("id") vendorOwnerId: string,
+    @Body() dto: UpdateOrderStatusDto,
+  ): Promise<Order> {
+    return this.orderService.updateVendorOrderStatus(
+      vendorOwnerId,
+      vendorId,
+      orderId,
+      dto.status,
+      dto.cancelReason,
+    );
   }
 }

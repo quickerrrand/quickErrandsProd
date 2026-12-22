@@ -35,6 +35,7 @@ const ledger_module_1 = require("./modules/ledger/ledger.module");
 const inquiry_module_1 = require("./modules/inquiries/inquiry.module");
 const payments_module_1 = require("./modules/payments/payments.module");
 const notification_module_1 = require("./modules/notifications/notification.module");
+const support_module_1 = require("./modules/support/support.module");
 let AppModule = class AppModule {
 };
 exports.AppModule = AppModule;
@@ -70,6 +71,7 @@ exports.AppModule = AppModule = __decorate([
             inquiry_module_1.InquiryModule,
             payments_module_1.PaymentsModule,
             notification_module_1.NotificationModule,
+            support_module_1.SupportModule,
             bullmq_1.BullModule.forRootAsync({
                 imports: [config_1.ConfigModule],
                 inject: [config_1.ConfigService],

@@ -47,8 +47,11 @@ export class DispatchController {
   @Post("orders/:orderId/initiate")
   @ApiOperation({ summary: "Initiate dispatch matching for a confirmed order" })
   @ApiResponse({ status: 201, description: "Dispatch initiated and offers broadcasted" })
-  async initiateDispatch(@Param("orderId") orderId: string) {
-    return this.dispatchService.initiateDispatch(orderId);
+  async initiateDispatch(
+    @CurrentUser() actor: { id: string; roles?: string[] },
+    @Param("orderId") orderId: string,
+  ) {
+    return this.dispatchService.initiateDispatch(orderId, actor);
   }
 
   @Post("offers/:offerId/claim")
@@ -103,7 +106,10 @@ export class DispatchController {
 
   @Get("orders/:orderId/job")
   @ApiOperation({ summary: "Get fulfillment job and assigned runner details" })
-  async getJob(@Param("orderId") orderId: string): Promise<FulfillmentJob> {
-    return this.dispatchService.getJobByOrderId(orderId);
+  async getJob(
+    @CurrentUser() actor: { id: string; roles?: string[] },
+    @Param("orderId") orderId: string,
+  ): Promise<FulfillmentJob> {
+    return this.dispatchService.getJobForActor(orderId, actor);
   }
 }

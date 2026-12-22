@@ -1,8 +1,8 @@
-import { VehicleType } from "../entities/runner-profile.entity";
+import { RunnerStatus, VehicleType } from "../entities/runner-profile.entity";
 export declare class OnboardRunnerDto {
     campusId: string;
     vehicleType: VehicleType;
-    studentIdUrl: string;
+    studentIdUrl?: string;
     nationalIdUrl?: string;
 }
 export declare class UpdateRunnerLocationDto {
@@ -15,9 +15,9 @@ export declare class ToggleOnlineStatusDto {
 }
 export declare class SetGasEligibilityDto {
     isEligible: boolean;
-    note?: string;
+    reason: string;
 }
 export declare class UpdateRunnerStatusDto {
-    status: any;
-    note?: string;
+    status: RunnerStatus;
+    reason?: string;
 }

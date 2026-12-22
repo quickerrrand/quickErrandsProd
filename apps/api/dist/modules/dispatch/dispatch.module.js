@@ -17,6 +17,9 @@ const dispatch_service_1 = require("./dispatch.service");
 const dispatch_controller_1 = require("./dispatch.controller");
 const tracking_gateway_1 = require("./tracking.gateway");
 const runner_module_1 = require("../runners/runner.module");
+const auth_module_1 = require("../auth/auth.module");
+const account_entity_1 = require("../auth/entities/account.entity");
+const vendor_entity_1 = require("../vendors/entities/vendor.entity");
 let DispatchModule = class DispatchModule {
 };
 exports.DispatchModule = DispatchModule;
@@ -28,8 +31,11 @@ exports.DispatchModule = DispatchModule = __decorate([
                 dispatch_offer_entity_1.DispatchOffer,
                 runner_assignment_entity_1.RunnerAssignment,
                 order_entity_1.Order,
+                account_entity_1.Account,
+                vendor_entity_1.Vendor,
             ]),
             runner_module_1.RunnerModule,
+            auth_module_1.AuthModule,
         ],
         controllers: [dispatch_controller_1.DispatchController],
         providers: [dispatch_service_1.DispatchService, tracking_gateway_1.TrackingGateway],

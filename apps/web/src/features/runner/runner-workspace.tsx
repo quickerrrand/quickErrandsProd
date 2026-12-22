@@ -78,9 +78,16 @@ import { routes } from "@/lib/routes";
 import {
   runnerApi,
   chatApi,
+  financeApi,
+  getStoredUser,
   mergeAndDeduplicateMessages,
+  type ClaimOfferResponseDto,
   type BackendChatMessageDto,
   type LocalOrderChatMessage,
+  type RunnerAssignmentDto,
+  type RunnerDispatchOfferDto,
+  type RunnerProfileDto,
+  type PayableLedgerResponseDto,
 } from "@/lib/api";
 
 type RunnerView = "dashboard" | "jobs" | "wallet" | "messages" | "profile";
@@ -129,13 +136,21 @@ const offers: RunnerOffer[] = [
   },
 ];
 
+function dispatchErrorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message ? error.message : fallback;
+}
+
+function claimedAssignment({ assignment, job }: ClaimOfferResponseDto): RunnerAssignmentDto {
+  return { ...assignment, job };
+}
+
 export function RunnerWorkspace({ view }: { view: RunnerView }) {
   const { state } = useBuyerDemo();
   const runner = state.runnerProfile;
   const [online, setOnline] = useState(false);
-  const [liveProfile, setLiveProfile] = useState<any>(null);
-  const [liveOffers, setLiveOffers] = useState<any[]>([]);
-  const [liveAssignment, setLiveAssignment] = useState<any>(null);
+  const [liveProfile, setLiveProfile] = useState<RunnerProfileDto | null>(null);
+  const [liveOffers, setLiveOffers] = useState<RunnerDispatchOfferDto[]>([]);
+  const [liveAssignment, setLiveAssignment] = useState<RunnerAssignmentDto | null>(null);
   const [accepted, setAccepted] = useState<string | null>(null);
   const [declinedOfferIds, setDeclinedOfferIds] = useState<string[]>([]);
   const [notice, setNotice] = useState("");
@@ -152,25 +167,26 @@ export function RunnerWorkspace({ view }: { view: RunnerView }) {
   // Listen for real-time dispatch alerts for this runner
   useEffect(() => {
     if (!online) return;
-    const runnerId = liveProfile?.id || (runner as any)?.id || "RUNNER-DEMO";
+    const runnerId = liveProfile?.id || "RUNNER-DEMO";
     const unsubscribe = subscribeToRunnerAlerts(runnerId, (alert) => {
       setIncomingOffer(alert);
       refreshData();
     });
     return () => unsubscribe();
-  }, [online, liveProfile?.id, (runner as any)?.id]);
+  }, [online, liveProfile?.id]);
 
   const handleAcceptIncomingOffer = async (offer: IncomingRunnerOfferAlert) => {
     try {
       setNotice(`Claiming dispatch offer for order #${offer.orderNumber || offer.jobId.slice(0, 8)}...`);
-      await runnerApi.claimOffer(offer.offerId);
-      setAccepted(offer.offerId);
+      const claim = await runnerApi.claimOffer(offer.offerId);
+      setLiveAssignment(claimedAssignment(claim));
+      setAccepted(null);
       setIncomingOffer(null);
-      setNotice("Job successfully claimed! Proceeding to pickup handover.");
-      await refreshData();
-    } catch (err: any) {
+      const refreshed = await refreshData();
+      setNotice(refreshed ? "Job claimed. Assignment refreshed; proceed to pickup." : "Job claimed. Assignment will refresh shortly.");
+    } catch (err: unknown) {
       console.warn("Claim incoming offer error:", err);
-      setNotice(err?.message || "Could not claim offer. It may have expired or been claimed by another runner.");
+      setNotice(dispatchErrorMessage(err, "Could not claim offer. It may have expired or been claimed by another runner."));
       setIncomingOffer(null);
     }
   };
@@ -181,20 +197,20 @@ export function RunnerWorkspace({ view }: { view: RunnerView }) {
     setNotice("Offer declined.");
   };
 
-  const refreshData = async () => {
-    try {
-      const [offersRes, assignmentRes] = await Promise.all([
-        runnerApi.getMyOffers().catch(() => []),
-        runnerApi.getMyActiveAssignment().catch(() => null),
-      ]);
-      setLiveOffers(Array.isArray(offersRes) ? offersRes : []);
-      setLiveAssignment(assignmentRes || null);
-      if (assignmentRes?.id && !accepted) {
-        setAccepted(assignmentRes.id);
-      }
-    } catch (e) {
-      // quiet poll
+  const refreshData = async (): Promise<boolean> => {
+    const [offersResult, assignmentResult] = await Promise.allSettled([
+      runnerApi.getMyOffers(),
+      runnerApi.getMyActiveAssignment(),
+    ]);
+    if (offersResult.status === "fulfilled") setLiveOffers(offersResult.value);
+    if (assignmentResult.status === "fulfilled") {
+      setLiveAssignment((current) =>
+        assignmentResult.value ??
+        (current?.job.status === "DELIVERED" ? current : null),
+      );
+      if (assignmentResult.value?.id) setAccepted(null);
     }
+    return offersResult.status === "fulfilled" && assignmentResult.status === "fulfilled";
   };
 
   useEffect(() => {
@@ -204,8 +220,8 @@ export function RunnerWorkspace({ view }: { view: RunnerView }) {
         const p = await runnerApi.getMyProfile();
         if (!cancelled && p) {
           setLiveProfile(p);
-          if ((p as any).presence?.isOnline !== undefined) {
-            setOnline(Boolean((p as any).presence.isOnline));
+          if (p.presence?.isOnline !== undefined) {
+            setOnline(Boolean(p.presence.isOnline));
           }
         }
         await refreshData();
@@ -461,6 +477,11 @@ export function RunnerWorkspace({ view }: { view: RunnerView }) {
             offersList={displayOffers}
             liveAssignment={liveAssignment}
             onRefresh={refreshData}
+            onAssignmentClaimed={(assignment) => {
+              setLiveAssignment(assignment);
+              setAccepted(null);
+            }}
+            onClearCompletedAssignment={() => setLiveAssignment(null)}
             onDeclineOffer={(offerId) =>
               setDeclinedOfferIds((prev) => [...prev, offerId])
             }
@@ -490,7 +511,7 @@ function Dashboard({
   online: boolean;
   accepted: string | null;
   offersList: RunnerOffer[];
-  activeAssignment: any;
+  activeAssignment: RunnerAssignmentDto | null;
 }) {
   const [mapView, setMapView] = useState(false);
 
@@ -638,14 +659,18 @@ function Jobs({
   offersList,
   liveAssignment,
   onRefresh,
+  onAssignmentClaimed,
+  onClearCompletedAssignment,
   onDeclineOffer,
 }: {
   accepted: string | null;
   setAccepted: (value: string | null) => void;
   setNotice: (value: string) => void;
   offersList: RunnerOffer[];
-  liveAssignment: any;
-  onRefresh?: () => Promise<void>;
+  liveAssignment: RunnerAssignmentDto | null;
+  onRefresh?: () => Promise<boolean>;
+  onAssignmentClaimed?: (assignment: RunnerAssignmentDto) => void;
+  onClearCompletedAssignment?: () => void;
   onDeclineOffer?: (offerId: string) => void;
 }) {
   const [inspectingOfferId, setInspectingOfferId] = useState<string | null>(null);
@@ -796,13 +821,13 @@ function Jobs({
     }
     try {
       setNotice("Claiming dispatch offer...");
-      await runnerApi.claimOffer(offer.id);
-      setAccepted(offer.id);
-      setNotice("Job successfully claimed! Proceed to pickup handover.");
-      await onRefresh?.();
-    } catch (err: any) {
+      const claim = await runnerApi.claimOffer(offer.id);
+      onAssignmentClaimed?.(claimedAssignment(claim));
+      const refreshed = await onRefresh?.();
+      setNotice(refreshed ? "Job claimed. Assignment refreshed; proceed to pickup." : "Job claimed. Assignment will refresh shortly.");
+    } catch (err: unknown) {
       console.warn("Claim offer error:", err);
-      setNotice(err?.message || "Could not claim offer. It may have expired or been claimed by another runner.");
+      setNotice(dispatchErrorMessage(err, "Could not claim offer. It may have expired or been claimed by another runner."));
     }
   };
 
@@ -817,10 +842,10 @@ function Jobs({
     try {
       await runnerApi.verifyPickupPin(liveAssignment.jobId, pin.trim());
       setPin("");
-      setNotice("Pickup verified! Order is now in transit to customer.");
-      await onRefresh?.();
-    } catch (err: any) {
-      setPinError(err?.message || "Invalid pickup PIN. In testing: use 1234");
+      const refreshed = await onRefresh?.();
+      setNotice(refreshed ? "Pickup verified. Job is now in transit." : "Pickup verified. Job status will refresh shortly.");
+    } catch (err: unknown) {
+      setPinError(dispatchErrorMessage(err, "Could not verify pickup PIN. Check the code and try again."));
     } finally {
       setVerifying(false);
     }
@@ -837,10 +862,24 @@ function Jobs({
     try {
       await runnerApi.verifyDeliveryPin(liveAssignment.jobId, pin.trim());
       setPin("");
-      setNotice("Delivery verified! Order completed and earnings credited.");
-      await onRefresh?.();
-    } catch (err: any) {
-      setPinError(err?.message || "Invalid delivery PIN. In testing: use 1234");
+      try {
+        const refreshed = await onRefresh?.();
+        const deliveredJob = await runnerApi.getFulfillmentJob(liveAssignment.job.orderId);
+        onAssignmentClaimed?.({
+          ...liveAssignment,
+          status: "COMPLETED",
+          job: deliveredJob,
+        });
+        setNotice(
+          deliveredJob.status === "DELIVERED" && refreshed
+            ? "Delivery verified. Job completed."
+            : "Delivery verified. Job status will refresh shortly.",
+        );
+      } catch {
+        setNotice("Delivery verified. Job status will refresh shortly.");
+      }
+    } catch (err: unknown) {
+      setPinError(dispatchErrorMessage(err, "Could not verify delivery PIN. Check the code and try again."));
     } finally {
       setVerifying(false);
     }
@@ -1075,7 +1114,7 @@ function Jobs({
                   Vendor Pickup Handover PIN
                 </label>
                 <p className="text-[11px] text-text-muted">
-                  Ask vendor for the 4-digit handover PIN. (Test PIN: <strong className="text-action">1234</strong>)
+                  Ask the vendor for the 4-digit pickup handover PIN.
                 </p>
                 <div className="flex gap-2">
                   <input
@@ -1104,7 +1143,7 @@ function Jobs({
                   Customer Delivery Handover PIN
                 </label>
                 <p className="text-[11px] text-text-muted">
-                  Ask student recipient for their 4-digit PIN. (Test PIN: <strong className="text-action">1234</strong>)
+                  Ask the student recipient for their 4-digit delivery handover PIN.
                 </p>
                 <div className="flex gap-2">
                   <input
@@ -1138,6 +1177,7 @@ function Jobs({
                   className="w-full text-xs min-h-9"
                   onClick={() => {
                     setAccepted(null);
+                    onClearCompletedAssignment?.();
                     onRefresh?.();
                   }}
                 >
@@ -1185,6 +1225,11 @@ function Jobs({
 function RunnerWallet({ setNotice }: { setNotice: (value: string) => void }) {
   const { state, dispatch } = useBuyerDemo();
   const { wallet, payout } = state.runnerProfile;
+  const [ledger, setLedger] = useState<PayableLedgerResponseDto | null>(null);
+  const storedUser = getStoredUser();
+  const canReadLedger =
+    storedUser?.activeRole === "RUNNER" ||
+    storedUser?.roles.includes("RUNNER") === true;
   const policy = state.runnerPayoutFeePolicy;
   const [cashoutOpen, setCashoutOpen] = useState(false);
   const [reviewing, setReviewing] = useState(false);
@@ -1201,15 +1246,15 @@ function RunnerWallet({ setNotice }: { setNotice: (value: string) => void }) {
   const hasActivePayout = wallet.payouts.some(
     (item) => item.status === "pending" || item.status === "processing",
   );
-  const canRequest =
-    payout.status === "verified" &&
-    wallet.availableMinor > 0 &&
-    !hasActivePayout;
+  // Payout execution remains unavailable until a settlement provider and
+  // operational approval are in place. Earnings can still be reviewed here.
+  const canRequest = false;
   const totalPaidOutMinor = wallet.payouts
     .filter((item) => item.status === "paid")
     .reduce((total, item) => total + item.grossAmountMinor, 0);
   const totalEarnedMinor =
     wallet.availableMinor + wallet.pendingMinor + totalPaidOutMinor;
+  const availableEarningsMinor = ledger?.balanceKobo ?? wallet.availableMinor;
   const visiblePayouts = wallet.payouts.filter(
     (item) => statusFilter === "all" || item.status === statusFilter,
   );
@@ -1224,6 +1269,22 @@ function RunnerWallet({ setNotice }: { setNotice: (value: string) => void }) {
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, [cashoutOpen]);
+
+  useEffect(() => {
+    let active = true;
+    if (!canReadLedger) return;
+    financeApi
+      .getRunnerLedger()
+      .then((result) => {
+        if (active) setLedger(result);
+      })
+      .catch(() => {
+        // Keep the existing offline preview when the finance API is unavailable.
+      });
+    return () => {
+      active = false;
+    };
+  }, [canReadLedger]);
 
   function validateAmount() {
     if (!Number.isFinite(amountMinor) || amountMinor <= 0) {
@@ -1291,9 +1352,9 @@ function RunnerWallet({ setNotice }: { setNotice: (value: string) => void }) {
       tone: "bg-warning-soft text-warning",
     },
     {
-      label: "Available for cash-out",
-      value: wallet.availableMinor,
-      detail: "Ready to withdraw",
+      label: "Available earnings",
+      value: availableEarningsMinor,
+      detail: ledger ? "Payable tracking" : "Awaiting settlement",
       icon: WalletCards,
       tone: "bg-success-soft text-success",
     },
@@ -1353,16 +1414,15 @@ function RunnerWallet({ setNotice }: { setNotice: (value: string) => void }) {
             <Button
               type="button"
               disabled={!canRequest}
-              onClick={() => {
-                setCashoutOpen(true);
-                setReviewing(false);
-                setError("");
-              }}
-              aria-expanded={cashoutOpen}
+              aria-describedby="payout-availability"
             >
-              <ArrowUp className="size-4" aria-hidden="true" /> Cash out now
+              <ArrowUp className="size-4" aria-hidden="true" /> Cash out unavailable
             </Button>
           </div>
+          <p id="payout-availability" className="mt-4 rounded-xl bg-info-soft p-3 text-sm text-info">
+            Payout transfers are not enabled yet. We will notify you when a
+            verified settlement provider is available.
+          </p>
           {payout.status !== "verified" && (
             <p className="mt-4 rounded-xl bg-warning-soft p-3 text-sm text-warning">
               Payout requests are paused while the edited destination is pending
@@ -1398,12 +1458,12 @@ function RunnerWallet({ setNotice }: { setNotice: (value: string) => void }) {
               <Send className="size-5" aria-hidden="true" />
             </span>
             <div className="min-w-0">
-              <p className="text-sm text-text-muted sm:mt-4">Total paid out</p>
+              <p className="text-sm text-text-muted sm:mt-4">Recorded payout history</p>
               <p className="mt-0.5 text-xl font-medium tabular-nums sm:mt-1 sm:text-2xl">
                 {formatNaira(totalPaidOutMinor)}
               </p>
               <p className="mt-1 text-xs text-text-muted sm:mt-2">
-                Provider-confirmed payouts
+                Transfer confirmation is not available yet
               </p>
             </div>
           </article>
@@ -1501,43 +1561,6 @@ function RunnerWallet({ setNotice }: { setNotice: (value: string) => void }) {
                             {item.status[0].toUpperCase() +
                               item.status.slice(1)}
                           </StatusPill>
-                          {item.status === "pending" && (
-                            <Button
-                              variant="secondary"
-                              onClick={() =>
-                                setPayoutStatus(item.id, "processing")
-                              }
-                            >
-                              Mark processing
-                            </Button>
-                          )}
-                          {item.status === "processing" && (
-                            <Button
-                              variant="secondary"
-                              onClick={() => setPayoutStatus(item.id, "paid")}
-                            >
-                              Mark paid
-                            </Button>
-                          )}
-                          {(item.status === "pending" ||
-                            item.status === "processing") && (
-                            <Button
-                              variant="secondary"
-                              onClick={() => setPayoutStatus(item.id, "failed")}
-                            >
-                              Mark failed
-                            </Button>
-                          )}
-                          {item.status === "paid" && (
-                            <Button
-                              variant="secondary"
-                              onClick={() =>
-                                setPayoutStatus(item.id, "reversed")
-                              }
-                            >
-                              Mark reversed
-                            </Button>
-                          )}
                         </div>
                       </td>
                       <td className="px-5 py-4 text-xs text-text-muted">
@@ -1576,17 +1599,17 @@ function RunnerWallet({ setNotice }: { setNotice: (value: string) => void }) {
             <WalletHelpCard
               icon={Clock3}
               title="When can I withdraw?"
-              text="You can request a payout anytime cleared earnings are available."
+              text="Payout transfers will open after settlement operations are approved."
             />
             <WalletHelpCard
               icon={Info}
               title="What are the charges?"
-              text={`A ${policy.enabled ? `${policy.percentageBasisPoints / 100}%` : "0%"} platform fee is shown before confirmation.`}
+              text="Transfer charges will be shown before any future payout request."
             />
             <WalletHelpCard
               icon={Landmark}
               title="Bank account"
-              text="Keep your verified bank details current for simulated payout requests."
+              text="A verified settlement destination will be required when payouts open."
             />
             <WalletHelpCard
               icon={CircleHelp}
@@ -1596,9 +1619,8 @@ function RunnerWallet({ setNotice }: { setNotice: (value: string) => void }) {
           </div>
         </section>
         <p className="text-xs leading-5 text-text-muted">
-          Every payout action here is simulated. Available earnings represent a
-          demo ledger amount, not a bank balance or completed transfer. Only a
-          provider-confirmed result can mark a real payout as paid.
+          Earnings and payout records are tracking information, not a bank
+          balance or confirmation of a transfer.
         </p>
       </div>
 
@@ -1640,7 +1662,7 @@ function RunnerWallet({ setNotice }: { setNotice: (value: string) => void }) {
                     Available for cash-out
                   </p>
                   <p className="mt-1 text-2xl font-medium text-text tabular-nums">
-                    {formatNaira(wallet.availableMinor)}
+                {formatNaira(availableEarningsMinor)}
                   </p>
                 </div>
               </div>
@@ -2099,7 +2121,7 @@ function RunnerMessages({
   activeOffer,
   setNotice,
 }: {
-  liveAssignment?: any;
+  liveAssignment?: RunnerAssignmentDto | null;
   activeOffer?: RunnerOffer | null;
   setNotice?: (value: string) => void;
 }) {
@@ -2841,8 +2863,9 @@ function KycPanel({ runner, dispatch, close }: PanelProps) {
           </StatusPill>
         </div>
         <p className="mt-2 leading-6 text-text-muted">
-          This is a frontend-only review state. It does not contact a
-          university, identity provider or compliance team.
+          Identity documents are private and available only to authorised
+          operations reviewers. This screen shows status only; it does not
+          display or link document references.
         </p>
         {kyc.status === "rejected" && (
           <p className="mt-2 text-danger">{kyc.rejectionReason}</p>

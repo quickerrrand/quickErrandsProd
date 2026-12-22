@@ -23,9 +23,11 @@ import {
   chatApi,
   inquiryApi,
   mergeAndDeduplicateMessages,
+  supportApi,
   type BackendChatMessageDto,
   type LocalOrderChatMessage,
 } from "@/lib/api";
+import type { SupportTicketCategory } from "@/lib/api";
 
 type ChatFilter = "all" | Conversation["type"];
 export function MessagesScreen() {
@@ -55,6 +57,11 @@ export function MessagesScreen() {
     () => new URLSearchParams(window.location.search).get("vendorKind") ?? "",
     () => "",
   );
+  const requestedNewTicket = useSyncExternalStore(
+    () => () => undefined,
+    () => new URLSearchParams(window.location.search).get("newTicket") === "1",
+    () => false,
+  );
   const normalizedRequest =
     requestedConversation === "support"
       ? "conversation-support"
@@ -71,6 +78,12 @@ export function MessagesScreen() {
   const [mobileChat, setMobileChat] = useState(false);
   const [dismissedDeepLink, setDismissedDeepLink] = useState(false);
   const [notice, setNotice] = useState("");
+  const [supportCategory, setSupportCategory] = useState<SupportTicketCategory>("other");
+  const [supportSubject, setSupportSubject] = useState("");
+  const [supportDetails, setSupportDetails] = useState("");
+  const [supportSubmitting, setSupportSubmitting] = useState(false);
+  const [supportError, setSupportError] = useState("");
+  const [supportSubmitted, setSupportSubmitted] = useState(false);
   const chatHeadingRef = useRef<HTMLHeadingElement>(null);
   const lastConversationTrigger = useRef<HTMLButtonElement>(null);
 
@@ -487,6 +500,32 @@ export function MessagesScreen() {
     inquiryApi.markQuoteApproved(active.id);
     setNotice(`${active.quote.itemName} quote approved and added to cart.`);
   }
+
+  async function submitSupportTicket(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!supportSubject.trim() || !supportDetails.trim()) {
+      setSupportError("Add a subject and enough detail for our support team to help.");
+      return;
+    }
+    setSupportSubmitting(true);
+    setSupportError("");
+    try {
+      await supportApi.createTicket({
+        category: supportCategory,
+        subject: supportSubject.trim(),
+        description: supportDetails.trim(),
+        orderId: requestedOrderId || active?.orderId,
+      });
+      setSupportSubmitted(true);
+      setSupportSubject("");
+      setSupportDetails("");
+      setNotice("Support request submitted.");
+    } catch {
+      setSupportError("We could not submit your request. Please try again.");
+    } finally {
+      setSupportSubmitting(false);
+    }
+  }
   return (
     <BuyerPage
       eyebrow="Conversations"
@@ -657,6 +696,16 @@ export function MessagesScreen() {
                   </div>
                 </article>
               )}
+              {active.type === "support" && (requestedNewTicket || !supportSubmitted) && (
+                <form onSubmit={submitSupportTicket} className="rounded-card border border-border bg-surface p-4" aria-label="Contact QuickErrand Support">
+                  <div className="flex items-start justify-between gap-3"><div><h3 className="text-sm font-medium">Start a support request</h3><p className="mt-1 text-xs leading-5 text-text-muted">Include an order reference when your request is about a delivery or payment.</p></div>{requestedOrderId && <StatusPill tone="neutral">Order attached</StatusPill>}</div>
+                  <div className="mt-3 grid gap-3 sm:grid-cols-2"><label className="grid gap-1 text-xs font-medium">Category<select value={supportCategory} onChange={(event) => setSupportCategory(event.target.value as SupportTicketCategory)} className="h-10 rounded-lg border border-border bg-surface px-3 text-sm"><option value="order">Order</option><option value="payment">Payment</option><option value="delivery">Delivery</option><option value="safety">Safety</option><option value="account">Account</option><option value="feedback">Feedback</option><option value="other">Other</option></select></label><label className="grid gap-1 text-xs font-medium">Subject<TextInput value={supportSubject} onChange={(event) => setSupportSubject(event.target.value)} placeholder="How can we help?" maxLength={120} required /></label></div>
+                  <label className="mt-3 grid gap-1 text-xs font-medium">Details<textarea value={supportDetails} onChange={(event) => setSupportDetails(event.target.value)} placeholder="Tell us what happened and what you need help with." maxLength={2000} required className="min-h-24 rounded-lg border border-border bg-surface p-3 text-sm outline-none focus:border-action" /></label>
+                  {supportError && <p role="alert" className="mt-3 text-xs text-danger">{supportError}</p>}
+                  <div className="mt-3 flex justify-end"><Button disabled={supportSubmitting}>{supportSubmitting ? "Sending…" : "Submit request"}</Button></div>
+                </form>
+              )}
+              {active.type === "support" && supportSubmitted && <p className="rounded-xl border border-success/20 bg-success-soft p-3 text-sm text-success">Your support request was received. We’ll reply here when there is an update.</p>}
             </div>
             <form
               className="flex gap-2 border-t border-border p-3"

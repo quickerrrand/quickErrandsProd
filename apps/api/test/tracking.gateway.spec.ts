@@ -7,9 +7,28 @@ describe("TrackingGateway", () => {
   let mockServer: Partial<Server>;
   let mockSocket: Partial<Socket>;
   let toRoomMock: any;
+  let orderRepo: any;
+  let vendorRepo: any;
+  let jobRepo: any;
+  let assignmentRepo: any;
+  let runnerService: any;
 
   beforeEach(() => {
-    gateway = new TrackingGateway();
+    orderRepo = { findOne: vi.fn() };
+    vendorRepo = { findOne: vi.fn() };
+    jobRepo = { findOne: vi.fn() };
+    assignmentRepo = { findOne: vi.fn() };
+    runnerService = { getProfileById: vi.fn() };
+    gateway = new TrackingGateway(
+      { verifyAsync: vi.fn() } as any,
+      { get: vi.fn() } as any,
+      { findOne: vi.fn() } as any,
+      orderRepo,
+      vendorRepo,
+      jobRepo,
+      assignmentRepo,
+      runnerService,
+    );
 
     toRoomMock = {
       emit: vi.fn(),
@@ -23,13 +42,15 @@ describe("TrackingGateway", () => {
       id: "socket-123",
       join: vi.fn(),
       leave: vi.fn(),
+      data: { actor: { id: "buyer-1", roles: [] } },
     };
 
     gateway.server = mockServer as Server;
   });
 
-  it("should join order tracking room when handleJoinOrder is called", () => {
-    const res = gateway.handleJoinOrder(mockSocket as Socket, { orderId: "order-456" });
+  it("should join order tracking room for the order buyer", async () => {
+    orderRepo.findOne.mockResolvedValue({ id: "order-456", buyerId: "buyer-1" });
+    const res = await gateway.handleJoinOrder(mockSocket as Socket, { orderId: "order-456" });
 
     expect(mockSocket.join).toHaveBeenCalledWith("order:order-456");
     expect(res).toEqual({
@@ -38,8 +59,8 @@ describe("TrackingGateway", () => {
     });
   });
 
-  it("should return error when joining without orderId", () => {
-    const res = gateway.handleJoinOrder(mockSocket as Socket, {} as any);
+  it("should return error when joining without orderId", async () => {
+    const res = await gateway.handleJoinOrder(mockSocket as Socket, {} as any);
     expect(res).toEqual({
       event: "error",
       message: "orderId is required",
@@ -57,7 +78,7 @@ describe("TrackingGateway", () => {
     });
   });
 
-  it("should broadcast runner location to room when handleLocationUpdate is received", () => {
+  it("should broadcast runner location only from the assigned runner", async () => {
     const locationUpdate = {
       orderId: "order-456",
       latitude: 11.152,
@@ -66,7 +87,10 @@ describe("TrackingGateway", () => {
       speedMps: 4.5,
     };
 
-    const res = gateway.handleLocationUpdate(mockSocket as Socket, locationUpdate);
+    jobRepo.findOne.mockResolvedValue({ id: "job-1" });
+    assignmentRepo.findOne.mockResolvedValue({ runnerId: "runner-1" });
+    runnerService.getProfileById.mockResolvedValue({ id: "runner-1", accountId: "buyer-1" });
+    const res = await gateway.handleLocationUpdate(mockSocket as Socket, locationUpdate);
 
     expect(mockServer.to).toHaveBeenCalledWith("order:order-456");
     expect(toRoomMock.emit).toHaveBeenCalledWith("live_runner_position", expect.objectContaining({
@@ -77,6 +101,14 @@ describe("TrackingGateway", () => {
       speedMps: 4.5,
     }));
     expect(res.event).toBe("location_broadcasted");
+  });
+
+  it("rejects an unassigned client from joining order tracking", async () => {
+    orderRepo.findOne.mockResolvedValue({ id: "order-456", buyerId: "another-buyer" });
+    jobRepo.findOne.mockResolvedValue(null);
+    const res = await gateway.handleJoinOrder(mockSocket as Socket, { orderId: "order-456" });
+    expect(res).toEqual({ event: "error", message: "You are not allowed to track this order" });
+    expect(mockSocket.join).not.toHaveBeenCalled();
   });
 
   it("should programmatic broadcast runner location via broadcastRunnerLocation", () => {

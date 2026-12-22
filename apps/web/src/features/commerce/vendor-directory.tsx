@@ -111,7 +111,7 @@ export function VendorDirectory({ kind }: { kind: VendorKind }) {
       )}
       {available.length ? (
         <div className="mt-6 grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-          {available.map((vendor) => (
+          {available.map((vendor, index) => (
             <Link
               href={`${routes.store(vendor.slug)}?from=${kind}`}
               key={vendor.id}
@@ -122,6 +122,8 @@ export function VendorDirectory({ kind }: { kind: VendorKind }) {
                   src={vendor.image}
                   alt=""
                   fill
+                  sizes="(min-width: 1280px) 33vw, (min-width: 768px) 50vw, 100vw"
+                  priority={index === 0}
                   className="object-cover transition duration-300 group-hover:scale-[1.02]"
                 />
                 <span className="absolute right-3 top-3 flex items-center gap-1 rounded-full bg-surface px-3 py-1 text-sm font-medium">

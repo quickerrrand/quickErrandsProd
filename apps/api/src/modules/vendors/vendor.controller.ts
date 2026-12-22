@@ -40,6 +40,14 @@ export class VendorController {
     return this.vendorService.listVendors(campusId, category, search);
   }
 
+  @Get("vendors/mine")
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: "List businesses owned by the authenticated vendor owner" })
+  async listMyVendors(@CurrentUser("id") ownerId: string): Promise<Vendor[]> {
+    return this.vendorService.listOwnedVendors(ownerId);
+  }
+
   @Public()
   @Get("vendors/:id")
   @ApiOperation({ summary: "Get vendor profile with operating status and hours" })
