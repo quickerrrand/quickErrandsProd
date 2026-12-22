@@ -7,7 +7,7 @@
 | Area | Status |
 |---|---|
 | Product | Pre-launch. No public users, no real money. Not production-ready. See [launch gates](operations/launch-gates.md). |
-| Web (`apps/web`) | Buyer, vendor, runner and admin screens exist. Some screens call the API; others still use mock/demo data (`NEXT_PUBLIC_DEMO_MODE`). Admin modules marked "Not built" below are disabled in the UI. |
+| Web (`apps/web`) | Buyer, vendor, runner and admin screens exist. Screens call the API; fixture data appears only when `NEXT_PUBLIC_DEMO_MODE=true` (bannered). Admin modules marked "Not built" below are disabled in the UI. |
 | API (`apps/api`) | Partially implemented NestJS modular monolith: auth, campus, catalog, vendors, runners, orders, pricing, dispatch, payments, ledger, chat, inquiries, notifications, support, admin, workers. |
 | Payments | Paystack integration exists (initialize, verify, webhook, refund). **Untested in production; no live keys used.** Payment simulation exists only when `ENABLE_PAYMENT_SIMULATION=true` outside production. See [ADR-0006](adr/ADR-0006-payment-capture-and-refunds.md). |
 | Runner payouts | **Not built.** Earnings are recognised in the ledger at delivery; money is not paid out. See [ADR-0007](adr/ADR-0007-runner-payouts.md). |
@@ -52,4 +52,4 @@ The audit log is append-only by convention in application code; it is **not** cr
 ## Where to look
 
 - Decisions: [DECISIONS.md](DECISIONS.md) · Security: [SECURITY.md](SECURITY.md) · Tests: [TESTING_STRATEGY.md](TESTING_STRATEGY.md)
-- Roadmap: [roadmap](operations/roadmap.md) · Launch gates: [launch-gates](operations/launch-gates.md)
+- Roadmap: [roadmap](operations/roadmap.md) · Launch gates: [launch-gates](operations/launch-gates.md) · **What's left before go-live: [go-live checklist](operations/go-live-checklist.md)**
