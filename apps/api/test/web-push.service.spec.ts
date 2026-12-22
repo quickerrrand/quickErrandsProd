@@ -56,7 +56,7 @@ describe("WebPushService", () => {
       expect(result.success).toBe(false);
       expect(result.error).toBe("Invalid subscription keys");
     });
-  
+
 
     it("refuses endpoints that are not known push services", async () => {
       const result = await service.sendNotification(

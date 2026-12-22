@@ -24,4 +24,3 @@ export async function backfillMissingPinNonces(q: Pick<QueryRunner, "query">): P
   }
   return { backfilled: jobs.length, flagged: 0 };
 }
-
