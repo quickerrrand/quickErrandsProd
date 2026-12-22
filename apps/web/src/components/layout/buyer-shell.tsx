@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import Image from "next/image";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { Suspense, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   Bell,
@@ -77,9 +77,8 @@ function BuyerShellContent({
   avatar?: string;
 }) {
   const pathname = usePathname();
-  const searchParams = useSearchParams();
   const router = useRouter();
-  const { state, cartCount } = useBuyerDemo();
+  const { cartCount } = useBuyerDemo();
   const { status: sessionStatus, user: sessionUser } = useSession();
   const [query, setQuery] = useState("");
   const [notificationsOpen, setNotificationsOpen] = useState(false);
@@ -89,10 +88,8 @@ function BuyerShellContent({
   const [notificationsLoading, setNotificationsLoading] = useState(false);
   const notificationRequestVersion = useRef(0);
   const notificationSummaryLoaded = useRef(false);
-  const [requestedGuest, setRequestedGuest] = useState(
-    searchParams.get("guest") === "1",
-  );
-  const isGuest = requestedGuest || sessionStatus !== "authenticated";
+  // Guest view follows the real session only; a stale ?guest=1 link must not hide a signed-in buyer's account.
+  const isGuest = sessionStatus !== "authenticated";
   const isGuestPath = protectedPaths.some(
     (path) => pathname === path || pathname.startsWith(`${path}/`),
   );
@@ -100,19 +97,6 @@ function BuyerShellContent({
     firstName ?? sessionUser?.fullName.split(" ")[0] ?? "QuickErrand user";
   const displayAvatar = avatar;
   const notificationUnreadCount = apiUnreadCount ?? 0;
-
-  useEffect(() => {
-    if (searchParams.get("guest") === "1") {
-      window.sessionStorage.setItem("quickerrand-guest", "1");
-      setRequestedGuest(true);
-      return;
-    }
-    if (window.sessionStorage.getItem("quickerrand-guest") === "1") {
-      setRequestedGuest(true);
-      return;
-    }
-    setRequestedGuest(false);
-  }, [searchParams]);
 
   useEffect(() => {
     if (isGuest || (!notificationsOpen && notificationSummaryLoaded.current)) return;

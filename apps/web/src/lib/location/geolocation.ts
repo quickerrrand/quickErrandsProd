@@ -36,7 +36,7 @@ export async function requestCurrentLocation(options?: {
     };
   }
 
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve) => {
     navigator.geolocation.getCurrentPosition(
       (position) => {
         const rawCoords: Coordinates = {
@@ -54,15 +54,11 @@ export async function requestCurrentLocation(options?: {
           accuracyMeters: Math.round(position.coords.accuracy),
         });
       },
-      (error) => {
-        let code: GeolocationError['code'] = 'POSITION_UNAVAILABLE';
-        if (error.code === error.PERMISSION_DENIED) code = 'PERMISSION_DENIED';
-        else if (error.code === error.TIMEOUT) code = 'TIMEOUT';
-
+      () => {
         const fallbackCoords = fallbackZone === 'Kongo' ? KONGO_CAMPUS_BOUNDS.center : SAMARU_CAMPUS_BOUNDS.center;
         const nearest = getNearestLandmark(fallbackCoords);
 
-        // We resolve with fallback coordinates marked as simulated fallback, while attaching error details
+        // Any geolocation error resolves with campus-centre coordinates marked as a simulated fallback.
         resolve({
           coordinates: fallbackCoords,
           zone: fallbackZone,

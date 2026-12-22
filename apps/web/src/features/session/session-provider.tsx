@@ -54,6 +54,27 @@ function isInvalidSessionError(error: unknown) {
   return error instanceof ApiError && (error.status === 401 || error.status === 403);
 }
 
+/** Resolves the next session state, or null when a newer request superseded this one. */
+async function resolveSession(isCurrent: () => boolean): Promise<SessionState | null> {
+  const cachedUser = getStoredUser();
+  try {
+    const user = await authApi.getMe();
+    if (!isCurrent()) return null;
+    if (!isValidUser(user)) {
+      clearStoredSession();
+      return { status: "guest", user: null };
+    }
+    return { status: "authenticated", user };
+  } catch (error) {
+    if (!isCurrent()) return null;
+    if (isInvalidSessionError(error) || !isValidUser(cachedUser)) {
+      clearStoredSession();
+      return { status: "guest", user: null };
+    }
+    return { status: "unavailable", user: cachedUser };
+  }
+}
+
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<SessionState>({
     status: "booting",
@@ -61,30 +82,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   });
   const requestVersion = useRef(0);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(() => {
     const version = ++requestVersion.current;
     const isCurrent = () => requestVersion.current === version;
-    const cachedUser = getStoredUser();
-    try {
-      const user = await authApi.getMe();
-      if (!isCurrent()) return;
-      if (!isValidUser(user)) {
-        clearStoredSession();
-        if (!isCurrent()) return;
-        setState({ status: "guest", user: null });
-        return;
-      }
-      setState({ status: "authenticated", user });
-    } catch (error) {
-      if (!isCurrent()) return;
-      if (isInvalidSessionError(error) || !isValidUser(cachedUser)) {
-        clearStoredSession();
-        if (!isCurrent()) return;
-        setState({ status: "guest", user: null });
-        return;
-      }
-      setState({ status: "unavailable", user: cachedUser });
-    }
+    // setState only in the promise callback so effects never update state synchronously.
+    return resolveSession(isCurrent).then((next) => {
+      if (next && isCurrent()) setState(next);
+    });
   }, []);
 
   useEffect(() => {
@@ -110,6 +114,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const value = useMemo(() => ({ ...state, refresh }), [refresh, state]);
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
+}
+
+/** For providers that may render outside SessionProvider (isolated tests). */
+export function useOptionalSession(): SessionContextValue | null {
+  return useContext(SessionContext);
 }
 
 export function useSession() {

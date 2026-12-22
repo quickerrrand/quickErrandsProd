@@ -1,22 +1,17 @@
 'use client';
 
-import React, { useState, useEffect, useId } from 'react';
+import React, { useState, useId } from 'react';
 import {
   Coordinates,
-  CampusZone,
   CampusLandmark,
   LocationDetails,
-  GeolocationState,
 } from '../../lib/location/types';
 import {
   searchLandmarks,
   getNearestLandmark,
   detectCampusZone,
 } from '../../lib/location/abu-landmarks';
-import {
-  requestCurrentLocation,
-  checkGeolocationPermission,
-} from '../../lib/location/geolocation';
+import { requestCurrentLocation } from '../../lib/location/geolocation';
 import { InteractiveCampusMap } from './interactive-campus-map';
 import { SavedPlace } from '../../lib/buyer/types';
 import {
@@ -27,7 +22,6 @@ import {
   ChevronDown,
   ChevronUp,
   Bookmark,
-  AlertCircle,
   Loader2,
   Navigation,
 } from 'lucide-react';
@@ -54,23 +48,20 @@ export function LocationPicker({
   pinType = 'point',
   required = false,
   className = '',
-  allowSavePlace = false,
-  onSavePlace,
 }: LocationPickerProps) {
   const componentId = useId();
   const [searchQuery, setSearchQuery] = useState(value.landmark || '');
   const [isOpenDropdown, setIsOpenDropdown] = useState(false);
   const [showMap, setShowMap] = useState(false);
-  const [geoState, setGeoState] = useState<GeolocationState>('prompt');
   const [geoLoading, setGeoLoading] = useState(false);
   const [geoFeedback, setGeoFeedback] = useState<string | null>(null);
 
-  // Sync search input with value.landmark
-  useEffect(() => {
-    if (value.landmark && value.landmark !== searchQuery) {
-      setSearchQuery(value.landmark);
-    }
-  }, [value.landmark]);
+  // Sync search input when value.landmark changes (adjust state during render, not in an effect).
+  const [syncedLandmark, setSyncedLandmark] = useState(value.landmark);
+  if (value.landmark !== syncedLandmark) {
+    setSyncedLandmark(value.landmark);
+    if (value.landmark) setSearchQuery(value.landmark);
+  }
 
   const searchResults = searchLandmarks(searchQuery, value.zone);
 
@@ -260,7 +251,7 @@ export function LocationPicker({
                 })
               ) : (
                 <div className="p-3 text-xs text-slate-500 text-center">
-                  No registered campus landmarks found for "{searchQuery}". You can select your location on the map or enter details below.
+                  No registered campus landmarks found for “{searchQuery}”. You can select your location on the map or enter details below.
                 </div>
               )}
             </div>

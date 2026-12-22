@@ -1,265 +1,102 @@
-import {
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  within,
-} from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { initialBuyerDemoState } from "@/lib/buyer/fixtures";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/lib/api/api-client";
+import { orderApi } from "@/lib/api/order.api";
+import { paymentApi } from "@/lib/api/payment.api";
 import { PackageRequestScreen } from "./package-request-screen";
 
-const harness = vi.hoisted(() => ({
-  createOrder: vi.fn(() => "QE-PACKAGE"),
-  push: vi.fn(),
-}));
+const harness = vi.hoisted(() => ({ push: vi.fn() }));
 
-vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: harness.push }),
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: harness.push }) }));
+vi.mock("@/features/session/session-provider", () => ({
+  useSession: () => ({ user: { fullName: "Amina Yusuf", phone: "08031234567" } }),
 }));
-
+vi.mock("@/components/maps/interactive-campus-map", () => ({ InteractiveCampusMap: () => null }));
 vi.mock("@/components/layout/buyer-page", () => ({
-  BuyerPage: ({
-    title,
-    description,
-    children,
-  }: {
-    title: string;
-    description?: string;
-    children: React.ReactNode;
-  }) => (
-    <main>
-      <h1>{title}</h1>
-      {description && <p>{description}</p>}
-      {children}
-    </main>
-  ),
+  BuyerPage: ({ children }: { children: React.ReactNode }) => <main>{children}</main>,
 }));
 
-vi.mock("@/features/buyer-state/buyer-demo-provider", () => ({
-  useBuyerDemo: () => ({
-    state: initialBuyerDemoState,
-    createOrder: harness.createOrder,
-  }),
-}));
+const quote = {
+  quoteId: "q1",
+  expiresAt: new Date(Date.now() + 600_000).toISOString(),
+  lines: [],
+  subtotalKobo: 0,
+  deliveryFeeKobo: 120_000,
+  serviceFeeKobo: 15_000,
+  urgencyFeeKobo: 0,
+  vatKobo: 10_125,
+  tipKobo: 0,
+  totalKobo: 145_125,
+  currency: "NGN",
+};
 
-beforeEach(() => {
-  harness.createOrder.mockClear();
-  harness.push.mockClear();
-});
-
-afterEach(cleanup);
-
-async function completeRequiredDetails(
-  user: ReturnType<typeof userEvent.setup>,
-) {
-  fireEvent.change(
-    screen.getByRole("textbox", { name: "Package description" }),
-    { target: { value: "Sealed study notes" } },
-  );
-  fireEvent.change(screen.getByRole("textbox", { name: "Recipient name" }), {
-    target: { value: "Tunde Bello" },
-  });
-  fireEvent.change(screen.getByRole("textbox", { name: "Recipient phone" }), {
-    target: { value: "08035550199" },
-  });
-  fireEvent.change(screen.getByRole("textbox", { name: "Drop-off location" }), {
-    target: { value: "Faculty of Science, Main Campus" },
-  });
-  await user.click(
-    screen.getByRole("checkbox", {
-      name: /package is sealed, accurately described/i,
-    }),
-  );
+async function fillAndReview(user: ReturnType<typeof userEvent.setup>) {
+  fireEvent.change(screen.getByRole("textbox", { name: "Package description" }), { target: { value: "Sealed notes" } });
+  fireEvent.change(screen.getByRole("combobox", { name: "Pickup landmark" }), { target: { value: "Suleiman Hall" } });
+  fireEvent.change(screen.getByRole("combobox", { name: "Drop-off landmark" }), { target: { value: "Faculty of Science" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Recipient name" }), { target: { value: "Tunde Bello" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Recipient phone" }), { target: { value: "08035550199" } });
+  await user.click(screen.getByRole("checkbox", { name: /package is sealed, accurately described/i }));
+  await user.click(screen.getByRole("button", { name: "Review and get price" }));
 }
 
 describe("PackageRequestScreen", () => {
-  it("reveals conditional scheduling, matching and tip fields with fee disclosures", async () => {
-    const user = userEvent.setup();
-    render(<PackageRequestScreen />);
-
-    expect(screen.getByText(/Platform-calculated fees/i)).toBeInTheDocument();
-    expect(
-      screen.queryByText(/technical demo|frontend preview/i),
-    ).not.toBeInTheDocument();
-    expect(screen.getByText(/Estimated at ₦300/i)).toHaveTextContent(
-      /final charge is confirmed before payment/i,
-    );
-
-    await user.click(
-      screen.getByRole("radio", { name: /Schedule for later/i }),
-    );
-    expect(screen.getByLabelText("Pickup date")).toBeInTheDocument();
-    expect(screen.getByLabelText("Pickup time")).toBeInTheDocument();
-
-    await user.click(screen.getByRole("radio", { name: /Choose my runner/i }));
-    const runner = screen.getByLabelText(/Requested runner/);
-    expect(runner).toBeRequired();
-    expect(
-      within(runner).getByRole("option", { name: /Daniel O/i }),
-    ).toBeDisabled();
-
-    await user.click(screen.getByRole("button", { name: "Custom" }));
-    expect(screen.getByLabelText(/Custom tip amount/)).toBeInTheDocument();
-    await user.type(screen.getByLabelText(/Custom tip amount/), "750");
-    expect(
-      within(screen.getByRole("complementary")).getByText("Runner tip")
-        .nextElementSibling,
-    ).toHaveTextContent("₦750");
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    harness.push.mockClear();
   });
 
-  it("uses saved locations and validates before entering review", async () => {
-    const user = userEvent.setup();
+  it("asks the buyer to pick an unknown landmark instead of defaulting", async () => {
     render(<PackageRequestScreen />);
-
-    await user.selectOptions(
-      screen.getByLabelText("Use saved drop-off location"),
-      "place-department",
-    );
-    expect(screen.getByLabelText("Drop-off location")).toHaveValue(
-      "Faculty of Science, Main Campus",
-    );
-    expect(screen.getAllByLabelText("Landmark (optional)")[1]).toHaveValue(
-      "Beside Science Library",
-    );
-
-    fireEvent.change(
-      screen.getByRole("textbox", { name: "Package description" }),
-      { target: { value: "Sealed study notes" } },
-    );
-    fireEvent.change(screen.getByRole("textbox", { name: "Recipient name" }), {
-      target: { value: "Tunde Bello" },
-    });
-    fireEvent.change(screen.getByRole("textbox", { name: "Recipient phone" }), {
-      target: { value: "08035550199" },
-    });
-    await user.click(screen.getByRole("button", { name: "Review request" }));
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      /prohibited-item and package safety/i,
-    );
-    expect(harness.createOrder).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByRole("combobox", { name: "Pickup landmark" }), { target: { value: "behind the tree" } });
+    expect(screen.getByText(/don’t recognise that landmark/i)).toBeInTheDocument();
   });
 
-  it("reviews every detail, preserves edits, and submits exactly one deferred-payment request", async () => {
+  it("shows the server price and pays through Paystack with an idempotency key", async () => {
     const user = userEvent.setup();
+    const getQuote = vi.spyOn(orderApi, "getOrderQuote").mockResolvedValue(quote);
+    const create = vi.spyOn(orderApi, "createOrder").mockResolvedValue({ id: "o1", status: "AWAITING_PAYMENT" } as never);
+    const init = vi.spyOn(paymentApi, "initializePayment").mockResolvedValue({
+      authorizationUrl: "https://checkout.paystack.com/x",
+      reference: "r",
+      accessCode: "a",
+      amountKobo: 145_125,
+      currency: "NGN",
+    });
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign });
     render(<PackageRequestScreen />);
-    await completeRequiredDetails(user);
+    await fillAndReview(user);
 
-    fireEvent.change(screen.getAllByLabelText("Landmark (optional)")[0], {
-      target: { value: "North gate kiosk" },
-    });
-    fireEvent.change(screen.getAllByLabelText("Landmark (optional)")[1], {
-      target: { value: "Science Library" },
-    });
-    fireEvent.change(
-      screen.getByRole("textbox", { name: "Delivery instructions (optional)" }),
-      { target: { value: "Call the recipient at the faculty gate" } },
-    );
-    await user.upload(
-      screen.getByLabelText(/Add a package photo/i),
-      new File(["photo"], "sealed-package.jpg", { type: "image/jpeg" }),
-    );
-    await user.click(screen.getByRole("checkbox", { name: /Fragile item/i }));
-    await user.click(
-      screen.getByRole("checkbox", { name: /Request priority handling/i }),
-    );
-    await user.click(screen.getByRole("button", { name: "₦500" }));
-    await user.selectOptions(
-      screen.getByLabelText(/Preferred runner \(optional\)/),
-      "sulaiman",
-    );
+    await waitFor(() => expect(screen.getByText("₦1,451.25")).toBeInTheDocument());
+    expect(getQuote.mock.calls[0][0]).toMatchObject({ serviceType: "SEND_PACKAGE", dropoff: { landmark: "Faculty of Science" } });
+    expect(JSON.stringify(getQuote.mock.calls[0][0])).not.toMatch(/Kobo":\s*[1-9]/); // no client prices besides tip 0
 
-    await user.click(screen.getByRole("button", { name: "Review request" }));
-    expect(
-      screen.getByRole("heading", { name: "Review request" }),
-    ).toBeInTheDocument();
-    expect(screen.getByText("sealed-package.jpg")).toBeInTheDocument();
-    expect(screen.getByText(/North gate kiosk/)).toBeInTheDocument();
-    expect(screen.getByText(/Science Library/)).toBeInTheDocument();
-    expect(
-      screen.getByText(/Automatic matching · preferred Sulaiman A\./),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText("Priority handling").nextElementSibling,
-    ).toHaveTextContent("₦300");
-    expect(harness.createOrder).not.toHaveBeenCalled();
-
-    await user.click(screen.getByRole("button", { name: "Back to edit" }));
-    expect(
-      screen.getByRole("textbox", { name: "Package description" }),
-    ).toHaveValue("Sealed study notes");
-    await user.click(screen.getByRole("button", { name: "Review request" }));
-    await user.dblClick(
-      screen.getByRole("button", { name: "Submit package request" }),
-    );
-
-    expect(harness.createOrder).toHaveBeenCalledTimes(1);
-    expect(harness.createOrder).toHaveBeenCalledWith(
-      expect.objectContaining({
-        service: "package",
-        recordPaymentActivity: false,
-        deliveryAddress: "Faculty of Science, Main Campus",
-        deliveryInstructions: "Call the recipient at the faculty gate",
-        runnerPreference: "Automatic matching · preferred Sulaiman A.",
-        urgent: true,
-        deliveryFeeMinor: 120_000,
-        serviceFeeMinor: 15_000,
-        urgencyFeeMinor: 30_000,
-        tipMinor: 50_000,
-        totalMinor: 215_000,
-        items: [
-          expect.objectContaining({
-            name: "Sealed study notes",
-            options: expect.arrayContaining([
-              "Type: Documents",
-              "Size / weight: Small · up to 2 kg",
-              "Fragile: Yes",
-              "Photo: sealed-package.jpg",
-              "Pickup: Suleiman Hall, ABU Samaru",
-              "Sender: Amina Yusuf · +234 800 000 0000",
-              "Recipient: Tunde Bello · 08035550199",
-              "Pickup landmark: North gate kiosk",
-              "Drop-off landmark: Science Library",
-            ]),
-          }),
-        ],
-      }),
-    );
-    expect(harness.push).toHaveBeenCalledWith("/orders/QE-PACKAGE");
+    await user.click(screen.getByRole("button", { name: "Submit and pay" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://checkout.paystack.com/x"));
+    expect(create).toHaveBeenCalledWith({ quoteId: "q1" }, expect.stringMatching(/^[0-9a-f-]{36}$/));
+    expect(init).toHaveBeenCalledWith("o1", "/orders/o1");
+    vi.unstubAllGlobals();
   });
 
-  it("previews the selected local photo, retains its filename for review, and releases the object URL", async () => {
+  it("shows the error and reuses the same idempotency key on retry", async () => {
     const user = userEvent.setup();
-    const createObjectURL = vi
-      .spyOn(URL, "createObjectURL")
-      .mockReturnValue("blob:package-preview");
-    const revokeObjectURL = vi
-      .spyOn(URL, "revokeObjectURL")
-      .mockImplementation(() => undefined);
-    const view = render(<PackageRequestScreen />);
-    await completeRequiredDetails(user);
+    vi.spyOn(orderApi, "getOrderQuote").mockResolvedValue(quote);
+    const create = vi
+      .spyOn(orderApi, "createOrder")
+      .mockRejectedValueOnce(new ApiError(503, "UNAVAILABLE", "down"))
+      .mockResolvedValueOnce({ id: "o2", status: "AWAITING_VENDOR_CONFIRMATION" } as never);
+    render(<PackageRequestScreen />);
+    await fillAndReview(user);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Submit and pay" })).toBeEnabled());
 
-    await user.upload(
-      screen.getByLabelText(/Add a package photo/i),
-      new File(["photo"], "handover-photo.jpg", { type: "image/jpeg" }),
-    );
-    expect(createObjectURL).toHaveBeenCalledTimes(1);
-    expect(screen.getByAltText("Selected package preview")).toHaveAttribute(
-      "src",
-      "blob:package-preview",
-    );
+    await user.click(screen.getByRole("button", { name: "Submit and pay" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/couldn’t submit/i);
+    expect(harness.push).not.toHaveBeenCalled();
 
-    await user.click(screen.getByRole("button", { name: "Review request" }));
-    expect(screen.getByText("handover-photo.jpg")).toBeInTheDocument();
-    expect(screen.getByAltText("Selected package preview")).toHaveAttribute(
-      "src",
-      "blob:package-preview",
-    );
-
-    view.unmount();
-    expect(revokeObjectURL).toHaveBeenCalledWith("blob:package-preview");
-    createObjectURL.mockRestore();
-    revokeObjectURL.mockRestore();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(harness.push).toHaveBeenCalledWith("/orders/o2"));
+    expect(create.mock.calls[0][1]).toBe(create.mock.calls[1][1]);
   });
 });

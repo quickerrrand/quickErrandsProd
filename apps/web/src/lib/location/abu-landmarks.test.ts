@@ -7,7 +7,6 @@ import {
   estimateDeliveryMinutes,
   detectCampusZone,
   getNearestLandmark,
-  generateRoutePolyline,
   buildRoutePreview,
   SAMARU_CAMPUS_BOUNDS,
   KONGO_CAMPUS_BOUNDS,

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, type Mock } from "vitest";
 import {
   subscribeToRunnerAlerts,
   emitRunnerLocation,
@@ -7,12 +7,15 @@ import {
 } from "./tracking-socket";
 import { io } from "socket.io-client";
 
+type Handler = (data?: unknown) => void;
+type MockSocket = { emit: Mock; __trigger: (event: string, data?: unknown) => void };
+
 vi.mock("./api-client", () => ({
   getStoredToken: vi.fn(() => "test-access-token"),
 }));
 
 vi.mock("socket.io-client", () => {
-  const listeners: Record<string, Function[]> = {};
+  const listeners: Record<string, Handler[]> = {};
   const mockSocket = {
     connected: false,
     connect: vi.fn().mockImplementation(() => {
@@ -24,16 +27,16 @@ vi.mock("socket.io-client", () => {
       listeners["disconnect"]?.forEach((fn) => fn());
     }),
     emit: vi.fn(),
-    on: vi.fn().mockImplementation((event: string, handler: Function) => {
+    on: vi.fn().mockImplementation((event: string, handler: Handler) => {
       if (!listeners[event]) listeners[event] = [];
       listeners[event].push(handler);
     }),
-    off: vi.fn().mockImplementation((event: string, handler: Function) => {
+    off: vi.fn().mockImplementation((event: string, handler: Handler) => {
       if (listeners[event]) {
         listeners[event] = listeners[event].filter((h) => h !== handler);
       }
     }),
-    __trigger: (event: string, data?: any) => {
+    __trigger: (event: string, data?: unknown) => {
       listeners[event]?.forEach((fn) => fn(data));
     },
     __reset: () => {
@@ -52,7 +55,7 @@ describe("Tracking Socket - Runner Alerts", () => {
   });
 
   it("joins runner channel on connect and receives new offer alerts", () => {
-    const socket = getTrackingSocket() as any;
+    const socket = getTrackingSocket() as unknown as MockSocket;
     const onOffer = vi.fn();
     const onConn = vi.fn();
 
@@ -96,7 +99,7 @@ describe("Tracking Socket - Runner Alerts", () => {
   });
 
   it("emits runner GPS location updates to tracking room", () => {
-    const socket = getTrackingSocket() as any;
+    const socket = getTrackingSocket() as unknown as MockSocket;
     emitRunnerLocation("order-999", {
       latitude: 11.152,
       longitude: 7.649,

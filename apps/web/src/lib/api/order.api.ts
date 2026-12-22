@@ -1,73 +1,75 @@
 import { apiClient } from "./api-client";
 
-export interface OrderItemInputDto {
+export interface QuoteLineInput {
+  /** Catalog line. Exactly one of catalogItemId / inquiryId is set. */
   catalogItemId?: string;
-  name?: string;
+  /** Approved vendor inquiry quote; the server prices it from its own record. */
+  inquiryId?: string;
   quantity: number;
-  unitPriceKobo?: number;
-  options?: Array<{
-    name: string;
-    priceDeltaKobo: number;
-  }>;
+  optionIds: string[];
+}
+
+/** Task-based services (custom errand, package) describe items instead of catalog lines. */
+export interface TaskItemInput {
+  description: string;
+  quantity: number;
+  /** Buyer-declared estimate, clearly labelled as such; the server caps and confirms it. */
+  estimatedItemCostKobo?: number;
+}
+
+export interface DropoffPoint {
+  lat: number;
+  lng: number;
+  landmark: string;
+}
+
+export interface ScheduledWindow {
+  /** ISO 8601 with explicit +01:00 offset (Africa/Lagos). */
+  start: string;
+  end: string;
+  timezone: "Africa/Lagos";
 }
 
 export interface OrderQuoteRequestDto {
-  campusId: string;
   vendorId?: string;
   serviceType: string;
-  items: OrderItemInputDto[];
-  pickupLatitude: number;
-  pickupLongitude: number;
-  dropoffLatitude: number;
-  dropoffLongitude: number;
-  fulfillmentMode?: "DELIVERY" | "PICKUP";
-  packagingFeeKobo?: number;
-  tipKobo?: number;
+  items: Array<QuoteLineInput | TaskItemInput>;
+  dropoffLocationId?: string;
+  dropoff?: DropoffPoint;
+  pickup?: DropoffPoint;
+  tipKobo: number;
+  urgent: boolean;
+  scheduledWindow?: ScheduledWindow;
+  notes?: string;
+  recipient?: { name: string; phone: string };
 }
 
-export interface QuoteBreakdownDto {
-  subtotalKobo: number;
-  deliveryFeeKobo: number;
-  serviceFeeKobo: number;
-  packagingFeeKobo: number;
-  tipKobo: number;
+export interface QuoteLineDto {
+  catalogItemId?: string;
+  name: string;
+  quantity: number;
+  unitPriceKobo: number;
   totalKobo: number;
-  currency: string;
-  distanceMeters: number;
+  options?: string[];
 }
 
 export interface OrderQuoteResponseDto {
   quoteId: string;
-  checkoutMode: "EXPRESS" | "MANUAL";
-  isExpressEligible: boolean;
-  eligibilityReason: string;
+  expiresAt: string;
+  lines: QuoteLineDto[];
   subtotalKobo: number;
   deliveryFeeKobo: number;
   serviceFeeKobo: number;
-  packagingFeeKobo: number;
+  urgencyFeeKobo: number;
+  vatKobo: number;
   tipKobo: number;
   totalKobo: number;
   currency: string;
-  expiresAt: string;
 }
 
 export interface CreateOrderDto {
-  campusId: string;
-  vendorId?: string;
-  serviceType: string;
-  checkoutMode?: "EXPRESS" | "MANUAL";
-  fulfillmentMode?: "DELIVERY" | "PICKUP";
-  pickupAddressText: string;
-  dropoffAddressText: string;
-  pickupLatitude: number;
-  pickupLongitude: number;
-  dropoffLatitude: number;
-  dropoffLongitude: number;
-  scheduledWindowStart?: string;
-  scheduledWindowEnd?: string;
-  packagingFeeKobo?: number;
-  tipKobo?: number;
-  items: OrderItemInputDto[];
+  quoteId: string;
+  deliveryInstructions?: string;
 }
 
 export interface BackendOrderDto {
@@ -86,6 +88,8 @@ export interface BackendOrderDto {
   deliveryFeeKobo: number;
   serviceFeeKobo: number;
   packagingFeeKobo: number;
+  urgencyFeeKobo?: number;
+  vatKobo?: number;
   tipKobo: number;
   totalKobo: number;
   currency: string;
@@ -226,18 +230,20 @@ export function mapBackendOrderToDemoOrder(bo: BackendOrderDto): import("@/lib/b
               ? "Completed"
               : "In progress",
     totalMinor: bo.totalKobo,
-    checkoutMode: bo.checkoutMode?.toLowerCase() as any,
+    checkoutMode: bo.checkoutMode === "MANUAL" ? "manual" : "express",
     lifecycleStage,
     paymentStatus: isConfirmedPaid
       ? "confirmed"
       : bo.status === "AWAITING_PAYMENT" || bo.status === "PAYMENT_REQUIRED"
         ? "required"
         : "not_required",
-    fulfillment: bo.fulfillmentMode?.toLowerCase() as any,
+    fulfillment: bo.fulfillmentMode === "PICKUP" ? "pickup" : "delivery",
     deliveryAddress: bo.dropoffAddressText,
     subtotalMinor: bo.subtotalKobo,
     deliveryFeeMinor: bo.deliveryFeeKobo,
     serviceFeeMinor: bo.serviceFeeKobo,
+    urgencyFeeMinor: bo.urgencyFeeKobo ?? 0,
+    vatMinor: bo.vatKobo ?? 0,
     tipMinor: bo.tipKobo,
     items: bo.lineSnapshots?.map((ls) => ({
       id: ls.id,
@@ -257,15 +263,15 @@ export function mapBackendOrderToDemoOrder(bo: BackendOrderDto): import("@/lib/b
         : undefined,
     runner: bo.runner
       ? {
-          id: bo.runner.id || "RN-101",
+          id: bo.runner.id,
           name: bo.runner.name,
-          avatar: "/avatars/runner-default.jpg",
-          phone: bo.runner.phone || "08012345678",
-          rating: bo.runner.rating ?? 4.8,
+          avatar: "",
+          phone: bo.runner.phone ?? "",
+          rating: bo.runner.rating ?? 0,
           verified: true,
           status: bo.runner.status || "Assigned",
-          eta: bo.runner.eta || "5–7 mins",
-          conversationId: "conversation-runner",
+          eta: bo.runner.eta ?? "",
+          conversationId: `order-${bo.id}`,
           liveTracking: true,
         }
       : undefined,
@@ -273,6 +279,7 @@ export function mapBackendOrderToDemoOrder(bo: BackendOrderDto): import("@/lib/b
 }
 
 export const orderApi = {
+  /** Server-authoritative price. The client never computes or sends prices. */
   async getOrderQuote(dto: OrderQuoteRequestDto): Promise<OrderQuoteResponseDto> {
     return apiClient<OrderQuoteResponseDto>("/orders/quote", {
       method: "POST",
@@ -280,9 +287,11 @@ export const orderApi = {
     });
   },
 
-  async createOrder(dto: CreateOrderDto): Promise<BackendOrderDto> {
+  /** `idempotencyKey` must be a fresh uuid per user attempt, reused on automatic retries of that attempt. */
+  async createOrder(dto: CreateOrderDto, idempotencyKey: string): Promise<BackendOrderDto> {
     return apiClient<BackendOrderDto>("/orders", {
       method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
       body: JSON.stringify(dto),
     });
   },
@@ -307,26 +316,5 @@ export const orderApi = {
       method: "POST",
       body: JSON.stringify(dto),
     });
-  },
-
-  async simulatePayment(orderId: string): Promise<{ order: BackendOrderDto; paymentIntent: any }> {
-    return apiClient<{ order: BackendOrderDto; paymentIntent: any }>(`/orders/${orderId}/simulate-payment`, {
-      method: "POST",
-    });
-  },
-
-  async checkRunnerCapacity(params: {
-    campusId: string;
-    latitude?: number;
-    longitude?: number;
-    serviceType?: string;
-  }): Promise<{ available: boolean; eligibleRunnersCount: number; estimatedPickupMinutes: number }> {
-    const q = new URLSearchParams({
-      campusId: params.campusId,
-      ...(params.latitude !== undefined && { latitude: params.latitude.toString() }),
-      ...(params.longitude !== undefined && { longitude: params.longitude.toString() }),
-      ...(params.serviceType && { serviceType: params.serviceType }),
-    });
-    return apiClient(`/dispatch/capacity?${q.toString()}`);
   },
 };

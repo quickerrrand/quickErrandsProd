@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import {
@@ -8,23 +8,28 @@ import {
   ClipboardList,
   Clock,
   Flame,
-  Map as MapIcon,
   MapPin,
   Package,
-  Pill,
   ShoppingCart,
   Shirt,
-  Star,
   Utensils,
 } from "lucide-react";
-import { InteractiveCampusMap } from "@/components/maps/interactive-campus-map";
 import { BuyerShell } from "@/components/layout/buyer-shell";
-import { EmptyState } from "@/components/ui/async-states";
+import { EmptyState, ErrorState, Skeleton } from "@/components/ui/async-states";
 import { StatusPill } from "@/components/ui/status-pill";
 import { ButtonLink } from "@/components/ui/button";
+import { useSession } from "@/features/session/session-provider";
+import { useCampus } from "@/hooks/use-campus";
+import { useResource } from "@/hooks/use-resource";
+import { useServiceAvailability } from "@/hooks/use-service-availability";
+import { mapBackendOrderToDemoOrder, orderApi } from "@/lib/api/order.api";
+import { storefrontApi } from "@/lib/api/storefront.api";
+import { vendors as demoVendors } from "@/features/commerce/catalog";
+import { formatLagosDate, formatNaira } from "@/lib/buyer/format";
+import { isDemoMode } from "@/lib/demo-mode";
+import { greetingFor } from "@/lib/lagos-time";
 import { routes } from "@/lib/routes";
-import { useBuyerDemo } from "@/features/buyer-state/buyer-demo-provider";
-import type { HomeData, ServiceSummary } from "@/lib/types/home";
+import { BUYER_SERVICES, type ServiceSummary } from "@/lib/types/home";
 const icons = {
   food: Utensils,
   grocery: ShoppingCart,
@@ -32,7 +37,6 @@ const icons = {
   errand: ClipboardList,
   gas: Flame,
   laundry: Shirt,
-  pharmacy: Pill,
 };
 const tones = {
   orange: "bg-service-food-soft text-service-food",
@@ -42,22 +46,6 @@ const tones = {
   red: "bg-service-gas-soft text-danger",
   slate: "bg-surface-subtle text-text-muted",
 };
-const vendorSlugs: Record<string, string> = {
-  mamat: "mama-iya-delicacies",
-  samaru: "samaru-fresh-mart",
-  shawarma: "campus-shawarma",
-};
-const demoRunnerImages: Record<string, string> = {
-  sulaiman: "/images/runners/runner-1.svg",
-  habib: "/images/runners/runner-2.svg",
-  daniel: "/images/runners/runner-3.svg",
-};
-const money = (minor: number) =>
-  new Intl.NumberFormat("en-NG", {
-    style: "currency",
-    currency: "NGN",
-    maximumFractionDigits: 0,
-  }).format(minor / 100);
 function SectionTitle({ children }: { children: React.ReactNode }) {
   return (
     <div className="mb-4 flex items-center justify-between">
@@ -67,9 +55,9 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
     </div>
   );
 }
-function ServiceCard({ service }: { service: ServiceSummary }) {
+function ServiceCard({ service, enabled }: { service: ServiceSummary; enabled: boolean }) {
   const Icon = icons[service.id];
-  const disabled = service.availability !== "available";
+  const disabled = !enabled;
   const href = {
     food: routes.food,
     grocery: routes.groceries,
@@ -77,7 +65,6 @@ function ServiceCard({ service }: { service: ServiceSummary }) {
     errand: routes.customErrand,
     gas: routes.gasRefill,
     laundry: routes.laundry,
-    pharmacy: routes.pharmacy,
   }[service.id];
   return (
     <Link
@@ -97,9 +84,7 @@ function ServiceCard({ service }: { service: ServiceSummary }) {
         </p>
         {disabled && (
           <StatusPill tone="neutral">
-            {service.availability === "later"
-              ? "Coming later"
-              : "Activation pending"}
+            {service.phase === "later" ? "Coming later" : "Not available yet"}
           </StatusPill>
         )}
         {!disabled && <StatusPill tone="success">Available</StatusPill>}
@@ -110,18 +95,37 @@ function ServiceCard({ service }: { service: ServiceSummary }) {
     </Link>
   );
 }
-const APPROX_NEARBY_RUNNERS = [
-  { lat: 11.1510, lng: 7.6450 }, // Near Suleiman Hall
-  { lat: 11.1530, lng: 7.6465 }, // Near Danfodio Hall
-  { lat: 11.1495, lng: 7.6490 }, // Near Queen Amina Hall
-  { lat: 11.1465, lng: 7.6495 }, // Near Community Market / Sub Annex
-  { lat: 11.1535, lng: 7.6525 }, // Near Kashim Ibrahim Library
-];
+const noopSubscribe = () => () => undefined;
+const loadMyOrders = async () => (await orderApi.listMyOrders()).map(mapBackendOrderToDemoOrder);
 
-export function HomeScreen({ data }: { data: HomeData }) {
-  const { state } = useBuyerDemo();
-  const { profile } = state;
-  const [runnerViewMode, setRunnerViewMode] = useState<"list" | "map">("list");
+function useHomeData() {
+  const { status } = useSession();
+  const { campus, campusId } = useCampus();
+  const loadVendors = useCallback(
+    async () => (campusId ? (await storefrontApi.listVendors(campusId)).slice(0, 3) : []),
+    [campusId],
+  );
+  const vendors = useResource(isDemoMode || !campusId ? null : loadVendors);
+  const orders = useResource(!isDemoMode && status === "authenticated" ? loadMyOrders : null);
+  return {
+    campus,
+    vendors: isDemoMode ? demoVendors.slice(0, 3) : (vendors.data ?? null),
+    vendorError: !!vendors.error,
+    retryVendors: vendors.retry,
+    orders: orders.data ?? null,
+  };
+}
+
+export function HomeScreen() {
+  const { user } = useSession();
+  const { campus, vendors, vendorError, retryVendors, orders } = useHomeData();
+  const availability = useServiceAvailability();
+  // Null during SSR/hydration, then the viewer's local clock decides the greeting.
+  const greeting = useSyncExternalStore(noopSubscribe, () => greetingFor(), () => null);
+  const firstName = user?.fullName.split(" ")[0];
+  const activeOrder = orders?.find((order) => order.status === "active");
+  const recent = orders?.slice(0, 3) ?? [];
+
   return (
     <BuyerShell>
       <div className="mx-auto max-w-345 px-4 py-4 sm:px-6 lg:px-8">
@@ -135,14 +139,16 @@ export function HomeScreen({ data }: { data: HomeData }) {
             </p>
             <h1
               id="home-heading"
-              className="text-2xl font-semibold tracking-[-.03em] sm:text-3xl"
+              className="min-h-9 text-2xl font-semibold tracking-[-.03em] sm:text-3xl"
             >
-              {data.user.greeting}, {profile.firstName}!
+              {greeting ? `${greeting}${firstName ? `, ${firstName}` : ""}!` : <Skeleton className="h-8 w-56 bg-on-action/20" />}
             </h1>
-            <p className="mt-4 flex items-center gap-2 text-sm text-on-action/90">
-              <MapPin className="size-5 shrink-0" aria-hidden="true" />
-              {profile.campus}
-            </p>
+            {campus && (
+              <p className="mt-4 flex items-center gap-2 text-sm text-on-action/90">
+                <MapPin className="size-5 shrink-0" aria-hidden="true" />
+                {campus.name}
+              </p>
+            )}
           </div>
           <div
             aria-hidden="true"
@@ -150,9 +156,9 @@ export function HomeScreen({ data }: { data: HomeData }) {
           />
           <div
             aria-hidden="true"
-            className="absolute -right-14 -top-6 size-60 rounded-full border-[28px] border-white/5"
+            className="absolute -right-14 -top-6 size-60 rounded-full border-[28px] border-on-action/5"
           />
-          <p className="absolute right-[20%] top-1/2 hidden -translate-y-1/2 rotate-[-3deg] text-sm italic text-white lg:block">
+          <p className="absolute right-[20%] top-1/2 hidden -translate-y-1/2 rotate-[-3deg] text-sm italic text-on-action lg:block">
             Your campus
             <br />
             errands, made easy.
@@ -166,66 +172,73 @@ export function HomeScreen({ data }: { data: HomeData }) {
             priority
           />
         </section>
-        {data.activeRequest && (
+        {activeOrder && (
           <aside className="mt-3 flex items-center gap-3 rounded-card border border-border-strong bg-surface px-4 py-3">
             <span className="grid size-10 shrink-0 place-items-center rounded-full bg-surface-brand-soft text-action">
               <Package className="size-5" aria-hidden="true" />
             </span>
             <div className="min-w-0 flex-1">
-              <h2 className="text-sm font-medium">
-                {data.activeRequest.title}
-              </h2>
-              <p className="truncate text-xs text-text-muted sm:text-sm">
-                {data.activeRequest.detail}
-              </p>
+              <h2 className="text-sm font-medium">{activeOrder.title}</h2>
+              <p className="truncate text-xs text-text-muted sm:text-sm">{activeOrder.nextStep}</p>
             </div>
-            <ButtonLink
-              href={routes.order("QE-24018")}
-              variant="ghost"
-              className="shrink-0 px-2"
-            >
+            <ButtonLink href={routes.order(activeOrder.id)} variant="ghost" className="shrink-0 px-2">
               View progress <span aria-hidden="true">→</span>
             </ButtonLink>
           </aside>
         )}
         <section className="mt-8">
           <SectionTitle>Services</SectionTitle>
-          {data.services.length ? (
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {data.services.map((s) => (
-                <ServiceCard key={s.id} service={s} />
+          {availability.loading ? (
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3" role="status" aria-label="Loading services">
+              {BUYER_SERVICES.map((service) => (
+                <Skeleton key={service.id} className="h-24 w-full" />
               ))}
             </div>
           ) : (
-            <EmptyState
-              title="No services available"
-              description="Campus services will appear here when they are available."
-            />
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {BUYER_SERVICES.map((service) => (
+                <ServiceCard
+                  key={service.id}
+                  service={service}
+                  enabled={
+                    service.phase === "mvp"
+                      ? availability.failed || availability.isEnabled(service.serviceType)
+                      : service.phase === "gated" && availability.isEnabled(service.serviceType)
+                  }
+                />
+              ))}
+            </div>
           )}
         </section>
         <section className="mt-8">
           <SectionTitle>Nearby Vendors</SectionTitle>
-          {data.vendors.length ? (
+          {vendorError ? (
+            <ErrorState title="We couldn’t load vendors" retry={retryVendors} />
+          ) : !vendors ? (
+            <div className="grid gap-4 md:grid-cols-3" role="status" aria-label="Loading vendors">
+              {Array.from({ length: 3 }, (_, index) => (
+                <Skeleton key={index} className="h-64 w-full" />
+              ))}
+            </div>
+          ) : vendors.length ? (
             <div className="grid gap-4 md:grid-cols-3">
-              {data.vendors.map((v, index) => (
+              {vendors.map((v, index) => (
                 <Link
                   key={v.id}
-                  href={`${routes.store(vendorSlugs[v.id] ?? v.id)}?from=home`}
+                  href={`${routes.store(v.slug)}?from=home`}
                   className="overflow-hidden rounded-card border border-border bg-surface shadow-card"
                 >
-                  <div className="relative aspect-[2/1]">
-                    <Image
-                      src={v.image}
-                      alt={`${v.name} storefront selection`}
-                      fill
-                      priority={index === 0}
-                      sizes="(min-width: 768px) 33vw, 100vw"
-                      className="object-cover"
-                    />
-                    <span className="absolute right-3 top-3 flex items-center gap-1 rounded-full bg-white px-2.5 py-1 text-xs font-medium">
-                      <Star className="size-3 fill-star text-star" />
-                      {v.rating}
-                    </span>
+                  <div className="relative aspect-[2/1] bg-surface-subtle">
+                    {v.image && (
+                      <Image
+                        src={v.image}
+                        alt={`${v.name} storefront`}
+                        fill
+                        priority={index === 0}
+                        sizes="(min-width: 768px) 33vw, 100vw"
+                        className="object-cover"
+                      />
+                    )}
                   </div>
                   <div className="p-4">
                     <div className="flex items-start justify-between gap-2">
@@ -236,17 +249,19 @@ export function HomeScreen({ data }: { data: HomeData }) {
                       <StatusPill>{v.status}</StatusPill>
                     </div>
                     <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-text-muted">
-                      <span className="flex items-center gap-1">
-                        <Clock className="size-4" />
-                        {v.eta}
-                      </span>
+                      {(v.hoursToday ?? v.eta) && (
+                        <span className="flex items-center gap-1">
+                          <Clock className="size-4" aria-hidden="true" />
+                          {v.hoursToday ?? v.eta}
+                        </span>
+                      )}
                       <span className="flex items-center gap-1 text-action">
-                        <Bike className="size-4" />
+                        <Bike className="size-4" aria-hidden="true" />
                         Delivery
                       </span>
-                      <span className="ml-auto font-medium text-text">
-                        {money(v.deliveryFromMinor)}+
-                      </span>
+                      {v.deliveryMinor ? (
+                        <span className="ml-auto font-medium text-text">{formatNaira(v.deliveryMinor)}+</span>
+                      ) : null}
                     </div>
                   </div>
                 </Link>
@@ -254,8 +269,8 @@ export function HomeScreen({ data }: { data: HomeData }) {
             </div>
           ) : (
             <EmptyState
-              title="No nearby vendors"
-              description="Try again later as campus stores update their availability."
+              title="No vendors yet"
+              description="Campus stores will appear here once they’re approved."
             />
           )}
         </section>
@@ -268,125 +283,31 @@ export function HomeScreen({ data }: { data: HomeData }) {
               Post a custom errand and get it done fast.
             </h2>
             <p className="mt-1 text-sm text-text-muted">
-              Verified runners for safe tasks.
+              Verified runners for safe, legal tasks.
             </p>
           </div>
           <ButtonLink href={routes.customErrand} className="shrink-0">
             Post new errand <span aria-hidden="true">→</span>
           </ButtonLink>
         </aside>
-        <section className="mt-8">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-xl font-semibold tracking-[-.02em] sm:text-2xl">
-              Runner Preview & Campus Presence
-            </h2>
-            <div className="inline-flex rounded-lg bg-surface border border-border p-1 text-xs font-medium">
-              <button
-                type="button"
-                onClick={() => setRunnerViewMode("list")}
-                className={`px-3 py-1 rounded-md transition-all ${
-                  runnerViewMode === "list"
-                    ? "bg-action text-on-action shadow-xs"
-                    : "text-text-muted hover:text-text"
-                }`}
-              >
-                List view
-              </button>
-              <button
-                type="button"
-                onClick={() => setRunnerViewMode("map")}
-                className={`px-3 py-1 rounded-md transition-all flex items-center gap-1.5 ${
-                  runnerViewMode === "map"
-                    ? "bg-action text-on-action shadow-xs"
-                    : "text-text-muted hover:text-text"
-                }`}
-              >
-                <MapIcon className="size-3.5" />
-                <span>Campus map</span>
-              </button>
-            </div>
-          </div>
-
-          {runnerViewMode === "map" ? (
-            <div className="space-y-2">
-              <InteractiveCampusMap
-                nearbyRunners={APPROX_NEARBY_RUNNERS}
-                interactiveMode="none"
-                heightClass="h-[340px] sm:h-[400px]"
-              />
-              <p className="text-[11px] text-text-muted px-1 flex items-center gap-1">
-                <span className="size-1.5 rounded-full bg-success inline-block" />
-                Runner locations are shown as approximate campus coverage zones to protect runner privacy.
-              </p>
-            </div>
-          ) : data.runners.length ? (
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {data.runners.map((r) => (
-                <article
-                  key={r.id}
-                  className="flex items-center gap-3 rounded-card border border-border bg-surface p-4"
-                >
-                  <Image
-                    src={demoRunnerImages[r.id] ?? r.image}
-                    alt={`Portrait of ${r.name}, a fictional demo runner`}
-                    width={56}
-                    height={56}
-                    className="size-14 rounded-full object-cover"
-                  />
-                  <div>
-                    <h3 className="text-sm font-semibold">{r.name}</h3>
-                    <p className="mt-1 text-xs text-text-muted">
-                      <Star className="mr-1 inline size-3 fill-star text-star" />
-                      {r.rating} · {r.transport} · {r.area} ({r.distance})
-                    </p>
-                    <StatusPill>{r.verificationLabel}</StatusPill>
-                  </div>
-                </article>
-              ))}
-            </div>
-          ) : (
-            <EmptyState
-              title="No runner previews"
-              description="Sample runner profiles will appear here when available."
-            />
-          )}
-        </section>
         <section className="mt-8 pb-8">
           <SectionTitle>Recent Activity</SectionTitle>
-          {data.activities.length ? (
+          {recent.length ? (
             <div className="grid gap-3 md:grid-cols-3">
-              {data.activities.map((a) => (
-                <article
-                  key={a.id}
-                  className="flex items-center gap-3 rounded-card border border-border bg-surface p-3"
+              {recent.map((order) => (
+                <Link
+                  key={order.id}
+                  href={routes.order(order.id)}
+                  className="flex items-center gap-3 rounded-card border border-border bg-surface p-3 hover:border-border-strong"
                 >
-                  <Image
-                    src={a.image}
-                    alt=""
-                    width={48}
-                    height={48}
-                    className="size-12 rounded-lg object-cover"
-                  />
-
                   <div className="min-w-0 flex-1">
-                    <h3 className="truncate text-sm font-medium">{a.title}</h3>
-                    <p className="truncate text-xs text-text-muted">
-                      {a.provider} · {a.time}
-                    </p>
+                    <h3 className="truncate text-sm font-medium">{order.title}</h3>
+                    <p className="truncate text-xs text-text-muted">{formatLagosDate(order.placedAt)}</p>
                   </div>
-
-                  <StatusPill
-                    tone={
-                      a.status === "Delivered"
-                        ? "success"
-                        : a.status === "On the way"
-                          ? "info"
-                          : "warning"
-                    }
-                  >
-                    {a.status}
+                  <StatusPill tone={order.status === "completed" ? "success" : order.status === "active" ? "info" : "warning"}>
+                    {order.stage}
                   </StatusPill>
-                </article>
+                </Link>
               ))}
             </div>
           ) : (

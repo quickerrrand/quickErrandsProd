@@ -2,432 +2,214 @@
 
 import { useMemo, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import {
-  CalendarClock,
-  CheckCircle2,
-  Map as MapIcon,
-  MapPin,
-  PackageCheck,
-  ShieldCheck,
-  Sparkles,
-} from "lucide-react";
-import { InteractiveCampusMap } from "@/components/maps/interactive-campus-map";
-import {
-  searchLandmarks,
-  buildRoutePreview,
-  formatDistance,
-} from "@/lib/location/abu-landmarks";
+import Link from "next/link";
+import { CalendarClock, MapPin, ShieldCheck, Sparkles } from "lucide-react";
 import { BuyerPage } from "@/components/layout/buyer-page";
+import { LocationPicker } from "@/components/maps/location-picker";
 import { Button } from "@/components/ui/button";
-import { DemoNotice } from "@/components/ui/demo-notice";
-import {
-  FormField,
-  SelectInput,
-  TextArea,
-  TextInput,
-} from "@/components/ui/form-field";
-import { useBuyerDemo } from "@/features/buyer-state/buyer-demo-provider";
-import { formatNaira } from "@/lib/buyer/format";
+import { FormField, SelectInput, TextArea, TextInput } from "@/components/ui/form-field";
+import { isStaleQuoteError, ORDER_CREATE_ERRORS, QuoteBreakdown, useOrderQuote } from "@/features/commerce/quote";
+import { apiErrorMessage } from "@/lib/api/error-message";
+import { orderApi, type OrderQuoteRequestDto } from "@/lib/api/order.api";
+import { paymentApi } from "@/lib/api/payment.api";
+import { LAGOS_LABEL, lagosIso, lagosNow } from "@/lib/lagos-time";
+import type { LocationDetails } from "@/lib/location/types";
 import { routes } from "@/lib/routes";
-import { orderApi, getStoredToken } from "@/lib/api";
 
-type RequestKind = "package" | "errand";
+/** Max buyer-declared item estimate in kobo (₦50,000) until the business cap is confirmed; the server enforces the real cap. */
+export const MAX_ESTIMATE_KOBO = 5_000_000;
+const PAYABLE = new Set(["AWAITING_PAYMENT", "PAYMENT_REQUIRED"]);
 
 interface RequestValidationInput {
   description: string;
-  pickup: string;
-  dropoff: string;
+  pickup: LocationDetails;
+  dropoff: LocationDetails;
   accepted: boolean;
   timing: "asap" | "scheduled";
-  schedule: string;
+  date: string;
+  start: string;
+  end: string;
 }
 
 export function validateServiceRequest(input: RequestValidationInput) {
-  if (
-    !input.description.trim() ||
-    !input.pickup.trim() ||
-    !input.dropoff.trim() ||
-    !input.accepted
-  ) {
-    return "Complete the required details and confirm the safety policy.";
+  if (!input.description.trim()) return "Describe the task.";
+  // Free text is never silently mapped to a default point: the buyer must pick a known landmark.
+  if (!input.pickup.coordinates || !input.pickup.landmark) return "Pick the pickup landmark from the list or map.";
+  if (!input.dropoff.coordinates || !input.dropoff.landmark) return "Pick the drop-off landmark from the list or map.";
+  if (input.timing === "scheduled") {
+    if (!input.date || !input.start || !input.end) return "Choose a date and service window.";
+    if (input.end <= input.start) return "The service window must end after it starts.";
   }
-  if (input.timing === "scheduled" && !input.schedule) {
-    return "Choose a service window for this scheduled request.";
-  }
+  if (!input.accepted) return "Confirm the safety policy to continue.";
   return null;
 }
 
-const copy = {
-  package: {
-    eyebrow: "Campus delivery",
-    title: "Send a package",
-    description:
-      "Share the pickup and drop-off details. QuickErrand will calculate a clear delivery fee before you confirm.",
-    itemLabel: "What are you sending?",
-    itemPlaceholder: "For example, sealed study notes in an envelope",
-    totalMinor: 130000,
-  },
-  errand: {
-    eyebrow: "Safe custom tasks",
-    title: "Request an errand",
-    description:
-      "Choose a supported task and describe what you need. Ambiguous or prohibited requests are reviewed before matching.",
-    itemLabel: "Task instructions",
-    itemPlaceholder:
-      "Explain the task, handover details and anything the runner should know",
-    totalMinor: 150000,
-  },
-} as const;
-
-export function ServiceRequestForm({ kind }: { kind: RequestKind }) {
-  const details = copy[kind];
+export function ServiceRequestForm({ kind }: { kind: "errand" }) {
   const router = useRouter();
-  const { createOrder, state } = useBuyerDemo();
   const [timing, setTiming] = useState<"asap" | "scheduled">("asap");
-  const [category, setCategory] = useState(
-    kind === "package" ? "documents" : "campus-pickup",
-  );
+  const [category, setCategory] = useState("campus-pickup");
   const [description, setDescription] = useState("");
-  const [pickup, setPickup] = useState(state.profile.places[0]?.address ?? "");
-  const [dropoff, setDropoff] = useState("");
-  const [schedule, setSchedule] = useState("");
-  const [matching, setMatching] = useState("automatic");
+  const [estimate, setEstimate] = useState("");
+  const [pickup, setPickup] = useState<LocationDetails>({ address: "" });
+  const [dropoff, setDropoff] = useState<LocationDetails>({ address: "" });
+  const [date, setDate] = useState("");
+  const [start, setStart] = useState("");
+  const [end, setEnd] = useState("");
+  const [urgent, setUrgent] = useState(false);
   const [accepted, setAccepted] = useState(false);
   const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const errorRef = useRef<HTMLParagraphElement>(null);
-  const [showMap, setShowMap] = useState(false);
+  const idempotency = useRef<{ quoteId: string; key: string } | null>(null);
 
-  const pickupCoords = useMemo(() => {
-    if (!pickup.trim()) return null;
-    const match = searchLandmarks(pickup)[0];
-    return match?.coordinates || searchLandmarks("samaru market")[0]?.coordinates;
-  }, [pickup]);
+  const estimateKobo = Number(estimate || 0) * 100;
+  const estimateError = estimateKobo > MAX_ESTIMATE_KOBO ? `Estimates are capped at ₦${MAX_ESTIMATE_KOBO / 100}.` : undefined;
+  const validation = validateServiceRequest({ description, pickup, dropoff, accepted: true, timing, date, start, end });
 
-  const dropoffCoords = useMemo(() => {
-    if (!dropoff.trim()) return null;
-    const match = searchLandmarks(dropoff)[0];
-    return match?.coordinates || searchLandmarks("suleiman hall")[0]?.coordinates;
-  }, [dropoff]);
+  const request = useMemo<OrderQuoteRequestDto | null>(() => {
+    if (validation || estimateError || !pickup.coordinates || !dropoff.coordinates) return null;
+    return {
+      serviceType: "CUSTOM_ERRAND",
+      items: [
+        {
+          description: `[${category}] ${description.trim()}`,
+          quantity: 1,
+          ...(estimateKobo ? { estimatedItemCostKobo: estimateKobo } : {}),
+        },
+      ],
+      pickup: { lat: pickup.coordinates.lat, lng: pickup.coordinates.lng, landmark: pickup.landmark ?? "" },
+      dropoff: { lat: dropoff.coordinates.lat, lng: dropoff.coordinates.lng, landmark: dropoff.landmark ?? "" },
+      tipKobo: 0,
+      urgent: timing === "asap" && urgent,
+      ...(timing === "scheduled"
+        ? { scheduledWindow: { start: lagosIso(date, start), end: lagosIso(date, end), timezone: "Africa/Lagos" as const } }
+        : {}),
+    };
+  }, [category, date, description, dropoff, end, estimateError, estimateKobo, pickup, start, timing, urgent, validation]);
 
-  const errandRoute = useMemo(() => {
-    if (!pickupCoords || !dropoffCoords) return null;
-    return buildRoutePreview(
-      pickupCoords,
-      dropoffCoords,
-      pickup.trim() || "Pickup Point",
-      dropoff.trim() || "Drop-off Point",
-    );
-  }, [pickupCoords, dropoffCoords, pickup, dropoff]);
-
-  const quote = useMemo(() => {
-    const scheduleFee = timing === "scheduled" ? 20000 : 0;
-    return details.totalMinor + scheduleFee;
-  }, [details.totalMinor, timing]);
+  const { quote, loading, error: quoteError, retry } = useOrderQuote(request);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const validationError = validateServiceRequest({
-      description,
-      pickup,
-      dropoff,
-      accepted,
-      timing,
-      schedule,
-    });
-    if (validationError) {
-      setError(validationError);
+    if (submitting) return;
+    const validationError = validateServiceRequest({ description, pickup, dropoff, accepted, timing, date, start, end });
+    if (validationError || !quote) {
+      setError(validationError ?? "Wait for the price to load, then try again.");
       requestAnimationFrame(() => errorRef.current?.focus());
       return;
     }
-
-    const token = typeof window !== "undefined" ? getStoredToken() : null;
-    let backendOrderId: string | undefined;
-
-    if (token && process.env.NODE_ENV !== "test") {
-      try {
-        const backendRes = await orderApi.createOrder({
-          campusId: "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7d01",
-          serviceType: kind === "package" ? "SEND_PACKAGE" : "CUSTOM_ERRAND",
-          checkoutMode: "MANUAL",
-          fulfillmentMode: "DELIVERY",
-          pickupAddressText: pickup.trim(),
-          dropoffAddressText: dropoff.trim(),
-          pickupLatitude: pickupCoords?.lat || 11.152,
-          pickupLongitude: pickupCoords?.lng || 7.649,
-          dropoffLatitude: dropoffCoords?.lat || 11.155,
-          dropoffLongitude: dropoffCoords?.lng || 7.647,
-          packagingFeeKobo: 0,
-          tipKobo: 0,
-          items: [
-            {
-              name: `${kind === "package" ? "Package Delivery" : "Custom Errand"}: ${description.trim()}`,
-              quantity: 1,
-              unitPriceKobo: 0,
-            },
-          ],
-        });
-        backendOrderId = backendRes.id;
-        try {
-          await orderApi.simulatePayment(backendOrderId);
-        } catch (payErr) {
-          console.warn("Errand payment simulation notice:", payErr);
-        }
-      } catch (err) {
-        console.warn("Backend errand order creation notice:", err);
-      }
+    setError("");
+    setSubmitting(true);
+    if (idempotency.current?.quoteId !== quote.quoteId) {
+      idempotency.current = { quoteId: quote.quoteId, key: crypto.randomUUID() };
     }
-
-    const orderData = {
-      service: kind,
-      title:
-        kind === "package" ? `Send ${description.trim()}` : description.trim(),
-      totalMinor: quote,
-      scheduledWindow:
-        timing === "scheduled"
-          ? new Date(schedule).toLocaleString()
-          : undefined,
-    };
-    const orderId = backendOrderId
-      ? createOrder(orderData, false, backendOrderId)
-      : createOrder(orderData);
-    router.push(routes.order(orderId));
+    try {
+      const order = await orderApi.createOrder({ quoteId: quote.quoteId }, idempotency.current.key);
+      if (PAYABLE.has(order.status)) {
+        const payment = await paymentApi.initializePayment(order.id, routes.order(order.id));
+        window.location.assign(payment.authorizationUrl);
+        return;
+      }
+      router.push(routes.order(order.id));
+    } catch (caught) {
+      // No local "order" is created on failure: show why and let the buyer retry the same attempt.
+      setError(apiErrorMessage(caught, ORDER_CREATE_ERRORS, "We couldn’t create your request. Please try again."));
+      if (isStaleQuoteError(caught)) void retry();
+      setSubmitting(false);
+      requestAnimationFrame(() => errorRef.current?.focus());
+    }
   }
+
+  const { date: today } = lagosNow();
 
   return (
     <BuyerPage
-      eyebrow={details.eyebrow}
-      title={details.title}
-      description={details.description}
+      eyebrow="Safe custom tasks"
+      title="Request an errand"
+      description="Describe what you need. Ambiguous or prohibited requests are reviewed before a runner is matched."
     >
-      <DemoNotice>
-        This is a functional frontend preview. The fee and matching result are
-        simulated; no payment or live runner request is made.
-      </DemoNotice>
-
-      <form
-        onSubmit={submit}
-        className="mt-5 grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_22rem]"
-      >
+      <form onSubmit={submit} noValidate className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_22rem]" data-kind={kind}>
         <div className="space-y-5">
           <section className="rounded-card border border-border bg-surface p-5 shadow-card sm:p-6">
             <div className="mb-5 flex items-center gap-3">
               <span className="grid size-10 place-items-center rounded-xl bg-surface-brand-soft text-action">
-                {kind === "package" ? (
-                  <PackageCheck className="size-5" aria-hidden="true" />
-                ) : (
-                  <Sparkles className="size-5" aria-hidden="true" />
-                )}
+                <Sparkles className="size-5" aria-hidden="true" />
               </span>
-              <div>
-                <h2 className="font-medium">Request details</h2>
-                <p className="text-sm text-text-muted">
-                  Clear details help the right runner respond.
-                </p>
-              </div>
+              <h2 className="font-medium">Request details</h2>
             </div>
-
             <div className="grid gap-4 sm:grid-cols-2">
-              <FormField
-                label={kind === "package" ? "Package type" : "Task category"}
-                htmlFor="request-category"
-              >
-                <SelectInput
-                  id="request-category"
-                  value={category}
-                  onChange={(event) => setCategory(event.target.value)}
-                >
-                  {kind === "package" ? (
-                    <>
-                      <option value="documents">Documents</option>
-                      <option value="small-parcel">Small parcel</option>
-                      <option value="gift">Gift or personal item</option>
-                    </>
-                  ) : (
-                    <>
-                      <option value="campus-pickup">Campus pickup</option>
-                      <option value="document-help">
-                        Document or print help
-                      </option>
-                      <option value="queue">Safe queue task</option>
-                      <option value="other-safe">Other supported task</option>
-                    </>
-                  )}
+              <FormField label="Task category">
+                <SelectInput value={category} onChange={(event) => setCategory(event.target.value)}>
+                  <option value="campus-pickup">Campus pickup</option>
+                  <option value="document-help">Document or print help</option>
+                  <option value="queue">Safe queue task</option>
+                  <option value="other-safe">Other supported task</option>
                 </SelectInput>
               </FormField>
-              <FormField label="Timing" htmlFor="request-timing">
-                <SelectInput
-                  id="request-timing"
-                  value={timing}
-                  onChange={(event) =>
-                    setTiming(event.target.value as "asap" | "scheduled")
-                  }
-                >
-                  <option value="asap">ASAP</option>
+              <FormField label="Timing">
+                <SelectInput value={timing} onChange={(event) => setTiming(event.target.value as "asap" | "scheduled")}>
+                  <option value="asap">As soon as possible</option>
                   <option value="scheduled">Schedule a service window</option>
                 </SelectInput>
               </FormField>
             </div>
-
-            <div className="mt-4">
-              <FormField
-                label={details.itemLabel}
-                htmlFor="request-description"
-              >
+            <div className="mt-4 grid gap-4">
+              <FormField label="Task instructions">
                 <TextArea
-                  id="request-description"
                   value={description}
+                  maxLength={1000}
                   onChange={(event) => setDescription(event.target.value)}
-                  placeholder={details.itemPlaceholder}
+                  placeholder="Explain the task, handover details and anything the runner should know"
                   rows={4}
                   required
-                  aria-invalid={Boolean(error && !description.trim())}
-                  aria-describedby={error ? "request-error" : undefined}
                 />
+              </FormField>
+              <FormField
+                label="Estimated cost of items to buy (₦, optional)"
+                hint="An estimate only. The runner confirms the actual cost and you approve any change before it’s charged."
+                error={estimateError}
+              >
+                <TextInput inputMode="numeric" value={estimate} onChange={(event) => setEstimate(event.target.value.replace(/\D/g, "").slice(0, 7))} />
               </FormField>
             </div>
           </section>
 
           <section className="rounded-card border border-border bg-surface p-5 shadow-card sm:p-6">
-            <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-3">
-                <MapPin className="size-5 text-action" aria-hidden="true" />
-                <h2 className="font-medium">Route and handover</h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowMap(!showMap)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium text-action hover:bg-surface-brand-soft border border-border transition-colors"
-              >
-                <MapIcon className="size-3.5" />
-                <span>{showMap ? "Hide Campus Map" : "Select on Campus Map"}</span>
-              </button>
+            <div className="mb-5 flex items-center gap-3">
+              <MapPin className="size-5 text-action" aria-hidden="true" />
+              <h2 className="font-medium">Route and handover</h2>
             </div>
-
-            {showMap && (
-              <div className="mb-5 space-y-2">
-                <InteractiveCampusMap
-                  pickupCoords={pickupCoords}
-                  dropoffCoords={dropoffCoords}
-                  route={errandRoute?.polyline}
-                  routeInfo={errandRoute}
-                  interactiveMode="pickup"
-                  onSelectCoordinates={(coords, landmark) => {
-                    if (!pickup.trim()) {
-                      setPickup(`${landmark.name}, ${landmark.zone} Campus`);
-                    } else if (!dropoff.trim()) {
-                      setDropoff(`${landmark.name}, ${landmark.zone} Campus`);
-                    } else {
-                      setPickup(`${landmark.name}, ${landmark.zone} Campus`);
-                    }
-                  }}
-                  heightClass="h-[280px] sm:h-[320px]"
-                />
-                <div className="flex items-center justify-between px-1 text-xs text-text-muted">
-                  <span>
-                    Tap map to select landmark or snap pin
-                  </span>
-                  {errandRoute && (
-                    <span>
-                      Est. Distance: <strong className="text-action">{formatDistance(errandRoute.distanceMeters)}</strong> (~{errandRoute.estimatedMinutes} mins)
-                    </span>
-                  )}
-                </div>
-              </div>
-            )}
-
             <div className="grid gap-4 sm:grid-cols-2">
-              <div>
-                <FormField label="Pickup location" htmlFor="request-pickup">
-                  <TextInput
-                    id="request-pickup"
-                    value={pickup}
-                    onChange={(event) => setPickup(event.target.value)}
-                    placeholder="Hostel, faculty or landmark"
-                    required
-                    aria-invalid={Boolean(error && !pickup.trim())}
-                    aria-describedby={error ? "request-error" : undefined}
-                  />
-                </FormField>
-                <div className="mt-2 flex flex-wrap items-center gap-1">
-                  <span className="text-[10px] text-text-muted">Popular:</span>
-                  {["Suleiman Hall", "Danfodio Hall", "Main Gate", "Sub Annex"].map((lm) => (
-                    <button
-                      key={lm}
-                      type="button"
-                      onClick={() => setPickup(`${lm}, Samaru Campus`)}
-                      className="rounded-full border border-border px-2 py-0.5 text-[10px] text-text hover:border-action hover:text-action transition-colors"
-                    >
-                      {lm}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <FormField label="Drop-off location" htmlFor="request-dropoff">
-                  <TextInput
-                    id="request-dropoff"
-                    value={dropoff}
-                    onChange={(event) => setDropoff(event.target.value)}
-                    placeholder="Recipient location"
-                    required
-                    aria-invalid={Boolean(error && !dropoff.trim())}
-                    aria-describedby={error ? "request-error" : undefined}
-                  />
-                </FormField>
-                <div className="mt-2 flex flex-wrap items-center gap-1">
-                  <span className="text-[10px] text-text-muted">Popular:</span>
-                  {["Amina Hall", "Ribadu Hall", "KIL Library", "Faculty of Science"].map((lm) => (
-                    <button
-                      key={lm}
-                      type="button"
-                      onClick={() => setDropoff(`${lm}, Samaru Campus`)}
-                      className="rounded-full border border-border px-2 py-0.5 text-[10px] text-text hover:border-action hover:text-action transition-colors"
-                    >
-                      {lm}
-                    </button>
-                  ))}
-                </div>
-              </div>
+              <LocationPicker label="Pickup landmark" value={pickup} onChange={setPickup} pinType="pickup" required />
+              <LocationPicker label="Drop-off landmark" value={dropoff} onChange={setDropoff} pinType="dropoff" required />
             </div>
             {timing === "scheduled" && (
-              <div className="mt-4">
-                <FormField
-                  label="Preferred service window"
-                  htmlFor="request-schedule"
-                  hint="The demo treats this as a window, not an exact-time guarantee."
-                >
-                  <TextInput
-                    id="request-schedule"
-                    type="datetime-local"
-                    value={schedule}
-                    onChange={(event) => setSchedule(event.target.value)}
-                    required
-                    aria-invalid={Boolean(error && !schedule)}
-                    aria-describedby={error ? "request-error" : undefined}
-                  />
+              <div className="mt-4 grid gap-3 sm:grid-cols-3">
+                <FormField label="Date">
+                  <TextInput type="date" min={today} value={date} onChange={(event) => setDate(event.target.value)} required />
+                </FormField>
+                <FormField label={`From (${LAGOS_LABEL})`}>
+                  <TextInput type="time" value={start} onChange={(event) => setStart(event.target.value)} required />
+                </FormField>
+                <FormField label={`To (${LAGOS_LABEL})`}>
+                  <TextInput type="time" value={end} onChange={(event) => setEnd(event.target.value)} required />
                 </FormField>
               </div>
+            )}
+            {timing === "asap" && (
+              <label className="mt-4 flex items-start gap-3 text-sm">
+                <input type="checkbox" className="mt-1 size-4 accent-action" checked={urgent} onChange={(event) => setUrgent(event.target.checked)} />
+                <span>Urgent — prioritised dispatch. Any urgency fee shows in your total.</span>
+              </label>
             )}
           </section>
 
           <section className="rounded-card border border-border bg-surface p-5 shadow-card sm:p-6">
             <div className="mb-4 flex items-center gap-3">
               <ShieldCheck className="size-5 text-action" aria-hidden="true" />
-              <h2 className="font-medium">Runner preference and safety</h2>
+              <h2 className="font-medium">Safety</h2>
             </div>
-            <FormField label="Matching mode" htmlFor="request-matching">
-              <SelectInput
-                id="request-matching"
-                value={matching}
-                onChange={(event) => setMatching(event.target.value)}
-              >
-                <option value="automatic">Automatic — recommended</option>
-                <option value="preferred">Preferred runner</option>
-                <option value="open">Open request</option>
-              </SelectInput>
-            </FormField>
-            <label className="mt-4 flex cursor-pointer items-start gap-3 text-sm text-text-muted">
+            <label className="flex cursor-pointer items-start gap-3 text-sm text-text-muted">
               <input
                 type="checkbox"
                 checked={accepted}
@@ -437,9 +219,8 @@ export function ServiceRequestForm({ kind }: { kind: RequestKind }) {
                 aria-describedby={error ? "request-error" : undefined}
               />
               <span>
-                I confirm this request contains no cash handling, dangerous,
-                prohibited or regulated item and follows the campus safety
-                policy.
+                I confirm this request involves no cash handling and no dangerous, prohibited or regulated item, and follows the{" "}
+                <Link className="text-action underline" href={routes.terms}>Terms</Link>.
               </span>
             </label>
           </section>
@@ -448,47 +229,19 @@ export function ServiceRequestForm({ kind }: { kind: RequestKind }) {
         <aside className="rounded-card border border-border bg-surface p-5 shadow-card lg:sticky lg:top-24">
           <div className="flex items-center gap-2 text-sm text-text-muted">
             <CalendarClock className="size-4" aria-hidden="true" />
-            {timing === "asap" ? "ASAP request" : "Scheduled service window"}
+            {timing === "asap" ? "As soon as possible" : `Scheduled window (${LAGOS_LABEL})`}
           </div>
-          <h2 className="mt-4 text-lg font-medium">Fee summary</h2>
-          <dl className="mt-4 space-y-3 text-sm">
-            <div className="flex justify-between gap-4">
-              <dt className="text-text-muted">Service and distance</dt>
-              <dd>{formatNaira(details.totalMinor)}</dd>
-            </div>
-            {timing === "scheduled" && (
-              <div className="flex justify-between gap-4">
-                <dt className="text-text-muted">Scheduling</dt>
-                <dd>{formatNaira(20000)}</dd>
-              </div>
-            )}
-            <div className="flex justify-between gap-4 border-t border-border pt-3 font-medium">
-              <dt>Estimated total</dt>
-              <dd>{formatNaira(quote)}</dd>
-            </div>
-          </dl>
-          <p className="mt-4 text-xs leading-5 text-text-muted">
-            Your final quote is confirmed before payment authorization. A runner
-            is not reserved until matching succeeds.
-          </p>
+          <h2 className="mb-4 mt-4 text-lg font-medium">Price</h2>
+          <QuoteBreakdown quote={quote} loading={loading} error={quoteError} retry={retry} emptyHint="Complete the task and route to see your price." />
           {error && (
-            <p
-              id="request-error"
-              ref={errorRef}
-              tabIndex={-1}
-              className="mt-4 rounded-xl bg-danger-soft p-3 text-sm text-danger"
-              role="alert"
-            >
+            <p id="request-error" ref={errorRef} tabIndex={-1} className="mt-4 rounded-xl bg-danger-soft p-3 text-sm text-danger" role="alert">
               {error}
             </p>
           )}
-          <Button type="submit" className="mt-5 w-full">
-            Review and create demo request
+          <Button type="submit" className="mt-5 w-full" disabled={submitting || loading} aria-busy={submitting}>
+            {submitting ? "Creating request…" : error ? "Retry" : "Create request"}
           </Button>
-          <p className="mt-3 flex items-center justify-center gap-2 text-xs text-success">
-            <CheckCircle2 className="size-4" aria-hidden="true" />
-            System-calculated fee
-          </p>
+          <p className="mt-3 text-xs leading-5 text-text-muted">A runner is not reserved until matching succeeds.</p>
         </aside>
       </form>
     </BuyerPage>

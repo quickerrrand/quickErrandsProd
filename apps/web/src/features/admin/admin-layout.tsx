@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -23,17 +23,16 @@ import {
   Settings,
   History,
   Menu,
-  X,
-  ChevronDown,
-  Building2,
-  Calendar,
-  Search,
   CheckCircle2,
-  AlertCircle,
 } from "lucide-react";
 import { routes } from "@/lib/routes";
+import { getStoredUser, SESSION_CHANGE_EVENT } from "@/lib/api";
+
+function subscribeSession(onChange: () => void) {
+  window.addEventListener(SESSION_CHANGE_EVENT, onChange);
+  return () => window.removeEventListener(SESSION_CHANGE_EVENT, onChange);
+}
 import { useAdmin } from "./admin-context";
-import type { AdminView } from "./types";
 
 interface NavItem {
   label: string;
@@ -47,44 +46,28 @@ interface NavGroup {
   items: NavItem[];
 }
 
-export function AdminLayout({
-  children,
-  currentView,
-}: {
-  children: React.ReactNode;
-  currentView: AdminView;
-}) {
+export function AdminLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const {
-    selectedCampus,
-    setSelectedCampus,
-    campuses,
-    dateRange,
-    setDateRange,
-    notificationMessage,
-    searchQuery,
-    setSearchQuery,
-    tickets,
-    orders,
-    dispatchJobs,
-  } = useAdmin();
-
+  const { notificationMessage } = useAdmin();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [collapsed, setCollapsed] = useState(false);
-
-  const pendingTicketsCount = tickets.filter((t) => t.status === "open").length;
-  const unassignedJobsCount = dispatchJobs.filter((j) => j.matchingStatus !== "assigned").length;
+  const [collapsed] = useState(false);
+  const adminName = useSyncExternalStore(
+    subscribeSession,
+    () => getStoredUser()?.fullName || getStoredUser()?.email || "Admin",
+    () => "Admin",
+  );
+  const initials = adminName.split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
 
   const navGroups: NavGroup[] = [
     {
       group: "Core Operations",
       items: [
         { label: "Overview", href: routes.admin.overview, icon: LayoutDashboard },
-        { label: "Users (Buyers)", href: routes.admin.users, icon: Users },
+        { label: "Users", href: routes.admin.users, icon: Users },
         { label: "Vendors", href: routes.admin.vendors, icon: Store },
         { label: "Runners", href: routes.admin.runners, icon: Bike },
-        { label: "Orders & Requests", href: routes.admin.orders, icon: PackageCheck, badge: orders.length },
-        { label: "Dispatch Centre", href: routes.admin.dispatch, icon: SendHorizontal, badge: unassignedJobsCount > 0 ? unassignedJobsCount : undefined },
+        { label: "Orders & Requests", href: routes.admin.orders, icon: PackageCheck },
+        { label: "Dispatch Centre", href: routes.admin.dispatch, icon: SendHorizontal },
       ],
     },
     {
@@ -106,7 +89,7 @@ export function AdminLayout({
     {
       group: "Support & Safety",
       items: [
-        { label: "Support & Disputes", href: routes.admin.support, icon: Headset, badge: pendingTicketsCount > 0 ? pendingTicketsCount : undefined },
+        { label: "Support & Disputes", href: routes.admin.support, icon: Headset },
         { label: "Notifications", href: routes.admin.notifications, icon: Bell },
         { label: "Audit Trail", href: routes.admin.audit, icon: History },
       ],
@@ -205,15 +188,15 @@ export function AdminLayout({
       <div className="border-t border-border p-3">
         <div className="flex items-center gap-3 rounded-xl bg-surface-subtle p-2.5">
           <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-text text-white text-xs font-semibold">
-            JI
+            {initials}
           </div>
           {!collapsed && (
             <div className="flex-1 min-w-0">
               <p className="truncate text-xs font-medium text-text">
-                Jamilu Ibrahim
+                {adminName}
               </p>
               <p className="truncate text-[11px] text-text-muted">
-                Super Admin · All Access
+                Super admin only (granular roles not built yet)
               </p>
             </div>
           )}
@@ -261,53 +244,10 @@ export function AdminLayout({
               <Menu className="size-5" />
             </button>
 
-            {/* Campus Selector */}
-            <div className="hidden sm:flex items-center gap-2 rounded-lg border border-border bg-surface-subtle px-2.5 py-1 text-xs font-medium text-text">
-              <Building2 className="size-3.5 text-text-muted" />
-              <select
-                value={selectedCampus}
-                onChange={(e) => setSelectedCampus(e.target.value)}
-                className="bg-transparent text-xs font-medium text-text focus:outline-none cursor-pointer"
-              >
-                <option value="all">All Campuses (Consolidated)</option>
-                {campuses.map((c) => (
-                  <option key={c.id} value={c.name}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Date Range Selector */}
-            <div className="hidden lg:flex items-center gap-2 rounded-lg border border-border bg-surface-subtle px-2.5 py-1 text-xs font-medium text-text">
-              <Calendar className="size-3.5 text-text-muted" />
-              <select
-                value={dateRange}
-                onChange={(e) => setDateRange(e.target.value)}
-                className="bg-transparent text-xs font-medium text-text focus:outline-none cursor-pointer"
-              >
-                <option value="today">Today (Live)</option>
-                <option value="7d">Last 7 Days</option>
-                <option value="30d">This Month</option>
-                <option value="all">All Time</option>
-              </select>
-            </div>
           </div>
 
           {/* Right Header Utilities */}
           <div className="flex items-center gap-2.5">
-            {/* Global Search shortcut */}
-            <div className="relative hidden md:block w-48 xl:w-64">
-              <Search className="absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-text-muted" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search orders, users..."
-                className="h-8 w-full rounded-lg border border-border bg-surface-subtle pl-8 pr-2.5 text-xs text-text placeholder:text-text-muted/70 focus:border-action focus:bg-surface focus:outline-none"
-              />
-            </div>
-
             {/* Alerts notification icon */}
             <Link
               href={routes.admin.support}
@@ -315,18 +255,12 @@ export function AdminLayout({
               title="Support & Safety Incidents"
             >
               <Bell className="size-4" />
-              {pendingTicketsCount > 0 && (
-                <span className="absolute top-1.5 right-1.5 size-2 rounded-full bg-danger" />
-              )}
             </Link>
 
             {/* Operator Badge */}
             <div className="flex items-center gap-2 border-l border-border pl-2.5 sm:pl-3">
-              <span className="hidden xl:inline-block text-xs font-medium text-text">
-                Jamilu Ibrahim
-              </span>
-              <span className="inline-flex items-center rounded-md bg-success-soft px-2 py-0.5 text-[11px] font-medium text-success">
-                Online
+              <span className="hidden sm:inline-block text-xs font-medium text-text">
+                {adminName}
               </span>
             </div>
           </div>
@@ -334,7 +268,7 @@ export function AdminLayout({
 
         {/* Global Toast Alert Banner */}
         {notificationMessage && (
-          <div className="sticky top-16 z-20 flex items-center justify-between border-b border-action/20 bg-surface-brand-soft px-6 py-2.5 text-xs font-medium text-action animate-in slide-in-from-top duration-150">
+          <div role="status" className="sticky top-16 z-20 flex items-center justify-between border-b border-action/20 bg-surface-brand-soft px-6 py-2.5 text-xs font-medium text-action animate-in slide-in-from-top duration-150">
             <div className="flex items-center gap-2">
               <CheckCircle2 className="size-4 shrink-0 text-action" />
               <span>{notificationMessage}</span>

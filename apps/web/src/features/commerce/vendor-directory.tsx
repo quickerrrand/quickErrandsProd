@@ -3,17 +3,37 @@
 import { Search, SlidersHorizontal, Star } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { BuyerPage } from "@/components/layout/buyer-page";
+import { ErrorState, Skeleton } from "@/components/ui/async-states";
+import { useCampus } from "@/hooks/use-campus";
+import { useResource } from "@/hooks/use-resource";
+import { storefrontApi } from "@/lib/api/storefront.api";
+import { formatNaira } from "@/lib/buyer/format";
+import { isDemoMode } from "@/lib/demo-mode";
 import { routes } from "@/lib/routes";
 import {
   availableMenuPreview,
   foodCategories,
   productSearchText,
   vendorMatchesFoodCategory,
-  vendors,
+  vendors as demoVendors,
   type VendorKind,
 } from "./catalog";
+
+function useVendors() {
+  const { campusId, error: campusError, retry: retryCampus } = useCampus();
+  const load = useCallback(
+    () => (campusId ? storefrontApi.listVendors(campusId) : Promise.resolve([])),
+    [campusId],
+  );
+  const live = useResource(isDemoMode || !campusId ? null : load);
+  return {
+    vendors: isDemoMode ? demoVendors : (live.data ?? null),
+    error: live.error ?? campusError,
+    retry: campusError ? retryCampus : live.retry,
+  };
+}
 
 export function VendorDirectory({ kind }: { kind: VendorKind }) {
   const urlQuery = useSyncExternalStore(
@@ -28,9 +48,10 @@ export function VendorDirectory({ kind }: { kind: VendorKind }) {
   const [showFilters, setShowFilters] = useState(false);
 
   const food = kind === "food";
+  const { vendors, error, retry } = useVendors();
   const available = useMemo(
     () =>
-      vendors.filter(
+      (vendors ?? []).filter(
         (vendor) =>
           vendor.kind === kind &&
           (status === "All" || vendor.status === status) &&
@@ -41,7 +62,7 @@ export function VendorDirectory({ kind }: { kind: VendorKind }) {
             .toLowerCase()
             .includes(query.toLowerCase()),
       ),
-    [category, food, kind, query, status],
+    [category, food, kind, query, status, vendors],
   );
   return (
     <BuyerPage
@@ -64,7 +85,7 @@ export function VendorDirectory({ kind }: { kind: VendorKind }) {
             value={query}
             onChange={(event) => setQueryOverride(event.target.value)}
             placeholder={food ? "What would you like to eat?" : "Search vendors or products"}
-            className="min-h-12 w-full rounded-xl border border-border bg-surface pl-12 pr-12 text-sm outline-none focus:border-focus"
+            className="min-h-12 w-full rounded-xl border border-border bg-surface pl-12 pr-12 text-sm outline-none focus:border-focus focus-visible:ring-2 focus-visible:ring-focus"
           />
           {food && (
             <button
@@ -109,7 +130,17 @@ export function VendorDirectory({ kind }: { kind: VendorKind }) {
           </div>
         </section>
       )}
-      {available.length ? (
+      {error ? (
+        <div className="mt-6">
+          <ErrorState title="We couldn’t load vendors" retry={retry} />
+        </div>
+      ) : !vendors ? (
+        <div className="mt-6 grid gap-5 md:grid-cols-2 xl:grid-cols-3" role="status" aria-label="Loading vendors">
+          {Array.from({ length: 3 }, (_, index) => (
+            <Skeleton key={index} className="h-72 w-full" />
+          ))}
+        </div>
+      ) : available.length ? (
         <div className="mt-6 grid gap-5 md:grid-cols-2 xl:grid-cols-3">
           {available.map((vendor, index) => (
             <Link
@@ -117,19 +148,24 @@ export function VendorDirectory({ kind }: { kind: VendorKind }) {
               key={vendor.id}
               className="group overflow-hidden rounded-2xl border border-border bg-surface shadow-[var(--shadow-card)] transition hover:border-border-strong"
             >
-              <div className="relative h-44 overflow-hidden">
-                <Image
-                  src={vendor.image}
-                  alt=""
-                  fill
-                  sizes="(min-width: 1280px) 33vw, (min-width: 768px) 50vw, 100vw"
-                  priority={index === 0}
-                  className="object-cover transition duration-300 group-hover:scale-[1.02]"
-                />
-                <span className="absolute right-3 top-3 flex items-center gap-1 rounded-full bg-surface px-3 py-1 text-sm font-medium">
-                  <Star className="size-4 fill-star text-star" />
-                  {vendor.rating}
-                </span>
+              <div className="relative h-44 overflow-hidden bg-surface-subtle">
+                {vendor.image && (
+                  <Image
+                    src={vendor.image}
+                    alt={`${vendor.name} storefront`}
+                    fill
+                    sizes="(min-width: 1280px) 33vw, (min-width: 768px) 50vw, 100vw"
+                    priority={index === 0}
+                    className="object-cover transition duration-300 group-hover:scale-[1.02]"
+                  />
+                )}
+                {vendor.rating ? (
+                  <span className="absolute right-3 top-3 flex items-center gap-1 rounded-full bg-surface px-3 py-1 text-sm font-medium">
+                    <Star className="size-4 fill-star text-star" aria-hidden="true" />
+                    <span className="sr-only">Rating </span>
+                    {vendor.rating}
+                  </span>
+                ) : null}
               </div>
               <div className="p-5">
                 <div className="flex items-start justify-between gap-3">
@@ -146,11 +182,13 @@ export function VendorDirectory({ kind }: { kind: VendorKind }) {
                   </span>
                 </div>
                 <div className="mt-4 flex items-center justify-between text-sm text-text-muted">
-                  <span>{vendor.eta}</span>
+                  <span>{vendor.hoursToday ?? vendor.eta ?? ""}</span>
                   <span>
                     {vendor.status === "Closed"
                       ? "Unavailable"
-                      : `Delivery from ₦${vendor.deliveryMinor / 100}`}
+                      : vendor.deliveryMinor
+                        ? `Delivery from ${formatNaira(vendor.deliveryMinor)}`
+                        : "Delivery fee shown at checkout"}
                   </span>
                 </div>
                 {food && availableMenuPreview(vendor, category).length > 0 && (
@@ -167,7 +205,9 @@ export function VendorDirectory({ kind }: { kind: VendorKind }) {
         </div>
       ) : (
         <div className="mt-8 rounded-2xl border border-dashed border-border p-10 text-center">
-          <p className="font-medium">No vendors match these filters.</p>
+          <p className="font-medium">
+            {vendors.length ? "No vendors match these filters." : "No vendors are listed on your campus yet."}
+          </p>
           <button
             type="button"
             onClick={() => {

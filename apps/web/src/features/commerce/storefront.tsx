@@ -14,14 +14,13 @@ import {
 } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { BuyerPage } from "@/components/layout/buyer-page";
 import { Button, ButtonLink } from "@/components/ui/button";
 import { useBuyerDemo } from "@/features/buyer-state/buyer-demo-provider";
 import { formatNaira } from "@/lib/buyer/format";
 import { routes } from "@/lib/routes";
 import type { Product, Vendor } from "./catalog";
-import { vendorApi, mapBackendItemToProduct } from "@/lib/api/vendor.api";
 
 export function Storefront({
   vendor: initialVendor,
@@ -30,41 +29,7 @@ export function Storefront({
   vendor: Vendor;
   origin?: string;
 }) {
-  const [vendor, setVendor] = useState<Vendor>(initialVendor);
-
-  useEffect(() => {
-    setVendor(initialVendor);
-  }, [initialVendor]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const vendorLookupId =
-      initialVendor.id === "mamat" || initialVendor.slug === "mama-iya-delicacies" || initialVendor.slug === "mamat-kitchen"
-        ? "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b01"
-        : initialVendor.id === "samaru" || initialVendor.slug === "samaru-fresh-mart" || initialVendor.slug === "samaru-provisions"
-          ? "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b02"
-          : initialVendor.id;
-
-    async function fetchLiveCatalog() {
-      try {
-        const liveCatalog = await vendorApi.getVendorCatalog(vendorLookupId);
-        if (!cancelled && liveCatalog && liveCatalog.length > 0) {
-          const liveProducts = liveCatalog.map(mapBackendItemToProduct);
-          setVendor((prev) => ({
-            ...prev,
-            products: liveProducts,
-          }));
-        }
-      } catch (err) {
-        console.warn("Client live catalog fetch notice:", err);
-      }
-    }
-
-    fetchLiveCatalog();
-    return () => {
-      cancelled = true;
-    };
-  }, [initialVendor.id, initialVendor.slug]);
+  const vendor = initialVendor;
 
   const { state, addCartItem, setCartQuantity, cartSubtotalMinor, cartCount } =
     useBuyerDemo();
@@ -103,6 +68,15 @@ export function Storefront({
       name: opt.name,
       priceDeltaKobo: opt.priceMinor,
     }));
+    const otherVendor = state.cart.find((item) => item.vendorId !== vendor.id);
+    if (
+      otherVendor &&
+      !window.confirm(
+        `Replace your cart? Your cart has items from ${otherVendor.vendorName}. Adding this item will remove them.`,
+      )
+    ) {
+      return;
+    }
     addCartItem({
       id: `${product.id}-${choices.join("-") || "standard"}`,
       productId: product.id,
@@ -113,7 +87,9 @@ export function Storefront({
       unitPriceMinor: product.priceMinor + optionTotal,
       quantity: 1,
       options: choices,
+      optionIds: matchedOptions.flatMap((option) => (option.id ? [option.id] : [])),
       optionsDetails,
+      service: vendor.kind === "food" ? "food" : "grocery",
     });
     setNotice(`${product.name} added to cart.`);
     dialog.current?.close();
@@ -143,15 +119,17 @@ export function Storefront({
         {notice}
       </p>
       <section className="grid gap-3 lg:grid-cols-[minmax(0,1.45fr)_minmax(300px,.7fr)]">
-        <div className="relative h-40 overflow-hidden rounded-2xl border border-border bg-surface sm:h-52 lg:h-full lg:min-h-64">
-          <Image
-            src={vendor.image}
-            alt={`${vendor.name} cover`}
-            fill
-            className="object-cover"
-            sizes="(min-width: 1024px) 65vw, 100vw"
-            priority
-          />
+        <div className="relative h-40 overflow-hidden rounded-2xl border border-border bg-surface-subtle sm:h-52 lg:h-full lg:min-h-64">
+          {vendor.image && (
+            <Image
+              src={vendor.image}
+              alt={`${vendor.name} storefront`}
+              fill
+              className="object-cover"
+              sizes="(min-width: 1024px) 65vw, 100vw"
+              priority
+            />
+          )}
         </div>
         <div className="rounded-2xl border border-border bg-surface p-4 sm:p-5">
           <p className="text-[11px] font-semibold tracking-[0.1em] text-action uppercase sm:text-xs">
@@ -164,14 +142,19 @@ export function Storefront({
               <span className="size-2 rounded-full bg-current" />
               {vendor.status}
             </span>
-            <span className="flex items-center gap-1 text-text">
-              <Star className="size-4 fill-star text-star" />
-              {vendor.rating}
-            </span>
-            <span className="flex items-center gap-1.5 text-text-muted">
-              <Clock3 className="size-4" />
-              {vendor.eta}
-            </span>
+            {vendor.rating ? (
+              <span className="flex items-center gap-1 text-text">
+                <Star className="size-4 fill-star text-star" aria-hidden="true" />
+                <span className="sr-only">Rating </span>
+                {vendor.rating}
+              </span>
+            ) : null}
+            {(vendor.hoursToday ?? vendor.eta) && (
+              <span className="flex items-center gap-1.5 text-text-muted">
+                <Clock3 className="size-4" aria-hidden="true" />
+                {vendor.hoursToday ?? vendor.eta}
+              </span>
+            )}
           </div>
           <div className="mt-4 grid grid-cols-2 gap-3 border-t border-border pt-4 text-[13px] text-text-muted sm:text-sm">
             <span className="flex items-center gap-2">
@@ -180,7 +163,7 @@ export function Storefront({
             </span>
             <span className="flex items-center gap-2 border-l border-border pl-3">
               <Truck className="size-4 text-text" />
-              Delivery {formatNaira(vendor.deliveryMinor)}
+              {vendor.deliveryMinor ? `Delivery ${formatNaira(vendor.deliveryMinor)}` : "Delivery fee at checkout"}
             </span>
           </div>
           <p className="mt-4 flex items-start gap-2 text-xs leading-5 text-text-muted sm:text-[13px]">
@@ -255,14 +238,16 @@ export function Storefront({
                           key={product.id}
                           className="flex min-h-28 overflow-hidden rounded-xl border border-border bg-surface sm:min-h-36 sm:rounded-2xl"
                         >
-                          <div className="relative w-24 shrink-0 sm:w-36">
-                            <Image
-                              src={product.image}
-                              alt={product.name}
-                              fill
-                              className="object-cover"
-                              sizes="144px"
-                            />
+                          <div className="relative w-24 shrink-0 bg-surface-subtle sm:w-36">
+                            {product.image && (
+                              <Image
+                                src={product.image}
+                                alt={`Photo of ${product.name}`}
+                                fill
+                                className="object-cover"
+                                sizes="144px"
+                              />
+                            )}
                           </div>
                           <div className="flex min-w-0 flex-1 flex-col p-3 sm:p-4">
                             <h3 className="text-sm font-medium sm:text-base sm:font-semibold">
@@ -286,9 +271,10 @@ export function Storefront({
                                     ? openProduct(product)
                                     : add(product)
                                 }
-                                disabled={vendor.status === "Closed"}
+                                disabled={vendor.status === "Closed" || product.available === false}
+                                aria-label={`Add ${product.name}`}
                               >
-                                Add
+                                {product.available === false ? "Sold out" : "Add"}
                               </Button>
                             </div>
                           </div>
@@ -352,9 +338,9 @@ export function Storefront({
             </div>
             <button
               aria-label="Close customization"
-              className="rounded-full p-2 hover:bg-surface-subtle"
+              className="rounded-full p-2 hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
-              <X className="size-5" />
+              <X className="size-5" aria-hidden="true" />
             </button>
           </div>
           <div className="p-4 sm:p-5">
@@ -525,10 +511,11 @@ function CartSummary({
               </div>
             ))}
           </div>
-          <div className="flex justify-between py-4 text-sm font-semibold">
-            <span>Subtotal</span>
+          <div className="flex justify-between pt-4 text-sm font-semibold">
+            <span>Items (catalog prices)</span>
             <span>{formatNaira(subtotal)}</span>
           </div>
+          <p className="pb-4 pt-1 text-xs text-text-muted">Delivery, fees and total are confirmed in your cart.</p>
           <ButtonLink href={routes.cart} className="w-full">
             View cart
           </ButtonLink>

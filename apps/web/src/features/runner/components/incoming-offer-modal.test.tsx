@@ -45,7 +45,8 @@ describe("IncomingOfferModal", () => {
     expect(screen.getByText(/Order #QE-9988/i)).toBeInTheDocument();
     expect(screen.getByText(/₦850/i)).toBeInTheDocument();
     expect(screen.getByText("Main Campus Cafeteria, North Wing")).toBeInTheDocument();
-    expect(screen.getByText("Ribadu Hall, Block B Room 14")).toBeInTheDocument();
+    // Drop-off stays hidden until the runner accepts.
+    expect(screen.queryByText("Ribadu Hall, Block B Room 14")).not.toBeInTheDocument();
     expect(screen.getAllByText(/45s/i).length).toBeGreaterThan(0);
   });
 
@@ -76,7 +77,8 @@ describe("IncomingOfferModal", () => {
     });
 
     expect(onTimeout).toHaveBeenCalledWith("offer-test-123");
-    expect(onDecline).toHaveBeenCalledWith("offer-test-123");
+    // Expiry is not a decline (no decline API call).
+    expect(onDecline).not.toHaveBeenCalled();
   });
 
   it("triggers onAccept when the accept button is clicked", () => {
@@ -132,6 +134,6 @@ describe("IncomingOfferModal", () => {
     );
 
     expect(screen.getByText(/Specialist Gas Offer/i)).toBeInTheDocument();
-    expect(screen.getByText(/Certified Gas Handling required/i)).toBeInTheDocument();
+    expect(screen.getByText(/approved gas safety eligibility/i)).toBeInTheDocument();
   });
 });

@@ -1,5 +1,4 @@
 import { io, Socket } from "socket.io-client";
-import type { Coordinates } from "../location/types";
 import { getStoredToken } from "./api-client";
 
 export interface RunnerPositionUpdate {

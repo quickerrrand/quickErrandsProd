@@ -30,8 +30,8 @@ export function useImageKitUpload(): UseImageKitUploadReturn {
         const result = await imageKitApi.upload(file, options);
         setUploadedResult(result);
         return result;
-      } catch (err: any) {
-        const message = err?.message || 'Failed to upload image to ImageKit';
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Failed to upload image';
         setUploadError(message);
         throw err;
       } finally {

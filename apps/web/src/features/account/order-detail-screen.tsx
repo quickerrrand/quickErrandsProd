@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState, type ReactNode } from "react";
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   AlertCircle,
   Bike,
@@ -12,13 +13,12 @@ import {
   KeyRound,
   MapPin,
   MessageCircle,
-  PackageCheck,
   Phone,
   ShieldCheck,
   UserRound,
-  UsersRound,
 } from "lucide-react";
 import { BuyerPage } from "@/components/layout/buyer-page";
+import { ErrorState, Skeleton } from "@/components/ui/async-states";
 import { Button } from "@/components/ui/button";
 import { StatusPill } from "@/components/ui/status-pill";
 import { OrderTrackingMap } from "@/components/maps/order-tracking-map";
@@ -34,11 +34,10 @@ import { formatLagosDate, formatNaira } from "@/lib/buyer/format";
 import { routes } from "@/lib/routes";
 import { orderApi, mapBackendOrderToDemoOrder } from "@/lib/api/order.api";
 import { ApiError } from "@/lib/api/api-client";
-import { paymentApi } from "@/lib/api/payment.api";
+import { paymentApi, type PaymentVerificationResponse } from "@/lib/api/payment.api";
+import { useResource } from "@/hooks/use-resource";
 import type { DemoOrder } from "@/lib/buyer/types";
-
-const isBackendOrder = (orderId: string) =>
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId);
+import { isDemoMode } from "@/lib/demo-mode";
 
 function actionErrorNotice(error: unknown, action: "cancel" | "update" | "pay") {
   if (error instanceof ApiError && error.status === 409) {
@@ -49,70 +48,79 @@ function actionErrorNotice(error: unknown, action: "cancel" | "update" | "pay") 
   return action === "cancel"
     ? "Couldn’t cancel this request. Try again."
     : action === "pay"
-      ? "Couldn’t confirm payment. Try again."
+      ? "Couldn’t start payment. Try again."
       : "Couldn’t update this request. Try again.";
 }
 
+const PAYMENT_NOTICE: Record<PaymentVerificationResponse["status"], string> = {
+  PAID: "Payment confirmed.",
+  PENDING: "Payment pending — we’ll update this page when Paystack confirms it.",
+  FAILED: "Payment was not completed. You can try again.",
+  REFUND_PENDING: "A refund to your original payment method is being processed.",
+  REFUNDED: "Refunded to your original payment method.",
+};
+
 export function OrderDetailScreen({ id }: { id: string }) {
-  const { state, cancelOrder, approveOrderPrice, payOrder } = useBuyerDemo();
-  const [liveOrder, setLiveOrder] = useState<DemoOrder | null>(null);
-  const [loading, setLoading] = useState(false);
+  const router = useRouter();
+  const { state, cancelOrder, approveOrderPrice } = useBuyerDemo();
   const [isPaying, setIsPaying] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
-  const [isPaymentReviewOpen, setIsPaymentReviewOpen] = useState(false);
   const [notice, setNotice] = useState<string>();
+  const loadOrder = useCallback(async () => mapBackendOrderToDemoOrder(await orderApi.getOrder(id)), [id]);
+  const live = useResource(isDemoMode ? null : loadOrder);
+  // Fresh copy after an action, without flashing the loading skeleton.
+  const [refreshed, setRefreshed] = useState<DemoOrder | null>(null);
+  const fetchOrder = useCallback(async () => {
+    try {
+      setRefreshed(await loadOrder());
+    } catch {
+      // The loaded copy stays on screen; the next action or reload refreshes it.
+    }
+  }, [loadOrder]);
+  const loadState = isDemoMode
+    ? "ready"
+    : live.loading
+      ? "loading"
+      : live.error
+        ? live.error instanceof ApiError && (live.error.status === 404 || live.error.status === 403)
+          ? "missing"
+          : "error"
+        : "ready";
 
+  // Returning from Paystack: verify the reference once, then drop it from the URL so refreshes don't re-verify.
   useEffect(() => {
-    let cancelled = false;
-    async function fetchOrder() {
-      if (id && (id.includes("-") || !state.orders.find((item) => item.id === id))) {
-        setLoading(true);
-        try {
-          const backendOrder = await orderApi.getOrder(id);
-          if (!cancelled) {
-            setLiveOrder(mapBackendOrderToDemoOrder(backendOrder));
-          }
-        } catch (err) {
-          console.warn("Failed to fetch order details:", err);
-        } finally {
-          if (!cancelled) setLoading(false);
-        }
-      }
-    }
-    fetchOrder();
+    const params = new URLSearchParams(window.location.search);
+    const reference = params.get("reference") || params.get("trxref");
+    if (!reference) return;
+    router.replace(routes.order(id));
+    paymentApi
+      .verifyPayment(reference)
+      .then((result) => setNotice(PAYMENT_NOTICE[result.status]))
+      .catch(() => setNotice(PAYMENT_NOTICE.PENDING))
+      .finally(() => void fetchOrder());
+  }, [fetchOrder, id, router]);
 
-    // Verify incoming payment if redirected back from Paystack
-    if (typeof window !== "undefined") {
-      const urlParams = new URLSearchParams(window.location.search);
-      const paymentRef = urlParams.get("reference") || urlParams.get("trxref");
-      if (paymentRef) {
-        paymentApi
-          .verifyPayment(paymentRef)
-          .then((res) => {
-            if (!cancelled && res.status === "PAID") {
-              setNotice("Payment confirmed successfully via Paystack.");
-              fetchOrder();
-            }
-          })
-          .catch((err) => {
-            console.warn("Payment verification notice:", err);
-          });
-      }
-    }
+  const order = isDemoMode
+    ? state.orders.find((item) => item.id === id)
+    : refreshed?.id === id
+      ? refreshed
+      : (live.data ?? null);
 
-    return () => {
-      cancelled = true;
-    };
-  }, [id, state.orders]);
-
-  const order = liveOrder || state.orders.find((item) => item.id === id);
-
-  if (loading && !order) {
+  if (loadState === "loading") {
     return (
-      <BuyerPage title="Loading Order..." backHref={routes.orders} backLabel="Orders">
-        <div className="rounded-card border border-border bg-surface p-8 text-center text-text-muted">
-          Loading order details...
+      <BuyerPage title="Order" backHref={routes.orders} backLabel="Orders">
+        <div className="grid gap-3" role="status" aria-label="Loading order">
+          <Skeleton className="h-24 w-full" />
+          <Skeleton className="h-64 w-full" />
         </div>
+      </BuyerPage>
+    );
+  }
+
+  if (loadState === "error") {
+    return (
+      <BuyerPage title="Order" backHref={routes.orders} backLabel="Orders">
+        <ErrorState title="We couldn’t load this order" retry={live.retry} />
       </BuyerPage>
     );
   }
@@ -154,57 +162,31 @@ export function OrderDetailScreen({ id }: { id: string }) {
 
   const approveRevision = async () => {
     if (isUpdating) return;
-    if (isBackendOrder(order.id)) {
-      setIsUpdating(true);
-      try {
-        await orderApi.confirmPriceRevision(order.id, { approved: true });
-        const updated = await orderApi.getOrder(order.id);
-        setLiveOrder(mapBackendOrderToDemoOrder(updated));
-        setNotice("Updated total approved. You can now review payment.");
-      } catch (error) {
-        setNotice(actionErrorNotice(error, "update"));
-      } finally {
-        setIsUpdating(false);
-      }
+    if (isDemoMode) {
+      approveOrderPrice(order.id);
+      setNotice("Updated total approved. You can now pay.");
       return;
     }
-    approveOrderPrice(order.id);
-    setNotice("Updated total approved. You can now review payment.");
+    setIsUpdating(true);
+    try {
+      await orderApi.confirmPriceRevision(order.id, { approved: true });
+      await fetchOrder();
+      setNotice("Updated total approved. You can now pay.");
+    } catch (error) {
+      setNotice(actionErrorNotice(error, "update"));
+    } finally {
+      setIsUpdating(false);
+    }
   };
 
-  const confirmPayment = async () => {
-    if (isPaying) return;
+  const startPayment = async () => {
+    if (isPaying || isDemoMode) return;
     setIsPaying(true);
-    setIsPaymentReviewOpen(false);
-    const paymentSuccessNotice = order.service === "package"
-      ? "Payment confirmed. The accepted runner can now proceed to pickup."
-      : "Payment confirmed. The provider can now begin preparing your order.";
-    if (isBackendOrder(order.id)) {
-      try {
-        const callbackUrl = typeof window !== "undefined" ? window.location.href : undefined;
-        try {
-          const initRes = await paymentApi.initializePayment(order.id, callbackUrl);
-          if (initRes?.authorizationUrl && typeof window !== "undefined") {
-            window.location.href = initRes.authorizationUrl;
-            return;
-          }
-        } catch {
-          // If Paystack direct checkout is in demo or offline, fall back to backend simulated payment
-          await orderApi.simulatePayment(order.id);
-        }
-        const updated = await orderApi.getOrder(order.id);
-        if (updated) {
-          setLiveOrder(mapBackendOrderToDemoOrder(updated));
-        }
-        setNotice(paymentSuccessNotice);
-      } catch (error) {
-        setNotice(actionErrorNotice(error, "pay"));
-      } finally {
-        setIsPaying(false);
-      }
-    } else {
-      payOrder(order.id);
-      setNotice(paymentSuccessNotice);
+    try {
+      const payment = await paymentApi.initializePayment(order.id, routes.order(order.id));
+      window.location.assign(payment.authorizationUrl);
+    } catch (error) {
+      setNotice(actionErrorNotice(error, "pay"));
       setIsPaying(false);
     }
   };
@@ -215,22 +197,22 @@ export function OrderDetailScreen({ id }: { id: string }) {
       return;
     }
     if (isUpdating) return;
-    if (isBackendOrder(order.id)) {
-      setIsUpdating(true);
-      try {
-        await orderApi.cancelOrder(order.id);
-        const updated = await orderApi.getOrder(order.id);
-        setLiveOrder(mapBackendOrderToDemoOrder(updated));
-        setNotice("Cancellation recorded.");
-      } catch (error) {
-        setNotice(actionErrorNotice(error, "cancel"));
-      } finally {
-        setIsUpdating(false);
-      }
+    if (!window.confirm("Cancel this request? If you already paid, the refund goes back to your original payment method.")) return;
+    if (isDemoMode) {
+      cancelOrder(order.id);
+      setNotice("Your cancellation request has been recorded.");
       return;
     }
-    cancelOrder(order.id);
-    setNotice("Your cancellation request has been recorded.");
+    setIsUpdating(true);
+    try {
+      await orderApi.cancelOrder(order.id);
+      await fetchOrder();
+      setNotice("Cancellation recorded. Any payment is refunded to your original payment method.");
+    } catch (error) {
+      setNotice(actionErrorNotice(error, "cancel"));
+    } finally {
+      setIsUpdating(false);
+    }
   };
   return (
     <BuyerPage
@@ -373,46 +355,25 @@ export function OrderDetailScreen({ id }: { id: string }) {
                   </p>
                 </div>
               </div>
-              {isPaymentReviewOpen ? (
-                <div className="mt-3 rounded-lg border border-border bg-surface p-3">
-                  <div className="flex items-center justify-between gap-3 text-sm">
-                    <span className="text-text-muted">Amount to pay</span>
-                    <strong className="font-semibold text-text">
-                      {formatNaira(order.finalPriceMinor ?? order.totalMinor)}
-                    </strong>
-                  </div>
-                  <p className="mt-2 text-xs leading-5 text-text-muted">
-                    {order.service === "package"
-                      ? "Payment is required before the accepted runner can collect the package."
-                      : "After payment is confirmed, the provider can begin preparing your order."}
-                  </p>
-                  <div className="mt-3 flex gap-2">
-                    <Button
-                      className="min-h-10 flex-1 px-3 text-xs"
-                      onClick={confirmPayment}
-                      disabled={isPaying}
-                    >
-                      {isPaying ? "Confirming..." : "Confirm payment"}
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      className="min-h-10 px-3 text-xs"
-                      onClick={() => setIsPaymentReviewOpen(false)}
-                    >
-                      Back
-                    </Button>
-                  </div>
-                </div>
-              ) : (
-                <Button
-                  className="mt-3 min-h-10 w-full text-xs"
-                  onClick={() => setIsPaymentReviewOpen(true)}
-                >
-                  {lifecycleStage === "payment_failed"
+              <div className="mt-3 flex items-center justify-between gap-3 text-sm">
+                <span className="text-text-muted">Amount to pay</span>
+                <strong className="font-semibold text-text">
+                  {formatNaira(order.finalPriceMinor ?? order.totalMinor)}
+                </strong>
+              </div>
+              <Button
+                className="mt-3 min-h-10 w-full text-xs"
+                onClick={startPayment}
+                disabled={isPaying || isDemoMode}
+                aria-busy={isPaying}
+              >
+                {isPaying
+                  ? "Opening Paystack…"
+                  : lifecycleStage === "payment_failed"
                     ? "Try payment again"
-                    : "Review & Pay"}
-                </Button>
-              )}
+                    : "Pay with Paystack"}
+              </Button>
+              <p className="mt-2 text-xs text-text-muted">Payment pending until Paystack confirms it.</p>
             </section>
           )}
 
@@ -431,7 +392,7 @@ export function OrderDetailScreen({ id }: { id: string }) {
                         verified: order.runner.verified,
                         status: order.runner.status,
                         eta: order.runner.eta,
-                        phone: order.runner.phone || "08012345678",
+                        phone: order.runner.phone,
                         conversationId: runnerConversationId,
                       }
                     : null
@@ -562,13 +523,15 @@ export function OrderDetailScreen({ id }: { id: string }) {
                     </div>
                   </div>
                   <div className="mt-3 flex items-center gap-2">
-                    <a
-                      href={`tel:${order.runner.phone || "08012345678"}`}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-border bg-surface hover:bg-surface-subtle text-text transition-colors shadow-xs"
-                    >
-                      <Phone className="size-3.5 text-text-muted" />
-                      <span>Call runner</span>
-                    </a>
+                    {order.runner.phone && (
+                      <a
+                        href={`tel:${order.runner.phone}`}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-border bg-surface hover:bg-surface-subtle text-text transition-colors shadow-xs"
+                      >
+                        <Phone className="size-3.5 text-text-muted" aria-hidden="true" />
+                        <span>Call runner</span>
+                      </a>
+                    )}
                     <Link
                       href={`${routes.messages}?conversation=${runnerConversationId}&orderId=${order.id}`}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-action hover:opacity-90 text-on-action transition-opacity shadow-xs"
@@ -598,6 +561,7 @@ export function OrderDetailScreen({ id }: { id: string }) {
                 </div>
               )}
 
+              {order.deliveryPin && (
               <div className="rounded-xl border border-action/30 bg-surface-brand-soft p-3">
                 <div className="flex items-center justify-between gap-3">
                   <div>
@@ -609,10 +573,11 @@ export function OrderDetailScreen({ id }: { id: string }) {
                     </p>
                   </div>
                   <div className="rounded-lg border border-border bg-surface px-3 py-1.5 font-mono text-base font-bold tracking-widest text-action shadow-sm shrink-0">
-                    {order.deliveryPin || "1234"}
+                    {order.deliveryPin}
                   </div>
                 </div>
               </div>
+              )}
             </section>
           )}
           <section
@@ -623,9 +588,23 @@ export function OrderDetailScreen({ id }: { id: string }) {
               Request summary
             </h2>
             <dl className="mt-3 divide-y divide-border">
+              {(
+                [
+                  ["Items", order.subtotalMinor],
+                  ["Delivery", order.deliveryFeeMinor],
+                  ["Service fee", order.serviceFeeMinor],
+                  ["Urgency fee", order.urgencyFeeMinor],
+                  ["VAT", order.vatMinor],
+                  ["Tip", order.tipMinor],
+                ] as Array<[string, number | undefined]>
+              )
+                .filter(([, amount]) => (amount ?? 0) > 0)
+                .map(([label, amount]) => (
+                  <SummaryRow key={label} icon={<CreditCard size={18} />} label={label} value={formatNaira(amount ?? 0)} />
+                ))}
               <SummaryRow
                 icon={<CreditCard size={18} />}
-                label="Total"
+                label={order.paymentStatus === "confirmed" ? "Total paid" : "Total"}
                 value={formatNaira(order.finalPriceMinor ?? order.totalMinor)}
                 strong
               />
@@ -642,15 +621,6 @@ export function OrderDetailScreen({ id }: { id: string }) {
                 icon={<Bike size={18} />}
                 label="Fulfillment"
                 value={isPickup ? "Pickup" : "Runner delivery"}
-              />
-              <SummaryRow
-                icon={<UsersRound size={18} />}
-                label="Preferred runner"
-                value={
-                  isPickup
-                    ? "Not needed for pickup"
-                    : (order.runnerPreference ?? "Automatic matching")
-                }
               />
               {order.scheduledWindow && (
                 <SummaryRow

@@ -1,737 +1,407 @@
 "use client";
 
-import Image from "next/image";
 import Link from "next/link";
-import { ArrowLeft, Search, Send, ShoppingCart } from "lucide-react";
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type FormEvent,
-} from "react";
+import { ArrowLeft, Send, ShoppingCart } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { BuyerPage } from "@/components/layout/buyer-page";
+import { EmptyState, ErrorState, Skeleton } from "@/components/ui/async-states";
 import { Button } from "@/components/ui/button";
-import { TextInput } from "@/components/ui/form-field";
-import { StatusPill } from "@/components/ui/status-pill";
+import { FormField, SelectInput, TextArea, TextInput } from "@/components/ui/form-field";
 import { useBuyerDemo } from "@/features/buyer-state/buyer-demo-provider";
-import { formatNaira } from "@/lib/buyer/format";
-import type { Conversation, ChatMessage } from "@/lib/buyer/types";
+import { useSession } from "@/features/session/session-provider";
+import { useResource } from "@/hooks/use-resource";
+import { chatApi } from "@/lib/api/chat.api";
+import { apiErrorMessage } from "@/lib/api/error-message";
+import { inquiryApi, type SharedVendorInquiry } from "@/lib/api/inquiry.api";
+import { mapBackendOrderToDemoOrder, orderApi } from "@/lib/api/order.api";
+import { supportApi, type SupportTicketCategory } from "@/lib/api/support.api";
+import { formatLagosDate, formatNaira } from "@/lib/buyer/format";
 import { routes } from "@/lib/routes";
-import {
-  chatApi,
-  inquiryApi,
-  mergeAndDeduplicateMessages,
-  supportApi,
-  type BackendChatMessageDto,
-  type LocalOrderChatMessage,
-} from "@/lib/api";
-import type { SupportTicketCategory } from "@/lib/api";
 
-type ChatFilter = "all" | Conversation["type"];
-export function MessagesScreen() {
-  const { state, dispatch, sendMessage } = useBuyerDemo();
-  const requestedConversation = useSyncExternalStore(
-    () => () => undefined,
-    () => new URLSearchParams(window.location.search).get("conversation") ?? "",
-    () => "",
-  );
-  const requestedOrderId = useSyncExternalStore(
-    () => () => undefined,
-    () => new URLSearchParams(window.location.search).get("orderId") ?? "",
-    () => "",
-  );
-  const requestedVendorId = useSyncExternalStore(
-    () => () => undefined,
-    () => new URLSearchParams(window.location.search).get("vendorId") ?? "",
-    () => "",
-  );
-  const requestedVendorName = useSyncExternalStore(
-    () => () => undefined,
-    () => new URLSearchParams(window.location.search).get("vendorName") ?? "",
-    () => "",
-  );
-  const requestedVendorKind = useSyncExternalStore(
-    () => () => undefined,
-    () => new URLSearchParams(window.location.search).get("vendorKind") ?? "",
-    () => "",
-  );
-  const requestedNewTicket = useSyncExternalStore(
-    () => () => undefined,
-    () => new URLSearchParams(window.location.search).get("newTicket") === "1",
-    () => false,
-  );
-  const normalizedRequest =
-    requestedConversation === "support"
-      ? "conversation-support"
-      : requestedConversation;
-  const validRequest = state.conversations.some(
-    (item) => item.id === normalizedRequest,
-  )
-    ? normalizedRequest
-    : "";
-  const [selectedId, setSelectedId] = useState("");
-  const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<ChatFilter>("all");
-  const [draft, setDraft] = useState("");
-  const [mobileChat, setMobileChat] = useState(false);
-  const [dismissedDeepLink, setDismissedDeepLink] = useState(false);
-  const [notice, setNotice] = useState("");
-  const [supportCategory, setSupportCategory] = useState<SupportTicketCategory>("other");
-  const [supportSubject, setSupportSubject] = useState("");
-  const [supportDetails, setSupportDetails] = useState("");
-  const [supportSubmitting, setSupportSubmitting] = useState(false);
-  const [supportError, setSupportError] = useState("");
-  const [supportSubmitted, setSupportSubmitted] = useState(false);
-  const chatHeadingRef = useRef<HTMLHeadingElement>(null);
-  const lastConversationTrigger = useRef<HTMLButtonElement>(null);
+type Thread =
+  | { kind: "order"; id: string; orderId: string; title: string; subtitle: string }
+  | { kind: "inquiry"; id: string; conversationId: string; vendorId: string; vendorName: string; title: string; subtitle: string }
+  | { kind: "support"; id: "support"; title: string; subtitle: string };
 
-  // Auto-register runner / order / vendor inquiry conversation if not present in initial demo state
-  useEffect(() => {
-    if (!normalizedRequest) return;
-    const exists = state.conversations.some((item) => item.id === normalizedRequest);
-    if (!exists) {
-      const isRunner = normalizedRequest.startsWith("runner-");
-      const isInquiry = normalizedRequest.startsWith("inquiry-");
-      const order = state.orders.find(
-        (o) => o.id === requestedOrderId || normalizedRequest.includes(o.id),
+interface ViewMessage {
+  id: string;
+  mine: boolean;
+  author: string;
+  body: string;
+  at: string;
+  state: "sent" | "sending" | "failed";
+}
+
+const POLL_BASE_MS = 5_000;
+const POLL_MAX_MS = 60_000;
+const noopSubscribe = () => () => undefined;
+const readParam = (name: string) => () => new URLSearchParams(window.location.search).get(name) ?? "";
+const loadOrders = async () => (await orderApi.listMyOrders()).map(mapBackendOrderToDemoOrder);
+
+/**
+ * One polling loop per open thread with exponential backoff on errors; it pauses while the tab is hidden.
+ * shortcut: polling instead of a chat socket; switch to the tracking socket once it carries chat events.
+ */
+function usePolledMessages(thread: Thread | null, viewerId: string | undefined) {
+  const [messages, setMessages] = useState<ViewMessage[] | null>(null);
+  const [inquiry, setInquiry] = useState<SharedVendorInquiry | null>(null);
+  const [error, setError] = useState(false);
+
+  const fetchOnce = useCallback(async () => {
+    if (!thread || thread.kind === "support") return;
+    if (thread.kind === "order") {
+      const result = await chatApi.getMessages(thread.orderId);
+      setMessages(
+        result.map((message) => ({
+          id: message.id,
+          mine: message.senderId === viewerId,
+          author: message.senderId === viewerId ? "You" : (message.sender?.fullName ?? message.senderRole ?? "Participant"),
+          body: message.messageText,
+          at: message.createdAt,
+          state: "sent",
+        })),
       );
-
-      const title = isInquiry
-        ? requestedVendorName || "Store Partner"
-        : isRunner
-        ? order?.runner?.name || "Assigned Runner"
-        : order?.vendor || "Vendor Partner";
-
-      const subtitle = isInquiry
-        ? requestedVendorKind === "food"
-          ? "Menu & dish inquiry"
-          : "Store & product inquiry"
-        : order
-        ? `Order #${order.id.slice(0, 10)} · Direct communication`
-        : isRunner
-        ? "Assigned campus delivery runner"
-        : "Store partner communication";
-
-      const runnerIntro = order?.runner?.name
-        ? `Hello! I'm ${order.runner.name}, your assigned QuickErrand runner. I'm handling your order delivery.`
-        : "Hello! I'm your assigned QuickErrand runner for this order. Feel free to send any delivery instructions here.";
-
-      const inquiryIntro =
-        requestedVendorKind === "food"
-          ? "Hello! Ask us about menu availability, custom dishes, or unlisted meals. We can send you a structured quote right here."
-          : "Hello! Ask us about product availability or unlisted items. We can send you a structured quote right here.";
-
-      const existingInquiry = isInquiry
-        ? inquiryApi.getInquiryByConversation(normalizedRequest)
-        : null;
-
-      const initialMessages: ChatMessage[] = existingInquiry?.messages?.length
-        ? existingInquiry.messages.map((m) => ({
-            id: m.id,
-            sender: m.author,
-            body: m.body,
-            sentAt: m.createdAt,
-          }))
-        : [
-            {
-              id: `welcome-${normalizedRequest}`,
-              sender: isRunner ? "runner" : "vendor",
-              body: isInquiry ? inquiryIntro : isRunner ? runnerIntro : `Hello! We are processing order #${order?.id.slice(0, 8) || ""}. Feel free to message us with any questions.`,
-              sentAt: new Date().toISOString(),
-            },
-          ];
-
-      const initialQuote = existingInquiry?.quote
-        ? {
-            id: existingInquiry.id,
-            itemName: existingInquiry.quote.item,
-            vendorId: existingInquiry.businessId,
-            vendorName: existingInquiry.vendorName || title,
-            quantity: existingInquiry.quote.quantity,
-            unitPriceMinor: existingInquiry.quote.priceMinor,
-            image: "/images/catalog/mamat-jollof.webp",
-            expiresAt: existingInquiry.quote.expiresAt,
-            status: (existingInquiry.quote.status || "pending") as "pending" | "approved",
-          }
-        : undefined;
-
-      const newConversation: Conversation = {
-        id: normalizedRequest,
-        type: isRunner ? "runner" : "vendor",
-        title,
-        subtitle,
-        unread: false,
-        orderId: order?.id || requestedOrderId || undefined,
-        messages: initialMessages,
-        quote: initialQuote,
-      };
-      dispatch({ type: "ENSURE_CONVERSATION", conversation: newConversation });
-      setSelectedId(normalizedRequest);
-    } else if (!selectedId) {
-      setSelectedId(normalizedRequest);
-    }
-  }, [
-    normalizedRequest,
-    requestedOrderId,
-    requestedVendorId,
-    requestedVendorName,
-    requestedVendorKind,
-    state.conversations,
-    state.orders,
-    dispatch,
-    selectedId,
-  ]);
-
-  const conversations = useMemo(
-    () =>
-      state.conversations.filter(
-        (item) =>
-          (filter === "all" || item.type === filter) &&
-          `${item.title} ${item.subtitle}`
-            .toLowerCase()
-            .includes(query.toLowerCase()),
-      ),
-    [state.conversations, filter, query],
-  );
-  const active =
-    state.conversations.find(
-      (item) => item.id === (selectedId || normalizedRequest || validRequest),
-    ) ?? conversations[0];
-  const showMobileChat =
-    mobileChat || (Boolean(validRequest || normalizedRequest) && !dismissedDeepLink);
-
-  const { effectiveOrderId, effectiveAliasId } = useMemo(() => {
-    let orderId = active?.orderId;
-    if (!orderId && active?.id.startsWith("runner-order-")) {
-      orderId = active.id.replace("runner-order-", "");
-    }
-    if (!orderId && active?.id === "conversation-runner") {
-      const orderWithRunner = state.orders.find(
-        (o) => o.runner || o.service === "package" || o.status === "active",
+    } else {
+      const result = await inquiryApi.getByConversation(thread.conversationId);
+      setInquiry(result);
+      setMessages(
+        (result?.messages ?? []).map((message) => ({
+          id: message.id,
+          mine: message.author === "buyer",
+          author: message.author === "buyer" ? "You" : thread.vendorName,
+          body: message.body,
+          at: message.createdAt,
+          state: "sent",
+        })),
       );
-      orderId = orderWithRunner?.id;
     }
+  }, [thread, viewerId]);
 
-    const orderObj = state.orders.find(
-      (o) => o.id === orderId || o.vendorConversationId === active?.id,
-    );
-    const aliasId = orderObj?.id !== orderId ? orderObj?.id : undefined;
-
-    return {
-      effectiveOrderId: orderId || orderObj?.id,
-      effectiveAliasId: aliasId,
-    };
-  }, [active?.orderId, active?.id, state.orders]);
-
-  const activeId = active?.id;
-  const activeMessagesRef = useRef(active?.messages);
-  activeMessagesRef.current = active?.messages;
-  const activeQuoteRef = useRef(active?.quote);
-  activeQuoteRef.current = active?.quote;
-
-  // Sync with local storage, real-time events and backend API
   useEffect(() => {
-    if (!effectiveOrderId || !activeId) return;
-
-    let isMounted = true;
-    const sync = async () => {
-      // 1. Sync from local storage
-      const localMsgs = chatApi.getLocalMessages(effectiveOrderId, effectiveAliasId);
-
-      // 2. Sync from backend if UUID order
-      let backendMsgs: BackendChatMessageDto[] = [];
-      const targetBackendId =
-        effectiveOrderId && effectiveOrderId.includes("-") && effectiveOrderId.length > 20
-          ? effectiveOrderId
-          : effectiveAliasId && effectiveAliasId.includes("-") && effectiveAliasId.length > 20
-          ? effectiveAliasId
-          : null;
-
-      if (targetBackendId) {
+    if (!thread || thread.kind === "support") return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let delay = POLL_BASE_MS;
+    const tick = async () => {
+      if (stopped) return;
+      if (!document.hidden) {
         try {
-          backendMsgs = await chatApi.getMessages(targetBackendId);
+          await fetchOnce();
+          setError(false);
+          delay = POLL_BASE_MS;
         } catch {
-          // quiet fallback
+          setError(true);
+          delay = Math.min(delay * 2, POLL_MAX_MS);
         }
       }
-
-      if (!isMounted) return;
-
-      const currentActiveMsgs: LocalOrderChatMessage[] = (
-        activeMessagesRef.current || []
-      ).map((m) => ({
-        id: m.id,
-        sender: m.sender === "runner" ? "runner" : "buyer",
-        body: m.body,
-        sentAt: m.sentAt,
-      }));
-
-      const combinedLocal = [...currentActiveMsgs, ...localMsgs];
-      const merged = mergeAndDeduplicateMessages(combinedLocal, backendMsgs, "buyer");
-
-      const existing = activeMessagesRef.current || [];
-      const hasChanged =
-        merged.length !== existing.length ||
-        merged.some(
-          (m, idx) =>
-            m.id !== existing[idx]?.id ||
-            m.body !== existing[idx]?.body ||
-            m.sender !== existing[idx]?.sender,
-        );
-
-      if (hasChanged && isMounted) {
-        dispatch({
-          type: "SYNC_CONVERSATION_MESSAGES",
-          conversationId: activeId,
-          messages: merged,
-        });
+      if (!stopped) timer = setTimeout(tick, delay);
+    };
+    const onVisible = () => {
+      if (!document.hidden) {
+        clearTimeout(timer);
+        void tick();
       }
     };
-
-    sync();
-    const interval = setInterval(sync, 2500);
-
-    const onChatUpdate = (e: Event) => {
-      const detail = (e as CustomEvent)?.detail;
-      if (
-        !detail ||
-        detail.orderId === effectiveOrderId ||
-        detail.aliasOrderId === effectiveOrderId ||
-        (effectiveAliasId &&
-          (detail.orderId === effectiveAliasId || detail.aliasOrderId === effectiveAliasId))
-      ) {
-        sync();
-      }
-    };
-    window.addEventListener("quickerrand_chat_updated", onChatUpdate);
-
+    void tick();
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
-      isMounted = false;
-      clearInterval(interval);
-      window.removeEventListener("quickerrand_chat_updated", onChatUpdate);
+      stopped = true;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [effectiveOrderId, effectiveAliasId, activeId, dispatch]);
+  }, [fetchOnce, thread]);
 
-  // Two-way real-time synchronization for storefront inquiries and structured quotes
-  useEffect(() => {
-    if (!activeId) return;
-    const isVendorInquiry =
-      activeId.startsWith("inquiry-") ||
-      activeId === "conversation-store" ||
-      activeId === "conversation-mamat";
+  return { messages, inquiry, setInquiry, error, refresh: fetchOnce };
+}
 
-    if (!isVendorInquiry) return;
+export function MessagesScreen() {
+  const { user } = useSession();
+  const { state, addCartItem } = useBuyerDemo();
+  const params = {
+    conversation: useSyncExternalStore(noopSubscribe, readParam("conversation"), () => ""),
+    orderId: useSyncExternalStore(noopSubscribe, readParam("orderId"), () => ""),
+    vendorId: useSyncExternalStore(noopSubscribe, readParam("vendorId"), () => ""),
+    vendorName: useSyncExternalStore(noopSubscribe, readParam("vendorName"), () => ""),
+  };
+  const orders = useResource(loadOrders);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [notice, setNotice] = useState("");
 
-    let isMounted = true;
-    let isFetching = false;
+  const threads: Thread[] = [
+    ...(params.conversation.startsWith("inquiry-") && params.vendorId
+      ? [
+          {
+            kind: "inquiry" as const,
+            id: params.conversation,
+            conversationId: params.conversation,
+            vendorId: params.vendorId,
+            vendorName: params.vendorName || "Store",
+            title: params.vendorName || "Store",
+            subtitle: "Question to the store",
+          },
+        ]
+      : []),
+    ...(orders.data ?? [])
+      .filter((order) => order.status === "active" || order.status === "scheduled")
+      .map((order) => ({
+        kind: "order" as const,
+        id: `order-${order.id}`,
+        orderId: order.id,
+        title: order.title,
+        subtitle: order.orderNumber ? `Order #${order.orderNumber}` : "Order chat",
+      })),
+    { kind: "support", id: "support", title: "QuickErrand support", subtitle: "Report a problem" },
+  ];
+  const requestedId = params.orderId
+    ? `order-${params.orderId}`
+    : params.conversation === "support"
+      ? "support"
+      : params.conversation;
+  const active = threads.find((thread) => thread.id === (selectedId ?? requestedId)) ?? null;
+  const { messages: serverMessages, inquiry, setInquiry, error, refresh } = usePolledMessages(active, user?.id);
+  // Unacknowledged messages live apart from the polled server list so a refetch never drops them.
+  const [outbox, setOutbox] = useState<Array<ViewMessage & { threadId: string }>>([]);
+  const pendingRef = useRef(0);
+  const messages =
+    serverMessages === null ? null : [...serverMessages, ...outbox.filter((message) => message.threadId === active?.id)];
+  const setOutboxState = (id: string, state: ViewMessage["state"]) =>
+    setOutbox((current) => current.map((message) => (message.id === id ? { ...message, state } : message)));
 
-    const syncFromLocal = () => {
-      if (!isMounted) return;
-      const inq = inquiryApi.getInquiryByConversation(activeId);
-      if (!inq) return;
-
-      const existingMessages = activeMessagesRef.current;
-      const mappedMessages: ChatMessage[] = (inq.messages || []).map((m) => ({
-        id: m.id,
-        sender: m.author,
-        body: m.body,
-        sentAt: m.createdAt,
-      }));
-
-      // Preserve welcome message if present
-      const firstWelcome = existingMessages.find((m) => m.id.startsWith("welcome-"));
-      const combined =
-        firstWelcome && !mappedMessages.some((m) => m.id === firstWelcome.id)
-          ? [firstWelcome, ...mappedMessages]
-          : mappedMessages;
-
-      const activeQuote = inq.quote
-        ? {
-            id: inq.id,
-            itemName: inq.quote.item,
-            vendorId: inq.businessId,
-            vendorName: inq.vendorName || "Store Partner",
-            quantity: inq.quote.quantity,
-            unitPriceMinor: inq.quote.priceMinor,
-            image: "/images/catalog/mamat-jollof.webp",
-            expiresAt: inq.quote.expiresAt,
-            status: (inq.quote.status || "pending") as "pending" | "approved",
-          }
-        : undefined;
-
-      const existingQuote = activeQuoteRef.current;
-      const quoteChanged =
-        Boolean(activeQuote) !== Boolean(existingQuote) ||
-        (activeQuote &&
-          existingQuote &&
-          (activeQuote.itemName !== existingQuote.itemName ||
-            activeQuote.quantity !== existingQuote.quantity ||
-            activeQuote.unitPriceMinor !== existingQuote.unitPriceMinor ||
-            activeQuote.expiresAt !== existingQuote.expiresAt ||
-            activeQuote.status !== existingQuote.status));
-
-      const hasChanged =
-        combined.length !== existingMessages.length ||
-        quoteChanged ||
-        combined.some(
-          (m, idx) =>
-            m.id !== existingMessages[idx]?.id ||
-            m.body !== existingMessages[idx]?.body ||
-            m.sender !== existingMessages[idx]?.sender,
+  async function deliver(text: string, tempId: string) {
+    if (!active || active.kind === "support") return;
+    setOutboxState(tempId, "sending");
+    try {
+      if (active.kind === "order") {
+        await chatApi.sendMessage(active.orderId, text);
+      } else {
+        setInquiry(
+          await inquiryApi.sendBuyerMessage({
+            conversationId: active.conversationId,
+            businessId: active.vendorId,
+            vendorName: active.vendorName,
+            text,
+          }),
         );
-
-      if (hasChanged && isMounted) {
-        dispatch({
-          type: "SYNC_CONVERSATION_MESSAGES",
-          conversationId: activeId,
-          messages: combined,
-          quote: activeQuote,
-        });
       }
-    };
-
-    const fetchFromNetwork = async () => {
-      if (!isMounted || isFetching) return;
-      isFetching = true;
-      try {
-        await inquiryApi.syncConversationInquiry(activeId);
-      } catch {
-        // silent
-      } finally {
-        isFetching = false;
-      }
-    };
-
-    syncFromLocal();
-    fetchFromNetwork();
-    window.addEventListener("quickerrand_inquiry_updated", syncFromLocal);
-    const interval = setInterval(fetchFromNetwork, 5000);
-
-    return () => {
-      isMounted = false;
-      clearInterval(interval);
-      window.removeEventListener("quickerrand_inquiry_updated", syncFromLocal);
-    };
-  }, [activeId, dispatch]);
-
-  useEffect(() => {
-    if (showMobileChat) chatHeadingRef.current?.focus();
-  }, [showMobileChat, selectedId, validRequest]);
-
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    if (!active || !draft.trim()) return;
-    const text = draft.trim();
-    const msgId = `buyer-msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const sentAt = new Date().toISOString();
-
-    sendMessage(active.id, text);
-    setNotice("Message sent.");
-    setDraft("");
-
-    if (
-      active.type === "vendor" ||
-      active.id.startsWith("inquiry-") ||
-      active.id.startsWith("conversation-")
-    ) {
-      const vendorId =
-        requestedVendorId ||
-        active.id.replace("inquiry-", "").replace("conversation-", "");
-      const buyerName =
-        `${state.profile?.firstName || ""} ${state.profile?.lastName || ""}`.trim() ||
-        "Campus Student";
-      inquiryApi.recordBuyerMessage({
-        conversationId: active.id,
-        businessId: vendorId,
-        vendorName: active.title,
-        buyerName,
-        buyerEmail: state.profile?.email,
-        text,
-      });
-    }
-
-    if (effectiveOrderId) {
-      chatApi.saveLocalMessage(
-        effectiveOrderId,
-        {
-          id: msgId,
-          sender: "buyer",
-          body: text,
-          sentAt,
-        },
-        effectiveAliasId,
-      );
-
-      const targetBackendId =
-        effectiveOrderId.includes("-") && effectiveOrderId.length > 20
-          ? effectiveOrderId
-          : effectiveAliasId && effectiveAliasId.includes("-") && effectiveAliasId.length > 20
-          ? effectiveAliasId
-          : null;
-
-      if (targetBackendId) {
-        try {
-          await chatApi.sendMessage(targetBackendId, text);
-        } catch (err) {
-          console.warn("Backend chat error:", err);
-        }
-      }
+      // Only the server's copy counts as sent; refetch, then drop the pending bubble.
+      await refresh().catch(() => undefined);
+      setOutbox((current) => current.filter((message) => message.id !== tempId));
+    } catch {
+      setOutboxState(tempId, "failed");
     }
   }
-  function approve() {
-    if (!active?.quote) return;
-    dispatch({
-      type: "APPROVE_QUOTE",
-      conversationId: active.id,
-      cartItem: {
-        id: `quote-${active.quote.id}`,
-        productId: active.quote.id,
-        vendorId: active.quote.vendorId,
-        vendorName: active.quote.vendorName,
-        name: active.quote.itemName,
-        image: active.quote.image,
-        unitPriceMinor: active.quote.unitPriceMinor,
-        quantity: active.quote.quantity,
-        options: ["Vendor quote"],
-      },
-    });
-    inquiryApi.markQuoteApproved(active.id);
-    setNotice(`${active.quote.itemName} quote approved and added to cart.`);
-  }
 
-  async function submitSupportTicket(event: FormEvent<HTMLFormElement>) {
+  function send(event: FormEvent) {
     event.preventDefault();
-    if (!supportSubject.trim() || !supportDetails.trim()) {
-      setSupportError("Add a subject and enough detail for our support team to help.");
+    const text = draft.trim();
+    if (!text || !active) return;
+    const tempId = `pending-${(pendingRef.current += 1)}`;
+    setOutbox((current) => [
+      ...current,
+      { id: tempId, threadId: active.id, mine: true, author: "You", body: text, at: new Date().toISOString(), state: "sending" },
+    ]);
+    setDraft("");
+    void deliver(text, tempId);
+  }
+
+  async function approveQuote() {
+    if (!inquiry?.quote || active?.kind !== "inquiry") return;
+    if (state.cart.some((item) => item.vendorId !== active.vendorId) && !window.confirm("Replace your cart? It has items from another store.")) {
       return;
     }
-    setSupportSubmitting(true);
-    setSupportError("");
     try {
-      await supportApi.createTicket({
-        category: supportCategory,
-        subject: supportSubject.trim(),
-        description: supportDetails.trim(),
-        orderId: requestedOrderId || active?.orderId,
+      const approved = await inquiryApi.approveQuote(inquiry.id);
+      const quote = approved.quote;
+      if (!quote) throw new Error("Quote missing");
+      setInquiry(approved);
+      addCartItem({
+        id: `inquiry-${approved.id}`,
+        productId: `inquiry-${approved.id}`,
+        inquiryId: approved.id,
+        vendorId: active.vendorId,
+        vendorName: active.vendorName,
+        name: quote.item,
+        image: "",
+        unitPriceMinor: Math.round(quote.priceMinor / Math.max(quote.quantity, 1)),
+        quantity: quote.quantity,
+        options: [],
       });
-      setSupportSubmitted(true);
-      setSupportSubject("");
-      setSupportDetails("");
-      setNotice("Support request submitted.");
-    } catch {
-      setSupportError("We could not submit your request. Please try again.");
-    } finally {
-      setSupportSubmitting(false);
+      setNotice("Quote approved and added to your cart. The final total is confirmed at checkout.");
+    } catch (caught) {
+      setNotice(apiErrorMessage(caught, { 409: "This quote has expired or changed. Ask the store for a new one." }));
     }
   }
+
+  const quote = inquiry?.quote;
+  const quoteExpired = quote ? new Date(quote.expiresAt).getTime() <= new Date(inquiry.updatedAt).getTime() && quote.status !== "approved" : false;
+
   return (
-    <BuyerPage
-      eyebrow="Conversations"
-      title="Messages"
-      description="Speak with stores, assigned runners and QuickErrand Support."
-    >
-      <p className="sr-only" role="status" aria-live="polite">
-        {notice}
-      </p>
-      <div className="grid min-h-[620px] overflow-hidden rounded-card border border-border bg-surface shadow-card md:grid-cols-[340px_minmax(0,1fr)]">
-        <aside
-          className={`${showMobileChat ? "hidden" : "flex"} min-h-0 flex-col border-r border-border md:flex`}
-        >
-          <div className="border-b border-border p-4">
-            <label className="relative block">
-              <span className="sr-only">Search conversations</span>
-              <Search
-                className="absolute top-3 left-3 text-text-muted"
-                size={18}
-              />
-              <TextInput
-                className="w-full pl-10"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search conversations"
-              />
-            </label>
-            <div className="mt-3 flex gap-1 overflow-x-auto">
-              {(["all", "vendor", "runner", "support"] as const).map((item) => (
-                <button
-                  key={item}
-                  onClick={() => setFilter(item)}
-                  className={`rounded-lg px-3 py-2 text-xs font-medium ${filter === item ? "bg-surface-brand-soft text-action" : "text-text-muted hover:bg-surface-subtle"}`}
-                >
-                  {item[0].toUpperCase() + item.slice(1)}
-                </button>
-              ))}
+    <BuyerPage eyebrow="Inbox" title="Messages" description="Chat about active orders, ask stores questions, or contact support.">
+      <p className="sr-only" role="status" aria-live="polite">{notice}</p>
+      <div className="grid gap-4 lg:grid-cols-[18rem_minmax(0,1fr)]">
+        <nav aria-label="Conversations" className={`${active ? "hidden lg:block" : ""} rounded-card border border-border bg-surface p-2`}>
+          {orders.loading ? (
+            <div className="grid gap-2 p-2" role="status" aria-label="Loading conversations">
+              <Skeleton className="h-12 w-full" />
+              <Skeleton className="h-12 w-full" />
             </div>
-          </div>
-          <div className="overflow-y-auto">
-            {conversations.map((conversation) => (
-              <button
-                key={conversation.id}
-                className={`flex w-full items-start gap-3 border-b border-border p-4 text-left hover:bg-surface-subtle ${active?.id === conversation.id ? "bg-surface-brand-soft" : ""}`}
-                onClick={(event) => {
-                  lastConversationTrigger.current = event.currentTarget;
-                  setSelectedId(conversation.id);
-                  setDismissedDeepLink(false);
-                  setMobileChat(true);
-                }}
-              >
-                <span className="grid size-10 shrink-0 place-items-center rounded-full bg-surface-subtle text-sm font-semibold text-action">
-                  {conversation.title[0]}
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-center justify-between gap-2">
-                    <span className="truncate text-sm font-medium">
-                      {conversation.title}
-                    </span>
-                    {conversation.unread && (
-                      <span
-                        className="size-2 rounded-full bg-action"
-                        aria-label="Unread"
-                      />
-                    )}
-                  </span>
-                  <span className="mt-1 block truncate text-xs text-text-muted">
-                    {conversation.subtitle}
-                  </span>
-                </span>
-              </button>
-            ))}
-            {!conversations.length && (
-              <p className="p-8 text-center text-sm text-text-muted">
-                No conversations found.
-              </p>
-            )}
-          </div>
-        </aside>
-        {active ? (
-          <section
-            className={`${showMobileChat ? "flex" : "hidden"} min-w-0 flex-col md:flex`}
-            aria-label={`Conversation with ${active.title}`}
-          >
-            <header className="flex items-center gap-3 border-b border-border p-4">
-              <button
-                className="grid size-10 place-items-center rounded-xl hover:bg-surface-subtle md:hidden"
-                onClick={() => {
-                  setMobileChat(false);
-                  setDismissedDeepLink(true);
-                  requestAnimationFrame(() =>
-                    lastConversationTrigger.current?.focus(),
-                  );
-                }}
-                aria-label="Back to conversations"
-              >
-                <ArrowLeft size={19} />
-              </button>
-              <div>
-                <h2
-                  ref={chatHeadingRef}
-                  tabIndex={-1}
-                  className="text-sm font-semibold"
-                >
-                  {active.title}
-                </h2>
-                <p className="text-xs text-text-muted">{active.subtitle}</p>
-              </div>
-              {active.type === "support" && (
-                <StatusPill tone="success">Official support</StatusPill>
-              )}
-            </header>
-            <div className="flex-1 space-y-4 overflow-y-auto bg-canvas p-4 sm:p-6">
-              {active.messages.map((message) => (
-                <div
-                  key={message.id}
-                  className={`flex ${message.sender === "buyer" ? "justify-end" : "justify-start"}`}
-                >
-                  <div
-                    className={`max-w-[82%] rounded-2xl px-4 py-3 text-sm ${message.sender === "buyer" ? "bg-action text-on-action" : "border border-border bg-surface text-text"}`}
+          ) : orders.error ? (
+            <ErrorState title="We couldn’t load your chats" retry={orders.retry} />
+          ) : (
+            <ul className="grid gap-1">
+              {threads.map((thread) => (
+                <li key={thread.id}>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedId(thread.id)}
+                    aria-current={active?.id === thread.id ? "true" : undefined}
+                    className="w-full rounded-xl px-3 py-2.5 text-left hover:bg-surface-subtle aria-[current=true]:bg-surface-brand-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   >
-                    <p>{message.body}</p>
-                    <time
-                      className={`mt-1 block text-[11px] ${message.sender === "buyer" ? "text-white/80" : "text-text-muted"}`}
-                    >
-                      {new Date(message.sentAt).toLocaleTimeString("en-NG", {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
-                    </time>
-                  </div>
-                </div>
+                    <span className="block truncate text-sm font-medium">{thread.title}</span>
+                    <span className="block truncate text-xs text-text-muted">{thread.subtitle}</span>
+                  </button>
+                </li>
               ))}
-              {active.quote && (
-                <article className="max-w-sm rounded-card border border-border bg-surface p-4 shadow-card">
-                  <div className="flex gap-3">
-                    <Image
-                      className="size-16 rounded-xl object-cover"
-                      src={active.quote.image}
-                      width={64}
-                      height={64}
-                      alt=""
-                    />
-                    <div>
-                      <p className="text-xs font-medium text-action">
-                        Structured quote
-                      </p>
-                      <h3 className="mt-1 text-sm font-semibold">
-                        {active.quote.itemName}
-                      </h3>
-                      <p className="mt-1 text-sm">
-                        {formatNaira(active.quote.unitPriceMinor)} · Qty{" "}
-                        {active.quote.quantity}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="mt-4 flex items-center gap-3">
-                    {active.quote.status === "pending" ? (
-                      <Button onClick={approve} className="flex-1">
-                        <ShoppingCart size={16} /> Approve & add
-                      </Button>
+            </ul>
+          )}
+        </nav>
+
+        <section aria-labelledby="chat-title" className={`${active ? "" : "hidden lg:block"} rounded-card border border-border bg-surface p-4`}>
+          {!active ? (
+            <EmptyState title="Choose a conversation" description="Order chats appear while an order is active." />
+          ) : (
+            <>
+              <header className="flex items-center gap-2 border-b border-border pb-3">
+                <button type="button" className="rounded-lg p-1 lg:hidden" aria-label="Back to conversations" onClick={() => setSelectedId("")}>
+                  <ArrowLeft className="size-4" aria-hidden="true" />
+                </button>
+                <div className="min-w-0">
+                  <h2 id="chat-title" className="truncate font-semibold">{active.title}</h2>
+                  <p className="truncate text-xs text-text-muted">{active.subtitle}</p>
+                </div>
+                {active.kind === "order" && (
+                  <Link className="ml-auto text-xs text-action" href={routes.order(active.orderId)}>View order</Link>
+                )}
+              </header>
+
+              {active.kind === "support" ? (
+                <SupportForm orderId={params.orderId || undefined} />
+              ) : (
+                <>
+                  {error && (
+                    <p role="status" className="mt-3 rounded-lg bg-warning-soft px-3 py-2 text-xs text-warning">
+                      Reconnecting… new messages may be delayed.
+                    </p>
+                  )}
+                  <ol className="mt-3 grid max-h-[50vh] gap-2 overflow-y-auto" aria-live="polite">
+                    {messages === null ? (
+                      <li><Skeleton className="h-10 w-2/3" /></li>
+                    ) : messages.length === 0 ? (
+                      <li className="text-sm text-text-muted">No messages yet. Say hello.</li>
                     ) : (
-                      <StatusPill tone="success">Quote approved</StatusPill>
+                      messages.map((message) => (
+                        <li key={message.id} className={`max-w-[80%] rounded-2xl px-3 py-2 text-sm ${message.mine ? "ml-auto bg-surface-brand-soft" : "bg-surface-subtle"}`}>
+                          <p className="text-xs font-medium text-text-muted">{message.author}</p>
+                          <p className="whitespace-pre-wrap">{message.body}</p>
+                          <p className="mt-1 text-[11px] text-text-muted">
+                            {formatLagosDate(message.at)}
+                            {message.mine && message.state === "sent" && " · Sent"}
+                            {message.state === "sending" && " · Sending…"}
+                          </p>
+                          {message.state === "failed" && (
+                            <button
+                              type="button"
+                              className="mt-1 text-xs font-medium text-danger underline"
+                              onClick={() => void deliver(message.body, message.id)}
+                            >
+                              Not sent · Retry
+                            </button>
+                          )}
+                        </li>
+                      ))
                     )}
-                    <Link className="text-sm text-action" href={routes.cart}>
-                      View cart
-                    </Link>
-                  </div>
-                </article>
+                  </ol>
+
+                  {quote && (
+                    <aside className="mt-3 rounded-xl border border-border-strong bg-surface-brand-soft p-3 text-sm">
+                      <p className="font-medium">Quote: {quote.quantity} × {quote.item}</p>
+                      <p className="mt-1">{formatNaira(quote.priceMinor)} · valid until {formatLagosDate(quote.expiresAt)}</p>
+                      {quote.status === "approved" ? (
+                        <p className="mt-2 text-xs text-success">Approved and in your cart.</p>
+                      ) : quoteExpired ? (
+                        <p className="mt-2 text-xs text-text-muted">This quote has expired. Ask the store for a new one.</p>
+                      ) : (
+                        <Button type="button" className="mt-2 min-h-9 text-xs" onClick={() => void approveQuote()}>
+                          <ShoppingCart className="size-4" aria-hidden="true" /> Approve and add to cart
+                        </Button>
+                      )}
+                    </aside>
+                  )}
+
+                  <form onSubmit={send} className="mt-3 flex gap-2">
+                    <label className="sr-only" htmlFor="chat-draft">Message</label>
+                    <TextInput id="chat-draft" className="flex-1" value={draft} maxLength={1000} onChange={(event) => setDraft(event.target.value)} placeholder="Write a message" />
+                    <Button type="submit" aria-label="Send message" disabled={!draft.trim()}>
+                      <Send className="size-4" aria-hidden="true" />
+                    </Button>
+                  </form>
+                </>
               )}
-              {active.type === "support" && (requestedNewTicket || !supportSubmitted) && (
-                <form onSubmit={submitSupportTicket} className="rounded-card border border-border bg-surface p-4" aria-label="Contact QuickErrand Support">
-                  <div className="flex items-start justify-between gap-3"><div><h3 className="text-sm font-medium">Start a support request</h3><p className="mt-1 text-xs leading-5 text-text-muted">Include an order reference when your request is about a delivery or payment.</p></div>{requestedOrderId && <StatusPill tone="neutral">Order attached</StatusPill>}</div>
-                  <div className="mt-3 grid gap-3 sm:grid-cols-2"><label className="grid gap-1 text-xs font-medium">Category<select value={supportCategory} onChange={(event) => setSupportCategory(event.target.value as SupportTicketCategory)} className="h-10 rounded-lg border border-border bg-surface px-3 text-sm"><option value="order">Order</option><option value="payment">Payment</option><option value="delivery">Delivery</option><option value="safety">Safety</option><option value="account">Account</option><option value="feedback">Feedback</option><option value="other">Other</option></select></label><label className="grid gap-1 text-xs font-medium">Subject<TextInput value={supportSubject} onChange={(event) => setSupportSubject(event.target.value)} placeholder="How can we help?" maxLength={120} required /></label></div>
-                  <label className="mt-3 grid gap-1 text-xs font-medium">Details<textarea value={supportDetails} onChange={(event) => setSupportDetails(event.target.value)} placeholder="Tell us what happened and what you need help with." maxLength={2000} required className="min-h-24 rounded-lg border border-border bg-surface p-3 text-sm outline-none focus:border-action" /></label>
-                  {supportError && <p role="alert" className="mt-3 text-xs text-danger">{supportError}</p>}
-                  <div className="mt-3 flex justify-end"><Button disabled={supportSubmitting}>{supportSubmitting ? "Sending…" : "Submit request"}</Button></div>
-                </form>
-              )}
-              {active.type === "support" && supportSubmitted && <p className="rounded-xl border border-success/20 bg-success-soft p-3 text-sm text-success">Your support request was received. We’ll reply here when there is an update.</p>}
-            </div>
-            <form
-              className="flex gap-2 border-t border-border p-3"
-              onSubmit={submit}
-            >
-              <label className="sr-only" htmlFor="message">
-                Write a message
-              </label>
-              <TextInput
-                id="message"
-                className="min-w-0 flex-1"
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                placeholder="Write a message…"
-              />
-              <Button className="px-4" aria-label="Send message">
-                <Send size={17} />
-              </Button>
-            </form>
-          </section>
-        ) : (
-          <div className="hidden place-items-center text-sm text-text-muted md:grid">
-            Choose a conversation
-          </div>
-        )}
+            </>
+          )}
+        </section>
       </div>
     </BuyerPage>
+  );
+}
+
+function SupportForm({ orderId }: { orderId?: string }) {
+  const [category, setCategory] = useState<SupportTicketCategory>(orderId ? "order" : "other");
+  const [subject, setSubject] = useState("");
+  const [details, setDetails] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+  const [submitted, setSubmitted] = useState(false);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (submitting) return;
+    if (!subject.trim() || details.trim().length < 10) {
+      setError("Add a subject and enough detail for our support team to help.");
+      return;
+    }
+    setSubmitting(true);
+    setError("");
+    try {
+      await supportApi.createTicket({ category, subject: subject.trim(), description: details.trim(), orderId });
+      setSubmitted(true);
+    } catch (caught) {
+      setError(apiErrorMessage(caught));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  if (submitted) {
+    return <p role="status" className="mt-3 rounded-xl bg-success-soft p-3 text-sm text-success">Thanks — your request was sent. We’ll reply by notification.</p>;
+  }
+  return (
+    <form onSubmit={submit} className="mt-3 grid gap-3" noValidate>
+      <FormField label="Category">
+        <SelectInput value={category} onChange={(event) => setCategory(event.target.value as SupportTicketCategory)}>
+          {(["order", "payment", "delivery", "safety", "account", "feedback", "other"] as const).map((value) => (
+            <option key={value} value={value}>{value[0].toUpperCase() + value.slice(1)}</option>
+          ))}
+        </SelectInput>
+      </FormField>
+      <FormField label="Subject">
+        <TextInput value={subject} maxLength={120} onChange={(event) => setSubject(event.target.value)} />
+      </FormField>
+      <FormField label="Details" error={error || undefined}>
+        <TextArea value={details} maxLength={2000} onChange={(event) => setDetails(event.target.value)} />
+      </FormField>
+      <Button type="submit" disabled={submitting} aria-busy={submitting}>{submitting ? "Sending…" : "Send to support"}</Button>
+    </form>
   );
 }

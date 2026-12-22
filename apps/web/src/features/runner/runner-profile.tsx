@@ -1,0 +1,80 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { StatusPill } from "@/components/ui/status-pill";
+import { authApi } from "@/lib/api/auth.api";
+import type { RunnerProfileDto } from "@/lib/api/runner.api";
+import { formatLagosDate } from "@/lib/buyer/format";
+import { routes } from "@/lib/routes";
+
+const SERVICE_LABELS: Record<string, string> = {
+  FOOD_AND_DRINKS: "Food & Drinks",
+  GROCERIES: "Groceries & Shops",
+  SEND_PACKAGE: "Send Package",
+  CUSTOM_ERRAND: "Custom Errand",
+  COOKING_GAS: "Cooking Gas Refill",
+};
+
+/** Gas is eligible only with server approval that has not expired. */
+export function isGasEligibleNow(p: Pick<RunnerProfileDto, "isGasEligible" | "gasEligibilityExpiresAt">, now = new Date()): boolean {
+  return Boolean(p.isGasEligible && p.gasEligibilityExpiresAt && new Date(p.gasEligibilityExpiresAt) > now);
+}
+
+export function RunnerProfile({ profile }: { profile: RunnerProfileDto }) {
+  const router = useRouter();
+  const [signingOut, setSigningOut] = useState(false);
+  const services = (profile.eligibleServices ?? []).filter((s) => s !== "COOKING_GAS");
+  const gasNow = isGasEligibleNow(profile);
+  const row = (label: string, value?: string | null) => (
+    <div className="flex justify-between gap-3 py-2 text-sm"><dt className="text-text-muted">{label}</dt><dd className="text-right">{value || "—"}</dd></div>
+  );
+
+  async function signOut() {
+    setSigningOut(true);
+    await authApi.logout();
+    router.push(routes.login);
+  }
+
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <section className="rounded-card border border-border bg-surface p-4">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="font-medium">Your details</h2>
+          <Button variant="secondary" className="min-h-9 px-3 text-xs" disabled title="Not available yet">Change photo · Not available yet</Button>
+        </div>
+        <dl className="mt-2 divide-y divide-border">
+          {row("Name", profile.account?.fullName)}
+          {row("Email", profile.account?.email)}
+          {row("Phone", profile.account?.phone)}
+          {row("Transport", profile.vehicleType)}
+          {row("Application status", profile.status.replaceAll("_", " "))}
+        </dl>
+        <p className="mt-2 text-xs text-text-muted">To change these details, contact support.</p>
+      </section>
+      <section className="rounded-card border border-border bg-surface p-4">
+        <h2 className="font-medium">Service eligibility</h2>
+        <p className="mt-1 text-xs text-text-muted">Set by QuickErrand operations. You only receive offers for services you are approved for.</p>
+        <ul className="mt-3 flex flex-wrap gap-2">
+          {services.length ? services.map((s) => <li key={s}><StatusPill tone="success">{SERVICE_LABELS[s] ?? s}</StatusPill></li>) : <li className="text-sm text-text-muted">No services approved yet.</li>}
+        </ul>
+        <div className="mt-4 rounded-xl border border-border p-3">
+          <p className="text-sm font-medium">Cooking Gas Refill</p>
+          {gasNow ? (
+            <p className="mt-1 text-xs text-success">Approved until {formatLagosDate(profile.gasEligibilityExpiresAt!)}.</p>
+          ) : (
+            <p className="mt-1 text-xs text-text-muted">
+              Not approved. Interest in gas jobs is not a qualification: approval requires safety evidence reviewed by operations, and it expires.
+            </p>
+          )}
+        </div>
+      </section>
+      <section className="rounded-card border border-border bg-surface p-4 lg:col-span-2">
+        <h2 className="font-medium">Account</h2>
+        <p className="mt-1 text-sm text-text-muted">Sign out of QuickErrand on this device.</p>
+        <Button variant="secondary" className="mt-3" disabled={signingOut} onClick={signOut}>{signingOut ? "Signing out…" : "Sign out"}</Button>
+      </section>
+    </div>
+  );
+}

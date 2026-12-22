@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { useSession } from "@/features/session/session-provider";
 import { routes } from "@/lib/routes";
 
+// Must cover the same routes as PROTECTED_PREFIXES in src/proxy.ts.
 type RequiredRole = "BUYER" | "RUNNER" | "VENDOR_OWNER" | "VENDOR_STAFF" | "SUPER_ADMIN";
 
 function requiredRoles(pathname: string): RequiredRole[] | null {
@@ -38,6 +39,8 @@ export function SessionGate({ children }: { children: ReactNode }) {
     );
   }
 
+  // Only reached after the client-side session boot, so reading window is hydration-safe.
+  const search = typeof window !== "undefined" ? window.location.search : "";
   const hasRole = user?.roles.some((role) => required.includes(role as RequiredRole));
   if (!hasRole) {
     const title = status === "unavailable" ? "We can’t confirm your account right now" : "Sign in to continue";
@@ -51,7 +54,9 @@ export function SessionGate({ children }: { children: ReactNode }) {
           <h1 className="text-xl font-semibold">{title}</h1>
           <p className="mt-2 text-sm leading-6 text-text-muted">{detail}</p>
           <div className="mt-5 flex justify-center gap-3">
-            <Link href={routes.login} className="rounded-lg bg-action px-4 py-2.5 text-sm font-medium text-on-action">
+            <Link
+              href={`${routes.login}?from=${encodeURIComponent(`${pathname}${search}`)}`}
+              className="rounded-lg bg-action px-4 py-2.5 text-sm font-medium text-on-action">
               Log in
             </Link>
             <Link href={routes.home} className="rounded-lg border border-border px-4 py-2.5 text-sm font-medium text-text">

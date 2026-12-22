@@ -22,12 +22,10 @@ import {
   PackageCheck,
   ShieldCheck,
   Sparkles,
-  UsersRound,
   WalletCards,
 } from "lucide-react";
 import { InteractiveCampusMap } from "@/components/maps/interactive-campus-map";
 import {
-  searchLandmarks,
   buildRoutePreview,
   formatDistance,
 } from "@/lib/location/abu-landmarks";
@@ -40,36 +38,35 @@ import {
   TextArea,
   TextInput,
 } from "@/components/ui/form-field";
-import { useBuyerDemo } from "@/features/buyer-state/buyer-demo-provider";
-import { formatNaira } from "@/lib/buyer/format";
+import { useSession } from "@/features/session/session-provider";
+import { isStaleQuoteError, ORDER_CREATE_ERRORS, QuoteBreakdown, useOrderQuote } from "@/features/commerce/quote";
 import { routes } from "@/lib/routes";
-import { orderApi, getStoredToken } from "@/lib/api";
-import { imageKitApi } from "@/lib/api/imagekit.api";
+import { apiErrorMessage } from "@/lib/api/error-message";
+import { orderApi, type OrderQuoteRequestDto } from "@/lib/api/order.api";
+import { paymentApi } from "@/lib/api/payment.api";
+import { LAGOS_LABEL, lagosIso } from "@/lib/lagos-time";
+import { ABU_LANDMARKS } from "@/lib/location/abu-landmarks";
 import {
-  calculatePackageFees,
-  calculatePriorityFeeMinor,
-  PACKAGE_RUNNERS,
   packageSnapshotOptions,
+  resolveLandmark,
+  tipKobo,
   todayLagosDate,
   validatePackageRequest,
   type PackageRequestValues,
   type TipChoice,
 } from "./package-request";
 
-const initialValues = (
-  profile: ReturnType<typeof useBuyerDemo>["state"]["profile"],
-): PackageRequestValues => ({
+const PAYABLE = new Set(["AWAITING_PAYMENT", "PAYMENT_REQUIRED"]);
+
+const initialValues = (user: { fullName: string; phone: string } | null): PackageRequestValues => ({
   packageType: "Documents",
   description: "",
   sizeWeight: "Small · up to 2 kg",
   photoName: "",
   fragile: false,
-  pickup:
-    profile.places.find((place) => place.isDefault)?.address ??
-    profile.places[0]?.address ??
-    "",
-  senderName: `${profile.firstName} ${profile.lastName}`.trim(),
-  senderPhone: profile.phone,
+  pickup: "",
+  senderName: user?.fullName ?? "",
+  senderPhone: user?.phone ?? "",
   recipientName: "",
   recipientPhone: "",
   dropoff: "",
@@ -79,8 +76,7 @@ const initialValues = (
   timing: "asap",
   scheduleDate: "",
   scheduleTime: "",
-  assignment: "automatic",
-  preferredRunner: "",
+  scheduleEndTime: "",
   urgent: false,
   tipChoice: "none",
   customTip: "",
@@ -89,8 +85,8 @@ const initialValues = (
 
 export function PackageRequestScreen() {
   const router = useRouter();
-  const { state, createOrder } = useBuyerDemo();
-  const [values, setValues] = useState(() => initialValues(state.profile));
+  const { user } = useSession();
+  const [values, setValues] = useState(() => initialValues(user));
   const [step, setStep] = useState<"details" | "review">("details");
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [photoPreviewUrl, setPhotoPreviewUrl] = useState("");
@@ -98,44 +94,43 @@ export function PackageRequestScreen() {
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const errorRef = useRef<HTMLParagraphElement>(null);
-  const fees = useMemo(() => calculatePackageFees(values), [values]);
-  const selectedRunner = PACKAGE_RUNNERS.find(
-    (runner) => runner.id === values.preferredRunner,
-  );
+  const idempotency = useRef<{ quoteId: string; key: string } | null>(null);
   const [showRouteMap, setShowRouteMap] = useState(false);
 
-  const pickupCoords = useMemo(() => {
-    if (!values.pickup && !values.pickupLandmark) return null;
-    const match =
-      (values.pickupLandmark && searchLandmarks(values.pickupLandmark)[0]) ||
-      searchLandmarks(values.pickup)[0];
-    return match?.coordinates || searchLandmarks("main gate")[0]?.coordinates;
-  }, [values.pickup, values.pickupLandmark]);
-
-  const dropoffCoords = useMemo(() => {
-    if (!values.dropoff && !values.dropoffLandmark) return null;
-    const match =
-      (values.dropoffLandmark && searchLandmarks(values.dropoffLandmark)[0]) ||
-      searchLandmarks(values.dropoff)[0];
-    return match?.coordinates || searchLandmarks("suleiman hall")[0]?.coordinates;
-  }, [values.dropoff, values.dropoffLandmark]);
+  const pickupLandmark = resolveLandmark(values.pickupLandmark);
+  const dropoffLandmark = resolveLandmark(values.dropoffLandmark);
+  const pickupCoords: Coordinates | null = pickupLandmark?.coordinates ?? null;
+  const dropoffCoords: Coordinates | null = dropoffLandmark?.coordinates ?? null;
 
   const packageRoute = useMemo(() => {
     if (!pickupCoords || !dropoffCoords) return null;
-    return buildRoutePreview(
-      pickupCoords,
-      dropoffCoords,
-      values.pickupLandmark || values.pickup || "Pickup Location",
-      values.dropoffLandmark || values.dropoff || "Drop-off Location",
-    );
-  }, [
-    pickupCoords,
-    dropoffCoords,
-    values.pickup,
-    values.pickupLandmark,
-    values.dropoff,
-    values.dropoffLandmark,
-  ]);
+    return buildRoutePreview(pickupCoords, dropoffCoords, pickupLandmark?.name, dropoffLandmark?.name);
+  }, [pickupCoords, dropoffCoords, pickupLandmark?.name, dropoffLandmark?.name]);
+
+  // Quote once the request is valid on the review step; prices only ever come from the server.
+  const request = useMemo<OrderQuoteRequestDto | null>(() => {
+    if (step !== "review" || !pickupLandmark || !dropoffLandmark) return null;
+    return {
+      serviceType: "SEND_PACKAGE",
+      items: [{ description: `${values.packageType}: ${values.description.trim()} (${packageSnapshotOptions(values).join("; ")})`, quantity: 1 }],
+      pickup: { ...pickupLandmark.coordinates, landmark: pickupLandmark.name },
+      dropoff: { ...dropoffLandmark.coordinates, landmark: dropoffLandmark.name },
+      recipient: { name: values.recipientName.trim(), phone: values.recipientPhone.trim() },
+      notes: values.instructions.trim() || undefined,
+      tipKobo: tipKobo(values),
+      urgent: values.timing === "asap" && values.urgent,
+      ...(values.timing === "scheduled"
+        ? {
+            scheduledWindow: {
+              start: lagosIso(values.scheduleDate, values.scheduleTime),
+              end: lagosIso(values.scheduleDate, values.scheduleEndTime),
+              timezone: "Africa/Lagos" as const,
+            },
+          }
+        : {}),
+    };
+  }, [dropoffLandmark, pickupLandmark, step, values]);
+  const quote = useOrderQuote(request);
 
   useEffect(() => {
     if (!photoPreviewUrl) return;
@@ -146,16 +141,6 @@ export function PackageRequestScreen() {
     key: Key,
     value: PackageRequestValues[Key],
   ) => setValues((current) => ({ ...current, [key]: value }));
-
-  const chooseSavedPlace = (target: "pickup" | "dropoff", placeId: string) => {
-    const place = state.profile.places.find((item) => item.id === placeId);
-    if (!place) return;
-    update(target, place.address);
-    update(
-      target === "pickup" ? "pickupLandmark" : "dropoffLandmark",
-      place.landmark ?? "",
-    );
-  };
 
   const review = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -170,92 +155,27 @@ export function PackageRequestScreen() {
   };
 
   const confirm = async () => {
-    if (submitting) return;
+    const current = quote.quote;
+    if (submitting || !current) return;
     setSubmitting(true);
-    const runnerPreference =
-      values.assignment === "automatic"
-        ? values.preferredRunner
-          ? `Automatic matching · preferred ${selectedRunner?.name}`
-          : "Automatic matching"
-        : values.assignment === "chosen"
-          ? `Requested runner · ${selectedRunner?.name}`
-          : "Open request to eligible runners";
-
-    const token = typeof window !== "undefined" ? getStoredToken() : null;
-    let backendOrderId: string | undefined;
-
-    if (token && process.env.NODE_ENV !== "test") {
-      try {
-        const backendRes = await orderApi.createOrder({
-          campusId: "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7d01",
-          serviceType: "SEND_PACKAGE",
-          checkoutMode: "MANUAL",
-          fulfillmentMode: "DELIVERY",
-          pickupAddressText: values.pickup.trim(),
-          dropoffAddressText: values.dropoff.trim(),
-          pickupLatitude: pickupCoords?.lat || 11.152,
-          pickupLongitude: pickupCoords?.lng || 7.649,
-          dropoffLatitude: dropoffCoords?.lat || 11.155,
-          dropoffLongitude: dropoffCoords?.lng || 7.647,
-          packagingFeeKobo: 0,
-          tipKobo: fees.tipMinor,
-          items: [
-            {
-              name: `${values.packageType} Package: ${values.description.trim()}`,
-              quantity: 1,
-              unitPriceKobo: 0,
-              options: packageSnapshotOptions(values).map((opt) => ({
-                name: opt,
-                priceDeltaKobo: 0,
-              })),
-            },
-          ],
-        });
-        backendOrderId = backendRes.id;
-        try {
-          await orderApi.simulatePayment(backendOrderId);
-        } catch (payErr) {
-          console.warn("Package payment simulation notice:", payErr);
-        }
-      } catch (err) {
-        console.warn("Backend package order creation notice:", err);
-      }
+    setError("");
+    if (idempotency.current?.quoteId !== current.quoteId) {
+      idempotency.current = { quoteId: current.quoteId, key: crypto.randomUUID() };
     }
-
-    const orderData = {
-      service: "package" as const,
-      title: `${values.packageType} delivery to ${values.recipientName}`,
-      totalMinor: fees.totalMinor,
-      scheduledWindow:
-        values.timing === "scheduled"
-          ? `${values.scheduleDate} · ${values.scheduleTime} WAT`
-          : undefined,
-      recordPaymentActivity: false,
-      fulfillment: "delivery" as const,
-      items: [
-        {
-          id: `package-${Date.now()}`,
-          name: values.description.trim(),
-          quantity: 1,
-          unitPriceMinor: 0,
-          options: packageSnapshotOptions(values),
-        },
-      ],
-      deliveryAddress: values.dropoff.trim(),
-      deliveryInstructions: values.instructions.trim() || undefined,
-      runnerPreference,
-      urgent: values.urgent,
-      subtotalMinor: 0,
-      deliveryFeeMinor: fees.deliveryFeeMinor,
-      serviceFeeMinor: fees.platformFeeMinor,
-      urgencyFeeMinor: fees.priorityFeeMinor,
-      tipMinor: fees.tipMinor,
-    };
-
-    const id = backendOrderId
-      ? createOrder(orderData, false, backendOrderId)
-      : createOrder(orderData);
-    router.push(routes.order(id));
+    try {
+      const order = await orderApi.createOrder({ quoteId: current.quoteId }, idempotency.current.key);
+      if (PAYABLE.has(order.status)) {
+        const payment = await paymentApi.initializePayment(order.id, routes.order(order.id));
+        window.location.assign(payment.authorizationUrl);
+        return;
+      }
+      router.push(routes.order(order.id));
+    } catch (caught) {
+      // No local order on failure: show the reason and keep the review open for a retry.
+      setError(apiErrorMessage(caught, ORDER_CREATE_ERRORS, "We couldn’t submit your package request. Please try again."));
+      if (isStaleQuoteError(caught)) void quote.retry();
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -355,21 +275,13 @@ export function PackageRequestScreen() {
                     type="file"
                     accept="image/*"
                     className="sr-only"
-                    onChange={async (event) => {
+                    onChange={(event) => {
                       const file = event.target.files?.[0] ?? null;
                       setPhotoFile(file);
                       update("photoName", file?.name ?? "");
                       if (file) {
                         const localUrl = typeof URL.createObjectURL === "function" ? URL.createObjectURL(file) : "";
                         setPhotoPreviewUrl(localUrl);
-                        try {
-                          const uploadRes = await imageKitApi.upload(file, { folder: "/quickerrand/packages" });
-                          if (uploadRes?.url) {
-                            setPhotoPreviewUrl(uploadRes.url);
-                          }
-                        } catch (err) {
-                          console.warn("ImageKit package photo upload error:", err);
-                        }
                       } else {
                         setPhotoPreviewUrl("");
                       }
@@ -464,10 +376,8 @@ export function PackageRequestScreen() {
               <LocationFields
                 title="Pickup"
                 prefix="pickup"
-                places={state.profile.places}
                 value={values.pickup}
                 landmark={values.pickupLandmark}
-                onSaved={(id) => chooseSavedPlace("pickup", id)}
                 onValue={(value) => update("pickup", value)}
                 onLandmark={(value) => update("pickupLandmark", value)}
               />
@@ -498,10 +408,8 @@ export function PackageRequestScreen() {
               <LocationFields
                 title="Drop-off"
                 prefix="dropoff"
-                places={state.profile.places}
                 value={values.dropoff}
                 landmark={values.dropoffLandmark}
-                onSaved={(id) => chooseSavedPlace("dropoff", id)}
                 onValue={(value) => update("dropoff", value)}
                 onLandmark={(value) => update("dropoffLandmark", value)}
               />
@@ -570,7 +478,7 @@ export function PackageRequestScreen() {
                 />
               </div>
               {values.timing === "scheduled" && (
-                <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                <div className="mt-4 grid gap-4 sm:grid-cols-3">
                   <FormField label="Pickup date" htmlFor="schedule-date">
                     <TextInput
                       id="schedule-date"
@@ -588,7 +496,7 @@ export function PackageRequestScreen() {
                       required
                     />
                   </FormField>
-                  <FormField label="Pickup time" htmlFor="schedule-time">
+                  <FormField label={`Window from (${LAGOS_LABEL})`} htmlFor="schedule-time">
                     <TextInput
                       id="schedule-time"
                       type="time"
@@ -599,75 +507,16 @@ export function PackageRequestScreen() {
                       required
                     />
                   </FormField>
-                </div>
-              )}
-            </FormSection>
-
-            <FormSection
-              icon={<UsersRound />}
-              title="Runner assignment"
-              description="QuickErrand manages matching; every request still requires eligibility, availability and runner acceptance."
-            >
-              <div className="grid gap-3 md:grid-cols-3">
-                <Choice
-                  selected={values.assignment === "automatic"}
-                  name="assignment"
-                  value="automatic"
-                  title="Automatic matching"
-                  description="Fastest eligible runner · Recommended"
-                  onChange={() => update("assignment", "automatic")}
-                />
-                <Choice
-                  selected={values.assignment === "chosen"}
-                  name="assignment"
-                  value="chosen"
-                  title="Choose my runner"
-                  description="Request a specific runner"
-                  onChange={() => update("assignment", "chosen")}
-                />
-                <Choice
-                  selected={values.assignment === "open"}
-                  name="assignment"
-                  value="open"
-                  title="Open request"
-                  description="Offer to eligible runners"
-                  onChange={() => update("assignment", "open")}
-                />
-              </div>
-              {values.assignment !== "open" && (
-                <div className="mt-4">
-                  <FormField
-                    label={
-                      values.assignment === "chosen"
-                        ? "Requested runner"
-                        : "Preferred runner (optional)"
-                    }
-                    htmlFor="preferred-runner"
-                    hint="A preference is not a guaranteed assignment."
-                  >
-                    <SelectInput
-                      id="preferred-runner"
-                      value={values.preferredRunner}
+                  <FormField label={`Window to (${LAGOS_LABEL})`} htmlFor="schedule-end-time">
+                    <TextInput
+                      id="schedule-end-time"
+                      type="time"
+                      value={values.scheduleEndTime}
                       onChange={(event) =>
-                        update("preferredRunner", event.target.value)
+                        update("scheduleEndTime", event.target.value)
                       }
-                      required={values.assignment === "chosen"}
-                    >
-                      <option value="">
-                        {values.assignment === "chosen"
-                          ? "Choose an eligible runner"
-                          : "No preference"}
-                      </option>
-                      {PACKAGE_RUNNERS.map((runner) => (
-                        <option
-                          key={runner.id}
-                          value={runner.id}
-                          disabled={!runner.eligible || !runner.available}
-                        >
-                          {runner.name} · {runner.detail}
-                        </option>
-                      ))}
-                    </SelectInput>
+                      required
+                    />
                   </FormField>
                 </div>
               )}
@@ -688,11 +537,8 @@ export function PackageRequestScreen() {
                 <span>
                   <span className="font-medium">Request priority handling</span>
                   <span className="mt-0.5 block text-xs leading-5 text-text-muted">
-                    Estimated at{" "}
-                    {formatNaira(calculatePriorityFeeMinor(values.sizeWeight))}{" "}
-                    for these package details. The final charge is confirmed before
-                    payment. Subject to runner availability; faster acceptance is not
-                    guaranteed.
+                    Any priority fee is shown in your price before you pay. Subject to
+                    runner availability; faster acceptance is not guaranteed.
                   </span>
                 </span>
               </label>
@@ -768,13 +614,12 @@ export function PackageRequestScreen() {
             </FormSection>
           </div>
           <FeeSummary
-            values={values}
-            fees={fees}
+            quote={null}
             error={error}
             errorRef={errorRef}
             action={
               <Button type="submit" className="w-full">
-                Review request
+                Review and get price
               </Button>
             }
           />
@@ -782,8 +627,8 @@ export function PackageRequestScreen() {
       ) : (
         <ReviewStep
           values={values}
-          fees={fees}
-          runnerName={selectedRunner?.name}
+          quote={quote}
+          error={error}
           photoPreviewUrl={photoPreviewUrl}
           routeInfo={packageRoute}
           onBack={() => {
@@ -830,88 +675,45 @@ function FormSection({
 function LocationFields({
   title,
   prefix,
-  places,
   value,
   landmark,
-  onSaved,
   onValue,
   onLandmark,
 }: {
   title: string;
   prefix: string;
-  places: Array<{ id: string; label: string; address: string }>;
   value: string;
   landmark: string;
-  onSaved: (id: string) => void;
   onValue: (value: string) => void;
   onLandmark: (value: string) => void;
 }) {
+  const unknown = landmark.trim() !== "" && !resolveLandmark(landmark);
   return (
     <div>
       <h3 className="mb-3 text-sm font-medium">{title}</h3>
-      {places.length > 0 && (
-        <div className="mb-3">
-          <FormField
-            label={`Use saved ${title.toLowerCase()} location`}
-            htmlFor={`${prefix}-saved`}
-          >
-            <SelectInput
-              id={`${prefix}-saved`}
-              defaultValue=""
-              onChange={(event) => onSaved(event.target.value)}
-            >
-              <option value="">Enter manually</option>
-              {places.map((place) => (
-                <option key={place.id} value={place.id}>
-                  {place.label} · {place.address}
-                </option>
-              ))}
-            </SelectInput>
-          </FormField>
-        </div>
-      )}
       <div className="grid gap-4 sm:grid-cols-2">
-        <FormField label={`${title} location`} htmlFor={`${prefix}-address`}>
+        <FormField
+          label={`${title} landmark`}
+          htmlFor={`${prefix}-landmark`}
+          error={unknown ? "We don’t recognise that landmark. Pick one from the list." : undefined}
+        >
           <TextInput
-            id={`${prefix}-address`}
-            value={value}
-            onChange={(event) => onValue(event.target.value)}
+            id={`${prefix}-landmark`}
+            list={`${prefix}-landmarks`}
+            value={landmark}
+            onChange={(event) => onLandmark(event.target.value)}
+            placeholder="Start typing a hall, faculty or gate"
             required
           />
         </FormField>
-        <FormField label="Landmark (optional)" htmlFor={`${prefix}-landmark`}>
-          <TextInput
-            id={`${prefix}-landmark`}
-            value={landmark}
-            onChange={(event) => onLandmark(event.target.value)}
-            placeholder="Nearby building or gate"
-          />
+        <datalist id={`${prefix}-landmarks`}>
+          {ABU_LANDMARKS.map((item) => (
+            <option key={item.id} value={item.name} />
+          ))}
+        </datalist>
+        <FormField label="Room or exact spot (optional)" htmlFor={`${prefix}-address`}>
+          <TextInput id={`${prefix}-address`} value={value} onChange={(event) => onValue(event.target.value)} />
         </FormField>
-      </div>
-      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-        <span className="text-[11px] text-text-muted">ABU Landmarks:</span>
-        {[
-          "Suleiman Hall",
-          "Danfodio Hall",
-          "Queen Amina Hall",
-          "Ribadu Hall",
-          "ICSA / Ramat Hall",
-          "Kashim Ibrahim Library",
-          "Samaru Main Gate",
-          "Faculty of Science",
-        ].map((name) => (
-          <button
-            key={name}
-            type="button"
-            onClick={() => {
-              onLandmark(name);
-              if (!value) onValue(`${name}, Samaru Campus`);
-            }}
-            className="rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] text-text hover:border-action hover:text-action transition-colors"
-          >
-            {name}
-          </button>
-        ))}
       </div>
     </div>
   );
@@ -955,14 +757,12 @@ function Choice({
 }
 
 function FeeSummary({
-  values,
-  fees,
+  quote,
   error,
   errorRef,
   action,
 }: {
-  values: PackageRequestValues;
-  fees: ReturnType<typeof calculatePackageFees>;
+  quote: ReturnType<typeof useOrderQuote> | null;
   error?: string;
   errorRef?: React.RefObject<HTMLParagraphElement | null>;
   action: ReactNode;
@@ -970,29 +770,16 @@ function FeeSummary({
   return (
     <aside className="rounded-card border border-border bg-surface p-4 lg:sticky lg:top-24">
       <div className="flex items-center gap-2 text-xs text-text-muted">
-        <WalletCards className="size-4" /> Platform-calculated fees
+        <WalletCards className="size-4" aria-hidden="true" /> Server-calculated price
       </div>
-      <h2 className="mt-3 text-base font-semibold">Fee summary</h2>
-      <dl className="mt-3 space-y-2.5 text-sm">
-        <SummaryLine label="Delivery fee" value={fees.deliveryFeeMinor} />
-        <SummaryLine label="Platform fee" value={fees.platformFeeMinor} />
-        {values.urgent && (
-          <SummaryLine
-            label="Priority handling"
-            value={fees.priorityFeeMinor}
-          />
-        )}
-        {fees.tipMinor > 0 && (
-          <SummaryLine label="Runner tip" value={fees.tipMinor} />
-        )}
-        <div className="flex justify-between border-t border-border pt-3 font-semibold">
-          <dt>Estimated total</dt>
-          <dd className="text-action">{formatNaira(fees.totalMinor)}</dd>
-        </div>
-      </dl>
+      <h2 className="mb-3 mt-3 text-base font-semibold">Price</h2>
+      {quote ? (
+        <QuoteBreakdown quote={quote.quote} loading={quote.loading} error={quote.error} retry={quote.retry} />
+      ) : (
+        <p className="text-sm text-text-muted">Your price is calculated when you review the request.</p>
+      )}
       <p className="mt-4 text-xs leading-5 text-text-muted">
-        A runner must accept before the final fee is confirmed. Payment is then
-        completed before package collection.
+        We’ll share the recipient’s number with the assigned runner only for this delivery.
       </p>
       {error && (
         <p
@@ -1010,19 +797,10 @@ function FeeSummary({
   );
 }
 
-function SummaryLine({ label, value }: { label: string; value: number }) {
-  return (
-    <div className="flex justify-between gap-3">
-      <dt className="text-text-muted">{label}</dt>
-      <dd>{formatNaira(value)}</dd>
-    </div>
-  );
-}
-
 function ReviewStep({
   values,
-  fees,
-  runnerName,
+  quote,
+  error,
   photoPreviewUrl,
   routeInfo,
   onBack,
@@ -1030,20 +808,14 @@ function ReviewStep({
   submitting,
 }: {
   values: PackageRequestValues;
-  fees: ReturnType<typeof calculatePackageFees>;
-  runnerName?: string;
+  quote: ReturnType<typeof useOrderQuote>;
+  error: string;
   photoPreviewUrl: string;
   routeInfo?: ReturnType<typeof buildRoutePreview> | null;
   onBack: () => void;
   onConfirm: () => void;
   submitting: boolean;
 }) {
-  const assignment =
-    values.assignment === "automatic"
-      ? `Automatic matching${runnerName ? ` · preferred ${runnerName}` : ""}`
-      : values.assignment === "chosen"
-        ? `Requested runner · ${runnerName}`
-        : "Open request to eligible runners";
   return (
     <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_22rem]">
       <div className="space-y-4">
@@ -1104,7 +876,7 @@ function ReviewStep({
                 className="size-20 rounded-xl object-cover"
               />
               <p className="text-xs leading-5 text-text-muted">
-                This preview remains on this device and is not uploaded yet.
+                This preview stays on this device and is not uploaded.
               </p>
             </div>
           </section>
@@ -1140,9 +912,8 @@ function ReviewStep({
               "Pickup time",
               values.timing === "asap"
                 ? "ASAP"
-                : `${values.scheduleDate} · ${values.scheduleTime} WAT`,
+                : `${values.scheduleDate} · ${values.scheduleTime}–${values.scheduleEndTime} ${LAGOS_LABEL}`,
             ],
-            ["Runner assignment", assignment],
             [
               "Priority",
               values.urgent
@@ -1162,17 +933,18 @@ function ReviewStep({
         </div>
       </div>
       <FeeSummary
-        values={values}
-        fees={fees}
+        quote={quote}
+        error={error}
         action={
           <div className="space-y-2">
             <Button
               type="button"
               className="w-full"
               onClick={onConfirm}
-              disabled={submitting}
+              disabled={submitting || !quote.quote || quote.loading}
+              aria-busy={submitting}
             >
-              {submitting ? "Submitting request…" : "Submit package request"}
+              {submitting ? "Submitting request…" : error ? "Retry" : "Submit and pay"}
             </Button>
             <Button
               type="button"

@@ -20,6 +20,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { StatusPill } from "@/components/ui/status-pill";
 import { useBuyerDemo } from "@/features/buyer-state/buyer-demo-provider";
+import { isDemoMode } from "@/lib/demo-mode";
 import { ApiError } from "@/lib/api/api-client";
 import { orderApi } from "@/lib/api/order.api";
 import { formatLagosDate, formatNaira } from "@/lib/buyer/format";
@@ -57,9 +58,6 @@ const services: Record<
     tone: "bg-info-soft text-info",
   },
 };
-
-const isBackendOrder = (id: string) =>
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 
 function mutationErrorNotice(error: unknown) {
   return error instanceof ApiError && error.status === 409
@@ -205,9 +203,7 @@ export function OrderCard({ order, onOrderChanged }: { order: DemoOrder; onOrder
                 ? routes.food
                 : order.service === "grocery"
                   ? routes.groceries
-                  : order.service === "pharmacy"
-                    ? routes.pharmacy
-                    : routes.home
+                  : routes.home
             }
           >
             <RotateCcw className="size-4" />
@@ -220,7 +216,7 @@ export function OrderCard({ order, onOrderChanged }: { order: DemoOrder; onOrder
             className="min-h-10 px-2 text-[12px] text-danger lg:min-h-9 lg:px-3 lg:text-sm"
             disabled={isCancelling}
             onClick={async () => {
-              if (!isBackendOrder(order.id)) {
+              if (isDemoMode) {
                 cancelOrder(order.id);
                 setNotice(`${order.title} cancelled. Any applicable original-method refund is processing.`);
                 return;

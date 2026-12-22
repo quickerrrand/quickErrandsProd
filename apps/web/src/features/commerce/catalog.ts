@@ -1,8 +1,8 @@
-import { pharmacies } from "../pharmacy/catalog";
-
 export type VendorKind = "food" | "grocery";
 
 export interface ProductOption {
+  /** Catalog option id; required to quote/order live items. */
+  id?: string;
   name: string;
   priceMinor: number;
 }
@@ -59,13 +59,17 @@ export interface Vendor {
   name: string;
   category: string;
   image: string;
-  rating: number;
+  /** Omitted when the server has no real figure; never invent one. */
+  rating?: number;
   status: "Open" | "Busy" | "Closed";
-  eta: string;
-  deliveryMinor: number;
+  eta?: string;
+  deliveryMinor?: number;
   description: string;
   products: Product[];
   autoAcceptOrders?: boolean;
+  serviceType?: string;
+  /** Human-readable opening hours for today, from vendor data. */
+  hoursToday?: string;
 }
 
 export function productSearchText(product: Product) {
@@ -89,6 +93,7 @@ export function availableMenuPreview(vendor: Vendor, categoryId = "all") {
   );
 }
 
+/** Demo fixtures — shown only when NEXT_PUBLIC_DEMO_MODE=true. */
 export const vendors: Vendor[] = [
   {
     id: "mamat",
@@ -324,98 +329,6 @@ export const vendors: Vendor[] = [
   },
 ];
 
-export const findVendor = (slug: string): Vendor | undefined => {
-  const direct = vendors.find((vendor) => vendor.slug === slug || vendor.id === slug);
-  if (direct) return direct;
-
-  // 1. Check Cooking Gas providers FIRST to prevent prefix shadowing (e.g. "samaru-gas" being caught by "samaru")
-  if (
-    slug === "samaru-gas" ||
-    slug === "abu-gas-depot-samaru" ||
-    slug === "kongo-gas-depot" ||
-    slug === "VD-404" ||
-    slug === "safe-gas" ||
-    slug === "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b06" ||
-    slug.includes("gas")
-  ) {
-    const isKongo = slug.includes("kongo");
-    return {
-      id: slug === "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b06" ? "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b06" : slug,
-      slug: slug,
-      kind: "grocery",
-      name: isKongo
-        ? "Zaria Gas Depot"
-        : slug.includes("abu-gas")
-          ? "ABU Energy & Cooking Gas Refill Station"
-          : "Samaru Gas Station Refill",
-      category: "Gas Refill",
-      image: "/brand/quickerrand-icon.png",
-      rating: 4.9,
-      status: "Open",
-      eta: "20–35 min",
-      deliveryMinor: 70000,
-      description: isKongo
-        ? "Certified Cooking Gas Depository, Tudun Wada / Kongo Axis"
-        : "Certified Cooking Gas Depository, Samaru Main Gate Axis",
-      products: [],
-      autoAcceptOrders: false,
-    };
-  }
-
-  // 2. Check Eateries
-  if (
-    slug === "mama-iya-delicacies" ||
-    slug.startsWith("mama-iya") ||
-    slug === "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b01"
-  ) {
-    return vendors.find((v) => v.id === "mamat") || vendors[0];
-  }
-
-  // 3. Check Groceries (ensuring we don't catch gas stations)
-  if (
-    slug === "samaru-fresh-mart" ||
-    slug === "samaru-provisions" ||
-    slug === "samaru" ||
-    slug === "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b02" ||
-    (slug.startsWith("samaru") && !slug.includes("gas"))
-  ) {
-    return vendors.find((v) => v.id === "samaru") || vendors[1];
-  }
-
-  // 4. Check Pharmacies
-  const pharmacy = pharmacies.find(
-    (p) => p.slug === slug || p.id === slug || (slug.startsWith("wellcare") && p.id === "wellcare") || (slug.startsWith("green-cross") && p.id === "green-cross") || (slug.startsWith("unity") && p.id === "unity")
-  );
-  if (pharmacy) {
-    return {
-      id: pharmacy.id,
-      slug: pharmacy.slug,
-      kind: "grocery",
-      name: pharmacy.name,
-      category: "Pharmacy & Wellness",
-      image: pharmacy.image,
-      rating: pharmacy.rating,
-      status: pharmacy.status,
-      eta: "15–25 min",
-      deliveryMinor: 50000,
-      description: pharmacy.description,
-      products: pharmacy.products.map(
-        (p): Product => ({
-          id: p.id,
-          name: p.name,
-          description: p.description,
-          category: p.category,
-          image: p.image,
-          priceMinor: p.priceMinor,
-          available: p.available,
-          options: [],
-          variants: [],
-          addOns: [],
-        }),
-      ),
-      autoAcceptOrders: false,
-    };
-  }
-
-  return undefined;
-};
+/** Demo-mode fixture lookup only (NEXT_PUBLIC_DEMO_MODE=true). Production reads vendors from the API. */
+export const findVendor = (slug: string): Vendor | undefined =>
+  vendors.find((vendor) => vendor.slug === slug || vendor.id === slug);

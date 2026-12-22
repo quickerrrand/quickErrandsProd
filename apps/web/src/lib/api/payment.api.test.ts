@@ -12,7 +12,7 @@ describe("paymentApi Client", () => {
   });
 
   describe("initializePayment", () => {
-    it("calls POST /payments/initialize/:orderId with callbackUrl", async () => {
+    it("calls POST /payments/orders/:id/initialize with a relative callbackPath", async () => {
       const mockResult = {
         authorizationUrl: "https://checkout.paystack.com/0peioxfhpn",
         reference: "QE-ORD-12345",
@@ -23,13 +23,13 @@ describe("paymentApi Client", () => {
 
       vi.mocked(apiClient).mockResolvedValue(mockResult);
 
-      const res = await paymentApi.initializePayment("order-123", "http://localhost:3000/orders/1");
+      const res = await paymentApi.initializePayment("order-123", "/orders/order-123");
 
       expect(apiClient).toHaveBeenCalledWith(
-        "/payments/initialize/order-123",
+        "/payments/orders/order-123/initialize",
         {
           method: "POST",
-          body: JSON.stringify({ callbackUrl: "http://localhost:3000/orders/1" }),
+          body: JSON.stringify({ callbackPath: "/orders/order-123" }),
         },
       );
       expect(res.authorizationUrl).toBe("https://checkout.paystack.com/0peioxfhpn");

@@ -27,7 +27,6 @@ describe("Secure Automatic Session Refresh & Client Tests", () => {
   it("stores access token and 7-day user session while omitting refresh token from localStorage", () => {
     const authData: AuthTokensResult = {
       accessToken: "access_token_123",
-      refreshToken: "secret_refresh_token_cookie_managed",
       expiresInSeconds: 900,
       refreshTokenExpiresInSeconds: 604800,
       user: {
@@ -48,6 +47,10 @@ describe("Secure Automatic Session Refresh & Client Tests", () => {
 
     // CRITICAL: Refresh token must NEVER be stored in localStorage (HttpOnly cookie only)
     expect(localStorage.getItem("quickerrand_refresh_token")).toBeNull();
+    // Access token stays in memory: never in localStorage or a script-readable cookie.
+    expect(JSON.stringify({ ...localStorage })).not.toContain("access_token_123");
+    expect(document.cookie).not.toContain("access_token_123");
+    expect(document.cookie).toContain("quickerrand_role=BUYER");
   });
 
   it("deduplicates concurrent refresh calls into a single-flight network request", async () => {
@@ -136,9 +139,13 @@ describe("Secure Automatic Session Refresh & Client Tests", () => {
     });
 
     // Simulate expired token stored
-    localStorage.setItem("quickerrand_access_token", "old_expired_token");
+    setStoredSession({
+      accessToken: "old_expired_token",
+      expiresInSeconds: 900,
+      user: { id: "usr-01", email: "a@b.c", phone: "", fullName: "Z", roles: ["BUYER"], activeRole: "BUYER" },
+    });
 
-    const orders = await apiClient<any[]>("/orders/me");
+    const orders = await apiClient<Array<{ id: string; status: string }>>("/orders/me");
 
     expect(callCount).toBe(2); // First failed with 401, second succeeded
     expect(orders).toEqual([{ id: "order-123", status: "ASSIGNED" }]);

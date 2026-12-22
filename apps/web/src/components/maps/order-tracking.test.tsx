@@ -1,5 +1,5 @@
 import React from 'react';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, act, cleanup } from '@testing-library/react';
 import { renderHook } from '@testing-library/react';
 import { useOrderTracking } from '../../hooks/use-order-tracking';
@@ -13,8 +13,8 @@ afterEach(() => {
 
 describe('useOrderTracking hook', () => {
   it('subscribes to tracking socket on mount and handles incoming runner positions', () => {
-    let positionCallback: ((pos: any) => void) | null = null;
-    let statusCallback: ((status: any) => void) | null = null;
+    let positionCallback: ((pos: trackingSocket.RunnerPositionUpdate) => void) | null = null;
+    let statusCallback: ((status: trackingSocket.OrderStatusUpdate) => void) | null = null;
     let connectionCallback: ((conn: boolean) => void) | null = null;
     const unsubscribeMock = vi.fn();
 

@@ -35,6 +35,21 @@ describe("SessionGate", () => {
 
     expect(screen.getByRole("heading", { name: "Sign in to continue" })).toBeTruthy();
     expect(screen.queryByText("Private content")).toBeNull();
+    expect(screen.getByRole("link", { name: "Log in" }).getAttribute("href")).toBe("/login?from=%2Forders");
+  });
+
+  it("protects every route the proxy protects", async () => {
+    const { PROTECTED_PREFIXES } = await import("@/proxy");
+    for (const prefix of PROTECTED_PREFIXES) {
+      harness.pathname = prefix === "/vendor" ? "/vendor/overview" : prefix;
+      const { unmount } = render(
+        <SessionGate>
+          <p>Private content</p>
+        </SessionGate>,
+      );
+      expect(screen.queryByText("Private content")).toBeNull();
+      unmount();
+    }
   });
 
   it("denies a role that cannot access the current route", () => {

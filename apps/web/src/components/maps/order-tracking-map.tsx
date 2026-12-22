@@ -5,8 +5,6 @@ import { Coordinates, RoutePreviewData } from '../../lib/location/types';
 import {
   searchLandmarks,
   buildRoutePreview,
-  SAMARU_CAMPUS_BOUNDS,
-  KONGO_CAMPUS_BOUNDS,
 } from '../../lib/location/abu-landmarks';
 import { InteractiveCampusMap } from './interactive-campus-map';
 import { useOrderTracking } from '../../hooks/use-order-tracking';
@@ -19,7 +17,6 @@ import {
   Pause,
   RotateCcw,
   ShieldCheck,
-  CheckCircle2,
   Radio,
 } from 'lucide-react';
 
@@ -42,7 +39,6 @@ export interface OrderTrackingMapProps {
 
 export function OrderTrackingMap({
   orderId,
-  service,
   status,
   deliveryAddress,
   vendorName,

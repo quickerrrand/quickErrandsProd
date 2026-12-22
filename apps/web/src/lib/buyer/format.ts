@@ -2,7 +2,9 @@ export function formatNaira(minor: number) {
   return new Intl.NumberFormat("en-NG", {
     style: "currency",
     currency: "NGN",
-    maximumFractionDigits: 0,
+    // Show kobo only when present so VAT and fee lines are never silently rounded.
+    minimumFractionDigits: minor % 100 === 0 ? 0 : 2,
+    maximumFractionDigits: 2,
   }).format(minor / 100);
 }
 

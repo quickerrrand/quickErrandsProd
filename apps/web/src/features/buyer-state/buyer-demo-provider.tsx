@@ -9,8 +9,10 @@ import {
   useRef,
   type ReactNode,
 } from "react";
-import { initialBuyerDemoState } from "@/lib/buyer/fixtures";
+import { useOptionalSession } from "@/features/session/session-provider";
+import { initialBuyerState } from "@/lib/buyer/fixtures";
 import { buyerDemoReducer } from "@/lib/buyer/reducer";
+import { loadCart, purgeLegacyBuyerStorage, saveCart, wipeBuyerStorage } from "@/lib/buyer/storage";
 import type {
   BuyerDemoAction,
   BuyerDemoState,
@@ -19,8 +21,6 @@ import type {
   CreateOrderInput,
   SavedPlace,
 } from "@/lib/buyer/types";
-
-const STORAGE_KEY = "quickerrand-buyer-demo-v1";
 
 interface BuyerDemoContextValue {
   state: BuyerDemoState;
@@ -46,33 +46,35 @@ interface BuyerDemoContextValue {
 
 const BuyerDemoContext = createContext<BuyerDemoContextValue | null>(null);
 
-function loadState(): BuyerDemoState | null {
-  try {
-    const stored = window.localStorage.getItem(STORAGE_KEY);
-    if (!stored) return null;
-    const parsed = JSON.parse(stored) as BuyerDemoState;
-    return parsed.version === 1 ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
 export function BuyerDemoProvider({ children }: { children: ReactNode }) {
-  const [state, dispatch] = useReducer(buyerDemoReducer, initialBuyerDemoState);
-  const mounted = useRef(false);
+  const [state, dispatch] = useReducer(buyerDemoReducer, initialBuyerState);
+  const session = useOptionalSession();
+  const userId = session?.status === "authenticated" || session?.status === "unavailable" ? session.user?.id ?? null : null;
+  const isGuest = session?.status === "guest";
+  // Which account the in-memory state belongs to; persistence is off until it matches.
+  const hydratedFor = useRef<string | null>(null);
 
   useEffect(() => {
-    const stored = loadState();
-    if (stored) dispatch({ type: "HYDRATE", state: stored });
+    purgeLegacyBuyerStorage();
   }, []);
 
   useEffect(() => {
-    if (!mounted.current) {
-      mounted.current = true;
-      return;
+    if (userId) {
+      if (hydratedFor.current === userId) return;
+      dispatch({ type: "SIGN_OUT" });
+      dispatch({ type: "HYDRATE", state: { ...initialBuyerState, isSignedIn: true, cart: loadCart(userId) } });
+      hydratedFor.current = userId;
+    } else if (isGuest && hydratedFor.current) {
+      // Signed out or switched user: drop in-memory buyer data and every stored key.
+      hydratedFor.current = null;
+      dispatch({ type: "SIGN_OUT" });
+      wipeBuyerStorage();
     }
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  }, [state]);
+  }, [isGuest, userId]);
+
+  useEffect(() => {
+    if (userId && hydratedFor.current === userId) saveCart(userId, state.cart);
+  }, [state.cart, userId]);
 
   const value = useMemo<BuyerDemoContextValue>(() => {
     const stamp = () => new Date().toISOString();

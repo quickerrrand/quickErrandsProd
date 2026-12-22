@@ -2,50 +2,34 @@
 
 import Link from "next/link";
 import { ArrowDownLeft, ArrowUpRight, LockKeyhole } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
+import { useResource } from "@/hooks/use-resource";
 import { BuyerPage } from "@/components/layout/buyer-page";
 import { StatusPill } from "@/components/ui/status-pill";
 import { SegmentedTab, SegmentedTabs } from "@/components/ui/segmented-tabs";
+import { ErrorState, Skeleton } from "@/components/ui/async-states";
 import { useBuyerDemo } from "@/features/buyer-state/buyer-demo-provider";
+import { isDemoMode } from "@/lib/demo-mode";
 import { formatLagosDate, formatNaira } from "@/lib/buyer/format";
-import { ApiError, financeApi, getStoredUser, type LedgerActivityDto } from "@/lib/api";
+import { financeApi, type LedgerActivityDto } from "@/lib/api";
 import { routes } from "@/lib/routes";
 
 type Filter = "all" | "refund" | "payment";
 type DisplayActivity = { id: string; orderId: string; label: string; amountMinor: number; status: "completed" | "pending" | "failed"; occurredAt: string; kind: "refund" | "payment" };
 
-function canUseFallback(error: unknown) {
-  return !(error instanceof ApiError) || error.status >= 500;
-}
-
 function toDisplayActivity(activity: LedgerActivityDto): DisplayActivity {
   return { id: activity.orderId, orderId: activity.orderId, label: `Order ${activity.orderNumber}`, amountMinor: -Math.abs(activity.amountKobo), status: activity.status === "paid" ? "completed" : activity.status, occurredAt: activity.occurredAt, kind: "payment" };
 }
 
+const loadActivity = async () => (await financeApi.getBuyerActivity()).activities.map(toDisplayActivity);
+
 export function WalletScreen() {
   const { state } = useBuyerDemo();
   const [filter, setFilter] = useState<Filter>("all");
-  const [apiActivities, setApiActivities] = useState<DisplayActivity[] | null>(null);
-  const [loadError, setLoadError] = useState("");
-  const storedUser = getStoredUser();
-  const isBuyer = storedUser?.activeRole === "BUYER" || storedUser?.roles.includes("BUYER") === true;
-
-  useEffect(() => {
-    let active = true;
-    if (!isBuyer) return;
-    financeApi.getBuyerActivity().then((result) => {
-      if (active) setApiActivities(result.activities.map(toDisplayActivity));
-    }).catch((error: unknown) => {
-      if (!active) return;
-      if (!canUseFallback(error)) {
-        setLoadError("Your payment activity could not be loaded for this session.");
-        setApiActivities([]);
-      }
-    });
-    return () => { active = false; };
-  }, [isBuyer]);
-
-  const sourceActivities = apiActivities ?? state.walletActivities;
+  const live = useResource(isDemoMode ? null : loadActivity);
+  const apiActivities = live.data ?? null;
+  const loadError = !!live.error;
+  const sourceActivities = useMemo(() => (isDemoMode ? state.walletActivities : (apiActivities ?? [])), [apiActivities, state.walletActivities]);
   const activities = useMemo(() => sourceActivities.filter((item) => filter === "all" || item.kind === filter), [sourceActivities, filter]);
   const pendingRefund = sourceActivities.filter((item) => item.kind === "refund" && item.status === "pending").reduce((sum, item) => sum + item.amountMinor, 0);
   const completedRefund = sourceActivities.filter((item) => item.kind === "refund" && item.status === "completed").reduce((sum, item) => sum + item.amountMinor, 0);
@@ -58,8 +42,7 @@ export function WalletScreen() {
     </div>
     <section className="mt-7">
       <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-lg font-semibold">Transaction history</h2><SegmentedTabs label="Wallet activity"><SegmentedTab active={filter === "all"} onClick={() => setFilter("all")}>All activity</SegmentedTab><SegmentedTab active={filter === "refund"} onClick={() => setFilter("refund")}>Refunds</SegmentedTab><SegmentedTab active={filter === "payment"} onClick={() => setFilter("payment")}>Payments</SegmentedTab></SegmentedTabs></div>
-      {loadError && <p className="mt-4 rounded-card border border-danger/20 bg-danger-soft p-3 text-sm text-danger" role="alert">{loadError}</p>}
-      <div className="mt-4 overflow-hidden rounded-card border border-border bg-surface">{activities.map((item) => <article key={item.id} className="flex items-center gap-3 border-b border-border p-4 last:border-0"><span className={`grid size-10 shrink-0 place-items-center rounded-full ${item.kind === "refund" ? "bg-success-soft text-success" : "bg-surface-subtle text-text-muted"}`}>{item.kind === "refund" ? <ArrowDownLeft size={18} /> : <ArrowUpRight size={18} />}</span><div className="min-w-0 flex-1"><p className="truncate text-sm font-medium">{item.label}</p><p className="mt-1 text-xs text-text-muted"><Link className="hover:text-action" href={routes.order(item.orderId)}>{item.orderId}</Link> · {formatLagosDate(item.occurredAt)}</p></div><div className="text-right"><p className="text-sm font-semibold">{item.amountMinor > 0 ? "+" : ""}{formatNaira(item.amountMinor)}</p><StatusPill tone={item.status === "completed" ? "success" : item.status === "failed" ? "warning" : "info"}>{item.status}</StatusPill></div></article>)}{!activities.length && <p className="p-8 text-center text-sm text-text-muted">No activity in this view.</p>}</div>
+      {loadError ? <div className="mt-4"><ErrorState title="We couldn’t load your payment activity" retry={live.retry} /></div> : !isDemoMode && !apiActivities ? <div className="mt-4 space-y-2" role="status" aria-label="Loading activity"><Skeleton className="h-16 w-full" /><Skeleton className="h-16 w-full" /></div> : <div className="mt-4 overflow-hidden rounded-card border border-border bg-surface">{activities.map((item) => <article key={item.id} className="flex items-center gap-3 border-b border-border p-4 last:border-0"><span className={`grid size-10 shrink-0 place-items-center rounded-full ${item.kind === "refund" ? "bg-success-soft text-success" : "bg-surface-subtle text-text-muted"}`}>{item.kind === "refund" ? <ArrowDownLeft size={18} aria-hidden="true" /> : <ArrowUpRight size={18} aria-hidden="true" />}</span><div className="min-w-0 flex-1"><p className="truncate text-sm font-medium">{item.label}</p><p className="mt-1 text-xs text-text-muted"><Link className="hover:text-action" href={routes.order(item.orderId)}>{item.orderId}</Link> · {formatLagosDate(item.occurredAt)}</p></div><div className="text-right"><p className="text-sm font-semibold">{item.amountMinor > 0 ? "+" : ""}{formatNaira(item.amountMinor)}</p><StatusPill tone={item.status === "completed" ? "success" : item.status === "failed" ? "warning" : "info"}>{item.status}</StatusPill></div></article>)}{!activities.length && <p className="p-8 text-center text-sm text-text-muted">No activity in this view.</p>}</div>}
     </section>
   </BuyerPage>;
 }

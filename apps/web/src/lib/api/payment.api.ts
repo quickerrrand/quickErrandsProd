@@ -1,9 +1,5 @@
 import { apiClient } from "./api-client";
 
-export interface InitializePaymentInput {
-  callbackUrl?: string;
-}
-
 export interface PaymentInitializationResponse {
   authorizationUrl: string;
   reference: string;
@@ -14,7 +10,7 @@ export interface PaymentInitializationResponse {
 
 export interface PaymentVerificationResponse {
   orderId: string;
-  status: "PAID" | "FAILED" | "PENDING";
+  status: "PAID" | "FAILED" | "PENDING" | "REFUND_PENDING" | "REFUNDED";
   reference: string;
   amountKobo: number;
   currency: string;
@@ -23,18 +19,18 @@ export interface PaymentVerificationResponse {
 
 export const paymentApi = {
   /**
-   * Initializes a live Paystack transaction for an order.
-   * Returns authorization URL for redirect or popup.
+   * Initializes a Paystack transaction for an order. The server builds the callback URL from
+   * its own WEB_APP_URL plus this allowlisted relative path, so the client never supplies an origin.
    */
   async initializePayment(
     orderId: string,
-    callbackUrl?: string,
+    callbackPath: string,
   ): Promise<PaymentInitializationResponse> {
     return apiClient<PaymentInitializationResponse>(
-      `/payments/initialize/${encodeURIComponent(orderId)}`,
+      `/payments/orders/${encodeURIComponent(orderId)}/initialize`,
       {
         method: "POST",
-        body: JSON.stringify({ callbackUrl }),
+        body: JSON.stringify({ callbackPath }),
       },
     );
   },

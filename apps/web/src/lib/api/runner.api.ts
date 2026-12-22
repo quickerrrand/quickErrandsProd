@@ -30,6 +30,9 @@ export interface RunnerProfileDto {
   campusId: string;
   vehicleType: string;
   isGasEligible: boolean;
+  /** Per-service eligibility granted by an admin; absent/empty means none. */
+  eligibleServices?: string[];
+  gasEligibilityExpiresAt?: string | null;
   status: "PENDING_REVIEW" | "APPROVED" | "REJECTED" | "SUSPENDED";
   account?: {
     id: string;
@@ -77,6 +80,10 @@ export interface RunnerDispatchOfferDto {
   jobId: string;
   status: "OFFERED" | "ACCEPTED" | "REJECTED" | "EXPIRED";
   expiresAt?: string;
+  /** Runner pay computed by the server; offers without it must not be shown. */
+  estimatedEarningsKobo?: number;
+  pickupLandmark?: string;
+  distanceMeters?: number;
   job: RunnerDispatchJobDto;
 }
 
@@ -132,6 +139,16 @@ export const runnerApi = {
 
   async getMyActiveAssignment(): Promise<RunnerAssignmentDto | null> {
     return apiClient<RunnerAssignmentDto | null>("/dispatch/assignments/me");
+  },
+
+  /** All of the runner's active assignments (accepts the legacy single-object response). */
+  async getMyActiveAssignments(): Promise<RunnerAssignmentDto[]> {
+    const res = await apiClient<RunnerAssignmentDto | RunnerAssignmentDto[] | null>("/dispatch/assignments/me");
+    return Array.isArray(res) ? res : res ? [res] : [];
+  },
+
+  declineOffer(offerId: string): Promise<void> {
+    return apiClient<void>(`/dispatch/offers/${offerId}/decline`, { method: "POST" });
   },
 
   async claimOffer(offerId: string): Promise<ClaimOfferResponseDto> {

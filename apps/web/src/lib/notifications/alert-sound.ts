@@ -7,7 +7,7 @@ let audioCtx: AudioContext | null = null;
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === "undefined") return null;
-  const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
+  const AudioContextClass = window.AudioContext || (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!AudioContextClass) return null;
 
   if (!audioCtx) {
@@ -52,7 +52,7 @@ export function playDispatchAlertChime(): void {
     gain2.connect(ctx.destination);
     osc2.start(now + 0.2);
     osc2.stop(now + 0.6);
-  } catch (err) {
+  } catch {
     // Non-blocking in environments without audio support
   }
 
