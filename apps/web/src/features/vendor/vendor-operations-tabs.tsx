@@ -3,12 +3,13 @@
 import { useCallback, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { FormField, TextArea, TextInput } from "@/components/ui/form-field";
-import { StatusPill } from "@/components/ui/status-pill";
 import { financeApi, type PayableLedgerResponseDto } from "@/lib/api/finance.api";
 import { vendorApi, type VendorInquiryDto } from "@/lib/api/vendor.api";
 import { formatLagosDate, formatNaira } from "@/lib/buyer/format";
 import { usePolling } from "@/features/runner/use-polling";
 import { apiErrorText, EmptyState, Metric, parseNairaToKobo } from "./vendor-commerce-tabs";
+import { BankAccountPanel, VendorPayoutsPanel } from "./vendor-settlement";
+import { VendorStaffPanel } from "./vendor-staff";
 import { hoursFromServer, hoursToServer, useVendorWorkspace, type HoursRow } from "./vendor-state";
 
 export function VendorInquiriesTab() {
@@ -207,6 +208,7 @@ export function VendorEarningsTab() {
         <Metric label="Ledger entries" value={ledger ? ledger.entries.length : "—"} />
       </div>
       <p className="text-xs text-text-muted">The balance is what the ledger records as owed to you. It is not a statement that money has been paid out.</p>
+      <VendorPayoutsPanel />
       <ul className="divide-y divide-border rounded-card border border-border bg-surface">
         {(ledger?.entries ?? []).map((e) => (
           <li key={e.transactionId} className="flex justify-between gap-3 p-3 text-sm">
@@ -240,60 +242,7 @@ export function VendorSettingsTab() {
         </dl>
       </section>
       {can("payouts:write") && <BankAccountPanel />}
-      <section className="rounded-card border border-border bg-surface p-4">
-        <h2 className="font-medium">Staff</h2>
-        <p className="mt-1 text-sm text-text-muted">Inviting and removing staff is not available yet.</p>
-        <div className="mt-3 flex gap-2">
-          <Button variant="secondary" disabled>Invite staff · Not available yet</Button>
-          <Button variant="secondary" disabled>Revoke access · Not available yet</Button>
-        </div>
-      </section>
+      <VendorStaffPanel />
     </div>
-  );
-}
-
-function BankAccountPanel() {
-  const { vendor, applyVendorUpdate } = useVendorWorkspace();
-  const [form, setForm] = useState({ bankCode: "", accountNumber: "", password: "" });
-  const [pending, setPending] = useState(false);
-  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
-  if (!vendor) return null;
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (pending) return;
-    if (!/^\d{3,6}$/.test(form.bankCode) || !/^\d{10}$/.test(form.accountNumber) || !form.password) {
-      setMessage({ ok: false, text: "Enter the bank code, a 10-digit account number and your password." });
-      return;
-    }
-    setPending(true);
-    setMessage(null);
-    try {
-      const saved = await vendorApi.changeBankAccount(vendor!.id, form);
-      applyVendorUpdate({ bankCode: saved.bankCode, bankAccountLast4: saved.bankAccountLast4, bankAccountChangedAt: saved.bankAccountChangedAt });
-      setForm({ bankCode: "", accountNumber: "", password: "" });
-      setMessage({ ok: true, text: "Bank account updated. Payouts are held for 48 hours." });
-    } catch (err) {
-      setMessage({ ok: false, text: apiErrorText(err, "Bank account was not changed.") });
-    } finally {
-      setPending(false);
-    }
-  }
-
-  return (
-    <section className="rounded-card border border-border bg-surface p-4">
-      <div className="flex items-start justify-between gap-2">
-        <h2 className="font-medium">Payout bank account</h2>
-        <StatusPill tone={vendor.bankAccountLast4 ? "success" : "neutral"}>{vendor.bankAccountLast4 ? `Bank ${vendor.bankCode ?? "—"} · ••••${vendor.bankAccountLast4}` : "Not set"}</StatusPill>
-      </div>
-      <p className="mt-1 text-xs text-text-muted">For your security, payouts are held for 48 hours after a bank change. Only the bank and the last 4 digits are stored.</p>
-      <form onSubmit={submit} className="mt-3 grid gap-3 sm:grid-cols-3">
-        <FormField label="Bank code" htmlFor="bank-code"><TextInput id="bank-code" inputMode="numeric" value={form.bankCode} onChange={(e) => setForm({ ...form, bankCode: e.target.value.trim() })} /></FormField>
-        <FormField label="Account number" htmlFor="bank-account"><TextInput id="bank-account" inputMode="numeric" autoComplete="off" value={form.accountNumber} onChange={(e) => setForm({ ...form, accountNumber: e.target.value.replace(/\D/g, "").slice(0, 10) })} /></FormField>
-        <FormField label="Your password" htmlFor="bank-password"><TextInput id="bank-password" type="password" autoComplete="current-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} /></FormField>
-        <div className="sm:col-span-3"><Button type="submit" disabled={pending}>{pending ? "Saving…" : "Change bank account"}</Button></div>
-      </form>
-      {message && <p role={message.ok ? "status" : "alert"} className={`mt-2 text-xs ${message.ok ? "text-success" : "text-danger"}`}>{message.text}</p>}
-    </section>
   );
 }

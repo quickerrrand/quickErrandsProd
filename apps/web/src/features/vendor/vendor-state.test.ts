@@ -18,6 +18,9 @@ describe("vendor order actions", () => {
     expect(labels("READY_FOR_PICKUP")).toEqual([]);
     expect(labels("IN_TRANSIT")).toEqual([]);
     expect(labels("READY_FOR_PICKUP", owner, "PICKUP")).toEqual(["Hand over (buyer PIN)"]);
+    // Delivery orders: the vendor releases the order by entering the assigned runner's pickup PIN.
+    expect(labels("RUNNER_ASSIGNED")).toEqual(["Hand over to runner"]);
+    expect(labels("RUNNER_ASSIGNED", owner, "PICKUP")).toEqual([]);
   });
 
   it("respects server permissions", () => {

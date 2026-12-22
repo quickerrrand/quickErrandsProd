@@ -1,8 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { VendorOrderChatModal } from "@/features/vendor/vendor-order-chat-modal";
 import { useRunner } from "./runner-context";
+import { RunnerOrderChat } from "./runner-order-chat";
 
 export function RunnerMessages() {
   const { assignments } = useRunner();
@@ -24,7 +24,7 @@ export function RunnerMessages() {
           );
         })}
       </ul>
-      {open && <VendorOrderChatModal selfRole="runner" orderId={open.orderId} orderNumber={open.orderNumber} onClose={() => setOpen(null)} />}
+      {open && <RunnerOrderChat orderId={open.orderId} orderNumber={open.orderNumber} onClose={() => setOpen(null)} />}
     </section>
   );
 }

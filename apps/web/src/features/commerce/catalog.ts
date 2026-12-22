@@ -1,3 +1,5 @@
+import type { ProductOptionGroup } from "./option-groups";
+
 export type VendorKind = "food" | "grocery";
 
 export interface ProductOption {
@@ -48,6 +50,8 @@ export interface Product {
   options?: ProductOption[];
   variants?: ProductVariant[];
   addOns?: ProductOption[];
+  /** Server option groups with their selection rules; takes precedence over variants/addOns. */
+  optionGroups?: ProductOptionGroup[];
   aliases?: string[];
   available?: boolean;
 }

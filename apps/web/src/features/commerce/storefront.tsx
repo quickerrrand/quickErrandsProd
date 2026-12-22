@@ -20,7 +20,15 @@ import { Button, ButtonLink } from "@/components/ui/button";
 import { useBuyerDemo } from "@/features/buyer-state/buyer-demo-provider";
 import { formatNaira } from "@/lib/buyer/format";
 import { routes } from "@/lib/routes";
-import type { Product, Vendor } from "./catalog";
+import type { Product, ProductOption, Vendor } from "./catalog";
+import {
+  groupRuleText,
+  optionKey,
+  productOptionGroups,
+  selectedOptions,
+  validateOptionSelection,
+  type ProductOptionGroup,
+} from "./option-groups";
 
 export function Storefront({
   vendor: initialVendor,
@@ -35,8 +43,8 @@ export function Storefront({
     useBuyerDemo();
   const dialog = useRef<HTMLDialogElement>(null);
   const [selected, setSelected] = useState<Product | null>(null);
-  const [selectedVariant, setSelectedVariant] = useState("");
-  const [selectedAddOns, setSelectedAddOns] = useState<string[]>([]);
+  const [picks, setPicks] = useState<Record<string, string[]>>({});
+  const [showErrors, setShowErrors] = useState(false);
   const [notice, setNotice] = useState("");
   const isKitchen = vendor.kind === "food";
   const inquiryLabel = isKitchen ? "Ask Kitchen" : "Ask Store";
@@ -50,18 +58,12 @@ export function Storefront({
   const ownCart = state.cart.filter((item) => item.vendorId === vendor.id);
   const openProduct = (product: Product) => {
     setSelected(product);
-    setSelectedVariant("");
-    setSelectedAddOns([]);
+    setPicks({});
+    setShowErrors(false);
     dialog.current?.showModal();
   };
-  const add = (product: Product, choices: string[] = []) => {
-    const allOptions = [
-      ...(product.variants ?? []),
-      ...(product.addOns ?? product.options ?? []),
-    ];
-    const matchedOptions = allOptions.filter((option) =>
-      choices.includes(option.name),
-    );
+  const add = (product: Product, matchedOptions: ProductOption[] = []) => {
+    const choices = matchedOptions.map((option) => option.name);
     const optionTotal =
       matchedOptions.reduce((total, option) => total + option.priceMinor, 0) ?? 0;
     const optionsDetails = matchedOptions.map((opt) => ({
@@ -78,7 +80,7 @@ export function Storefront({
       return;
     }
     addCartItem({
-      id: `${product.id}-${choices.join("-") || "standard"}`,
+      id: `${product.id}-${matchedOptions.map(optionKey).sort().join("-") || "standard"}`,
       productId: product.id,
       vendorId: vendor.id,
       vendorName: vendor.name,
@@ -93,8 +95,26 @@ export function Storefront({
     });
     setNotice(`${product.name} added to cart.`);
     dialog.current?.close();
-    setSelectedVariant("");
-    setSelectedAddOns([]);
+    setPicks({});
+  };
+  const groups = selected ? productOptionGroups(selected) : [];
+  const groupErrors = validateOptionSelection(groups, picks);
+  const picked = selectedOptions(groups, picks);
+  const toggleOption = (group: ProductOptionGroup, key: string, checked: boolean) =>
+    setPicks((current) => {
+      const existing = current[group.id] ?? [];
+      const next = group.max === 1 ? (checked ? [key] : []) : checked ? [...existing, key] : existing.filter((k) => k !== key);
+      return { ...current, [group.id]: next };
+    });
+  const confirmAdd = () => {
+    if (!selected) return;
+    if (Object.keys(groupErrors).length) {
+      setShowErrors(true);
+      const firstInvalid = groups.find((group) => groupErrors[group.id]);
+      if (firstInvalid) document.getElementById(`option-group-${firstInvalid.id}`)?.focus();
+      return;
+    }
+    add(selected, picked);
   };
   return (
     <BuyerPage
@@ -263,11 +283,7 @@ export function Storefront({
                               <Button
                                 className="min-h-9 px-3 text-[13px] sm:text-sm"
                                 onClick={() =>
-                                  (product.variants?.length ?? 0) +
-                                    (product.addOns?.length ??
-                                      product.options?.length ??
-                                      0) >
-                                  0
+                                  productOptionGroups(product).length > 0
                                     ? openProduct(product)
                                     : add(product)
                                 }
@@ -344,110 +360,63 @@ export function Storefront({
             </button>
           </div>
           <div className="p-4 sm:p-5">
-            {selected?.variants?.length ? (
-              <fieldset>
-                <legend className="font-medium">
-                  Choose a size or serving
-                </legend>
-                <div className="mt-3 space-y-2">
-                  {selected.variants.map((option) => (
-                    <label
-                      key={option.name}
-                      className="flex cursor-pointer items-center justify-between rounded-xl border border-border p-3 sm:p-4"
-                    >
-                      <span>
-                        <span className="text-sm font-medium">
-                          {option.name}
-                        </span>
-                        <span className="ml-2 text-sm text-text-muted">
-                          {option.priceMinor
-                            ? `+${formatNaira(option.priceMinor)}`
-                            : "Included"}
-                        </span>
-                      </span>
-                      <input
-                        type="radio"
-                        name="variant"
-                        required
-                        checked={selectedVariant === option.name}
-                        onChange={() => setSelectedVariant(option.name)}
-                        className="size-5 accent-action"
-                      />
-                    </label>
-                  ))}
-                </div>
-              </fieldset>
-            ) : null}
-            {(() => {
-              const rawAddOns = selected?.addOns ?? selected?.options ?? [];
-              const uniqueAddOns = Array.from(
-                new Map(rawAddOns.map((opt) => [opt.name, opt])).values(),
-              );
-              if (!uniqueAddOns.length) return null;
+            {groups.map((group, index) => {
+              const chosen = picks[group.id] ?? [];
+              const error = showErrors ? groupErrors[group.id] : undefined;
+              const errorId = `option-group-${group.id}-error`;
               return (
-                <fieldset className={selected?.variants?.length ? "mt-5" : ""}>
-                  <legend className="font-medium">Choose optional add-ons</legend>
+                <fieldset
+                  key={group.id}
+                  id={`option-group-${group.id}`}
+                  tabIndex={-1}
+                  aria-describedby={error ? errorId : undefined}
+                  aria-invalid={error ? true : undefined}
+                  className={index > 0 ? "mt-5" : ""}
+                >
+                  <legend className="font-medium">
+                    {group.name}{" "}
+                    <span className="text-xs font-normal text-text-muted">{groupRuleText(group)}</span>
+                  </legend>
+                  {group.options.length === 0 && (
+                    <p className="mt-2 text-sm text-text-muted">No options are available right now, so this item can’t be ordered.</p>
+                  )}
                   <div className="mt-3 space-y-2">
-                    {uniqueAddOns.map((option) => (
-                      <label
-                        key={option.name}
-                        className="flex cursor-pointer items-center justify-between rounded-xl border border-border p-3 sm:p-4"
-                      >
-                        <span>
-                          <span className="text-sm font-medium">
-                            {option.name}
+                    {group.options.map((option) => {
+                      const key = optionKey(option);
+                      const checked = chosen.includes(key);
+                      return (
+                        <label
+                          key={key}
+                          className="flex cursor-pointer items-center justify-between rounded-xl border border-border p-3 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-focus sm:p-4"
+                        >
+                          <span>
+                            <span className="text-sm font-medium">{option.name}</span>
+                            <span className="ml-2 text-sm text-text-muted">
+                              {option.priceMinor ? `+${formatNaira(option.priceMinor)}` : "Included"}
+                            </span>
                           </span>
-                          <span className="ml-2 text-sm text-text-muted">
-                            +{formatNaira(option.priceMinor)}
-                          </span>
-                        </span>
-                        <input
-                          type="checkbox"
-                          checked={selectedAddOns.includes(option.name)}
-                          onChange={(event) =>
-                            setSelectedAddOns((current) =>
-                              event.target.checked
-                                ? [...current, option.name]
-                                : current.filter(
-                                    (name) => name !== option.name,
-                                  ),
-                            )
-                          }
-                          className="size-5 accent-action"
-                        />
-                      </label>
-                    ))}
+                          <input
+                            type={group.max === 1 ? "radio" : "checkbox"}
+                            name={`group-${group.id}`}
+                            checked={checked}
+                            disabled={!checked && group.max > 1 && chosen.length >= group.max}
+                            onChange={(event) => toggleOption(group, key, event.target.checked)}
+                            className="size-5 accent-action"
+                          />
+                        </label>
+                      );
+                    })}
                   </div>
+                  {error && (
+                    <p id={errorId} role="alert" className="mt-2 text-sm text-danger">
+                      {error}
+                    </p>
+                  )}
                 </fieldset>
               );
-            })()}
-            <Button
-              type="button"
-              className="mt-5 w-full"
-              disabled={Boolean(selected?.variants?.length && !selectedVariant)}
-              onClick={() =>
-                selected &&
-                add(
-                  selected,
-                  [selectedVariant, ...selectedAddOns].filter(Boolean),
-                )
-              }
-            >
-              Add to cart ·{" "}
-              {selected &&
-                formatNaira(
-                  selected.priceMinor +
-                    ([
-                      ...(selected.variants ?? []),
-                      ...(selected.addOns ?? selected.options ?? []),
-                    ]
-                      .filter((item) =>
-                        [selectedVariant, ...selectedAddOns].includes(
-                          item.name,
-                        ),
-                      )
-                      .reduce((sum, item) => sum + item.priceMinor, 0) ?? 0),
-                )}
+            })}
+            <Button type="button" className="mt-5 w-full" onClick={confirmAdd}>
+              Add to cart · {selected && formatNaira(selected.priceMinor + picked.reduce((sum, option) => sum + option.priceMinor, 0))}
             </Button>
           </div>
         </form>

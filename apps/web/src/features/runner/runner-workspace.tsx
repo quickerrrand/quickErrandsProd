@@ -5,6 +5,7 @@ import { useState } from "react";
 import { WorkspaceShell, type WorkspaceNavItem } from "@/components/layout/workspace-shell";
 import { Button, ButtonLink } from "@/components/ui/button";
 import { StatusPill } from "@/components/ui/status-pill";
+import { useWakeLock } from "@/hooks/use-wake-lock";
 import { routes } from "@/lib/routes";
 import { IncomingOfferModal } from "./components/incoming-offer-modal";
 import { RunnerProvider, runnerErrorText, useRunner } from "./runner-context";
@@ -101,6 +102,7 @@ function ApprovedRunner({ view }: { view: RunnerView }) {
         }}
         onTimeout={dismissIncoming}
       />
+      <DeliveringBanner />
       {(view === "dashboard" || view === "jobs") && <OnlineToggle />}
       {error && <p role="alert" className="rounded-xl bg-danger-soft p-3 text-sm text-danger">{error}</p>}
       {view === "dashboard" && <RunnerActiveJobs />}
@@ -113,6 +115,26 @@ function ApprovedRunner({ view }: { view: RunnerView }) {
       {view === "wallet" && <RunnerWallet />}
       {view === "messages" && <RunnerMessages />}
       {view === "profile" && <RunnerProfile profile={profileState.profile} />}
+    </div>
+  );
+}
+
+/** Web-only launch (E7 option b): location is foreground-only, so say so and keep the screen awake. */
+function DeliveringBanner() {
+  const { sharing, locationStale } = useRunner();
+  const { supported, active } = useWakeLock(sharing);
+  if (!sharing) return null;
+  return (
+    <div className="space-y-2">
+      <p role="note" className="rounded-xl border border-warning bg-warning-soft p-3 text-sm text-warning">
+        Keep this screen open while delivering — location stops if the screen locks or you leave the app.
+        {supported && active && <span className="block text-xs">Screen kept awake while you’re online.</span>}
+      </p>
+      {locationStale && (
+        <p role="alert" className="rounded-xl bg-danger-soft p-3 text-sm text-danger">
+          We haven’t had your location for over a minute. Check that location is on and keep QuickErrand open, or buyers can’t see where you are.
+        </p>
+      )}
     </div>
   );
 }

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { Coordinates, RoutePreviewData } from '../../lib/location/types';
 import {
   searchLandmarks,
@@ -8,6 +8,7 @@ import {
 } from '../../lib/location/abu-landmarks';
 import { InteractiveCampusMap } from './interactive-campus-map';
 import { useOrderTracking } from '../../hooks/use-order-tracking';
+import { isDemoMode } from '../../lib/demo-mode';
 import {
   Bike,
   Phone,
@@ -74,215 +75,176 @@ export function OrderTrackingMap({
   }, [originLandmark, destinationLandmark]);
 
   // Live WebSocket Order Tracking
-  const {
-    liveCoords,
-    isConnected,
-    lastUpdated,
-    sendRunnerLocation,
-    latestStatusUpdate,
-  } = useOrderTracking(orderId);
+  const { liveCoords, isConnected, lastUpdated, latestStatusUpdate } = useOrderTracking(orderId);
+  const now = useNow(5000);
+  const ageSeconds = lastUpdated ? Math.max(0, Math.round((now - lastUpdated.getTime()) / 1000)) : null;
+  const stale = ageSeconds !== null && ageSeconds * 1000 > STALE_LOCATION_MS;
 
-  // Simulated Runner Movement State
+  // Demo builds only: a simulated runner along the preview route. Live builds never show invented positions.
+  const [simulationProgress, setSimulationProgress] = useState(0.45);
   const [isSimulating, setIsSimulating] = useState(false);
-  const [simulationProgress, setSimulationProgress] = useState(0.45); // 0 to 1
-
-  // Compute interpolated runner coordinate based on simulation progress
   const simulatedCoordinates: Coordinates = useMemo(() => {
     const poly = routePreview.polyline;
     if (!poly || poly.length < 2) return originLandmark.coordinates;
-
     const segmentCount = poly.length - 1;
-    const progress = Math.min(1, Math.max(0, simulationProgress));
-    const scaledIndex = progress * segmentCount;
+    const scaledIndex = Math.min(1, Math.max(0, simulationProgress)) * segmentCount;
     const currIndex = Math.min(Math.floor(scaledIndex), segmentCount - 1);
-    const segmentT = scaledIndex - currIndex;
-
+    const t = scaledIndex - currIndex;
     const p1 = poly[currIndex];
     const p2 = poly[currIndex + 1];
-
-    return {
-      lat: Number((p1.lat + (p2.lat - p1.lat) * segmentT).toFixed(5)),
-      lng: Number((p1.lng + (p2.lng - p1.lng) * segmentT).toFixed(5)),
-    };
+    return { lat: p1.lat + (p2.lat - p1.lat) * t, lng: p1.lng + (p2.lng - p1.lng) * t };
   }, [routePreview, simulationProgress, originLandmark]);
-
-  // Effective coordinates: prioritizes live GPS streaming, falls back to simulated
-  const effectiveRunnerCoordinates = liveCoords || simulatedCoordinates;
-
   useEffect(() => {
-    if (!isSimulating) return;
-
-    const interval = setInterval(() => {
-      setSimulationProgress((prev) => {
-        if (prev >= 1) {
-          setIsSimulating(false);
-          return 1;
-        }
-        const next = Number((prev + 0.05).toFixed(2));
-        return next;
-      });
-    }, 1200);
-
+    if (!isDemoMode || !isSimulating) return;
+    const interval = setInterval(() => setSimulationProgress((prev) => Math.min(1, prev + 0.05)), 1200);
     return () => clearInterval(interval);
   }, [isSimulating]);
 
-  // Whenever simulation ticks, also broadcast coordinates over socket if running in demo mode
-  useEffect(() => {
-    if (isSimulating && isConnected && orderId) {
-      sendRunnerLocation({
-        latitude: simulatedCoordinates.lat,
-        longitude: simulatedCoordinates.lng,
-      });
-    }
-  }, [isSimulating, simulatedCoordinates, isConnected, orderId, sendRunnerLocation]);
-
+  const runnerCoordinates = liveCoords ?? (isDemoMode ? simulatedCoordinates : null);
   const isCompleted = status === 'completed' || latestStatusUpdate?.status === 'DELIVERED';
   const hasRunner = Boolean(runner) || Boolean(liveCoords);
 
   return (
-    <div
-      className={`rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden ${className}`}
+    <section
+      className={`overflow-hidden rounded-2xl border border-border bg-surface shadow-card ${className}`}
       data-testid="order-tracking-map"
+      aria-labelledby={`tracking-title-${orderId}`}
     >
-      <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border p-4">
         <div className="flex items-center gap-2">
-          <span className="p-2 rounded-xl bg-emerald-50 text-emerald-700">
-            <Navigation className="w-4 h-4" />
+          <span className="rounded-xl bg-success-soft p-2 text-success">
+            <Navigation className="size-4" aria-hidden="true" />
           </span>
           <div>
-            <h3 className="text-sm font-semibold text-slate-900">Live Delivery Route & Map</h3>
-            <p className="text-xs text-slate-500">
-              {originLandmark.name} → {destinationLandmark.name}
+            <h3 id={`tracking-title-${orderId}`} className="text-sm font-semibold">Delivery route</h3>
+            <p className="text-xs text-text-muted">
+              {originLandmark.name} → {destinationLandmark.name} (approximate)
             </p>
           </div>
         </div>
 
-        {/* Live Status Badge */}
-        {isConnected && liveCoords ? (
-          <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-medium text-emerald-800 shadow-xs">
-            <span className="size-2 rounded-full bg-emerald-500 animate-pulse" />
-            Live GPS • Streaming
-          </span>
-        ) : isConnected ? (
-          <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-50 border border-blue-200 text-[11px] font-medium text-blue-800 shadow-xs">
-            <Radio className="size-3 text-blue-600 animate-pulse" />
-            Live Socket Active · Waiting for GPS
-          </span>
-        ) : (
-          <span className="px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-[11px] font-medium text-amber-800">
-            Simulated tracking preview
-          </span>
-        )}
+        <span role="status" className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium ${
+          liveCoords && !stale ? 'bg-success-soft text-success' : isConnected ? 'bg-info-soft text-info' : 'bg-warning-soft text-warning'
+        }`}>
+          {liveCoords && !stale ? (
+            <><span className="size-2 rounded-full bg-success" aria-hidden="true" /> Live location</>
+          ) : liveCoords && stale ? (
+            <>Location may be out of date</>
+          ) : isConnected ? (
+            <><Radio className="size-3" aria-hidden="true" /> Waiting for runner location</>
+          ) : isDemoMode ? (
+            <>Simulated tracking preview</>
+          ) : (
+            <>Reconnecting…</>
+          )}
+        </span>
       </div>
 
-      {/* Interactive Map Canvas */}
       <InteractiveCampusMap
         zone={originLandmark.zone}
         pickupCoords={originLandmark.coordinates}
         dropoffCoords={destinationLandmark.coordinates}
-        activeRunnerCoords={hasRunner && !isCompleted ? effectiveRunnerCoordinates : null}
+        activeRunnerCoords={hasRunner && !isCompleted ? runnerCoordinates : null}
         route={routePreview.polyline}
         routeInfo={routePreview}
         interactiveMode="none"
         heightClass="h-[300px] sm:h-[340px]"
       />
 
-      {/* Runner Info & Simulation Controls */}
-      <div className="p-4 bg-slate-50 border-t border-slate-100 space-y-3">
+      <div className="space-y-3 border-t border-border bg-surface-subtle p-4">
         {hasRunner ? (
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-3 rounded-xl border border-slate-200/80 shadow-xs">
+          <div className="flex flex-col justify-between gap-3 rounded-xl border border-border bg-surface p-3 sm:flex-row sm:items-center">
             <div className="flex items-center gap-3">
-              <span className="w-10 h-10 rounded-full bg-emerald-100 flex items-center justify-center text-emerald-700 font-semibold text-sm shrink-0">
-                <Bike className="w-5 h-5" />
+              <span className="grid size-10 shrink-0 place-items-center rounded-full bg-success-soft text-success">
+                <Bike className="size-5" aria-hidden="true" />
               </span>
               <div>
                 <div className="flex items-center gap-1.5">
-                  <h4 className="text-sm font-semibold text-slate-800">{runner?.name || "Assigned Courier"}</h4>
-                  {runner?.verified !== false && (
-                    <span className="inline-flex items-center gap-0.5 text-[10px] text-emerald-700 font-medium bg-emerald-50 px-1.5 py-0.5 rounded">
-                      <ShieldCheck className="w-3 h-3" /> Verified
+                  <h4 className="text-sm font-semibold">{runner?.name || 'Your runner'}</h4>
+                  {runner?.verified && (
+                    <span className="inline-flex items-center gap-0.5 rounded bg-success-soft px-1.5 py-0.5 text-[10px] font-medium text-success">
+                      <ShieldCheck className="size-3" aria-hidden="true" /> Verified
                     </span>
                   )}
                 </div>
-                <p className="text-xs text-slate-500">
-                  {runner?.status || (liveCoords ? 'En route to destination' : 'In transit to dropoff')} · ETA ~
-                  {Math.max(
-                    2,
-                    Math.round(routePreview.estimatedMinutes * (1 - (liveCoords ? 0.7 : simulationProgress)))
-                  )}{' '}
-                  mins
-                  {lastUpdated && (
-                    <span className="text-[10px] text-slate-400 ml-1.5">
-                      · Pinged {lastUpdated.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-                    </span>
-                  )}
+                <p className="text-xs text-text-muted">
+                  {runner?.status || 'On the way'}
+                  {runner?.eta ? ` · ETA ${runner.eta}` : ''}
+                </p>
+                <p className={`text-xs ${stale ? 'text-warning' : 'text-text-muted'}`}>
+                  {ageSeconds === null
+                    ? 'No live location yet.'
+                    : `Runner location last updated ${formatAge(ageSeconds)} ago${stale ? ' — they may have lost signal or closed the app.' : '.'}`}
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-2">
+              {runner?.phone && (
+                <a
+                  href={`tel:${runner.phone}`}
+                  className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-xs font-medium hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                >
+                  <Phone className="size-3.5 text-text-muted" aria-hidden="true" />
+                  <span>Call runner</span>
+                </a>
+              )}
               <a
-                href={runner?.phone ? `tel:${runner.phone}` : 'tel:08012345678'}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 transition-colors shadow-xs"
+                href={`/messages?orderId=${encodeURIComponent(orderId)}`}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-action px-3 text-xs font-medium text-on-action hover:bg-action-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
-                <Phone className="w-3.5 h-3.5 text-slate-500" />
-                <span>Call</span>
-              </a>
-              <a
-                href={`/messages?conversation=${runner?.conversationId || 'conversation-runner'}${orderId ? `&orderId=${orderId}` : ''}`}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white transition-colors shadow-xs"
-              >
-                <MessageSquare className="w-3.5 h-3.5" />
-                <span>Message</span>
+                <MessageSquare className="size-3.5" aria-hidden="true" />
+                <span>Message runner</span>
               </a>
             </div>
           </div>
         ) : (
-          <div className="p-3 bg-amber-50/60 border border-amber-200 rounded-xl text-xs text-amber-800 flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
+          <p className="flex items-center gap-2 rounded-xl border border-warning bg-warning-soft p-3 text-xs text-warning">
+            <span className="size-2 rounded-full bg-warning" aria-hidden="true" />
             <span>Matching with nearest verified campus runner...</span>
-          </div>
+          </p>
         )}
 
-        {/* Simulation Controls for Testing & Development */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200/60 text-xs text-slate-600">
-          <div className="flex items-center gap-1.5 font-medium text-[11px] text-slate-500">
-            <span>Live stream / preview:</span>
-            <span className="font-semibold text-slate-700">
-              {liveCoords ? 'Active GPS feed' : `${Math.round(simulationProgress * 100)}% route simulated`}
-            </span>
+        {isDemoMode && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-1 text-xs text-text-muted">
+            <span>Demo: {Math.round(simulationProgress * 100)}% of route simulated</span>
+            <div className="flex items-center gap-1.5">
+              <button type="button" onClick={() => setIsSimulating(!isSimulating)} className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1 font-medium">
+                {isSimulating ? <><Pause className="size-3" aria-hidden="true" /> Pause demo</> : <><Play className="size-3" aria-hidden="true" /> Play demo</>}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsSimulating(false);
+                  setSimulationProgress(0);
+                }}
+                aria-label="Reset demo"
+                className="rounded-md border border-border bg-surface p-1"
+              >
+                <RotateCcw className="size-3" aria-hidden="true" />
+              </button>
+            </div>
           </div>
-
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setIsSimulating(!isSimulating)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 transition-colors"
-            >
-              {isSimulating ? (
-                <>
-                  <Pause className="w-3 h-3 text-amber-600" /> Pause demo
-                </>
-              ) : (
-                <>
-                  <Play className="w-3 h-3 text-emerald-600" /> Play demo
-                </>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setIsSimulating(false);
-                setSimulationProgress(0);
-              }}
-              title="Reset progress"
-              className="p-1 rounded-md text-xs font-medium bg-white hover:bg-slate-100 border border-slate-200 text-slate-600 transition-colors"
-            >
-              <RotateCcw className="w-3 h-3" />
-            </button>
-          </div>
-        </div>
+        )}
       </div>
-    </div>
+    </section>
   );
+}
+
+const STALE_LOCATION_MS = 60_000;
+
+function formatAge(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h`;
+}
+
+/** Re-renders every `intervalMs` so relative times stay current. */
+function useNow(intervalMs: number): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), intervalMs);
+    return () => clearInterval(timer);
+  }, [intervalMs]);
+  return now;
 }

@@ -19,6 +19,7 @@ import {
   type VendorOrderAction,
 } from "./vendor-state";
 import { VendorOrderChatModal } from "./vendor-order-chat-modal";
+import { OptionGroupsDialog } from "./vendor-option-groups";
 
 export function apiErrorText(err: unknown, fallback: string): string {
   return err instanceof ApiError && err.message ? err.message : fallback;
@@ -158,7 +159,7 @@ function OrderActionDialog({ vendorId, order, action, onClose, onDone }: { vendo
       if (kobo === null) return setError("Enter a valid new total in naira.");
       run = () => vendorApi.reviseOrderPrice(vendorId, order.id, { revisedTotalKobo: kobo, reason: reason.trim() });
     } else if (action.kind === "handover") {
-      if (!/^\d{4,6}$/.test(value)) return setError("Enter the buyer's 4–6 digit PIN.");
+      if (!/^\d{4,6}$/.test(value)) return setError("Enter the 4–6 digit PIN.");
       run = () => vendorApi.handOverPickup(vendorId, order.id, value);
     } else {
       run = () => vendorApi.updateOrderStatus(vendorId, order.id, action.to, reason.trim() || undefined);
@@ -183,7 +184,11 @@ function OrderActionDialog({ vendorId, order, action, onClose, onDone }: { vendo
           <FormField label="New order total (₦)" htmlFor="revise-total"><TextInput id="revise-total" inputMode="decimal" value={value} onChange={(e) => setValue(e.target.value)} /></FormField>
         )}
         {action.kind === "handover" && (
-          <FormField label="Buyer's pickup PIN" htmlFor="handover-pin" hint="Ask the buyer to read out the PIN shown in their app."><TextInput id="handover-pin" inputMode="numeric" autoComplete="off" value={value} onChange={(e) => setValue(e.target.value.replace(/\D/g, "").slice(0, 6))} /></FormField>
+          <FormField
+            label={order.fulfillmentMode === "PICKUP" ? "Buyer's pickup PIN" : "Runner's pickup PIN"}
+            htmlFor="handover-pin"
+            hint={`Ask the ${order.fulfillmentMode === "PICKUP" ? "buyer" : "runner"} to read out the PIN shown in their app.`}
+          ><TextInput id="handover-pin" inputMode="numeric" autoComplete="off" value={value} onChange={(e) => setValue(e.target.value.replace(/\D/g, "").slice(0, 6))} /></FormField>
         )}
         {needsReason && (
           <FormField label="Reason" htmlFor="order-action-reason"><TextArea id="order-action-reason" rows={3} value={reason} onChange={(e) => setReason(e.target.value)} /></FormField>
@@ -203,6 +208,7 @@ export function VendorCatalogTab() {
   const [items, setItems] = useState<BackendCatalogItemDto[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [editing, setEditing] = useState<BackendCatalogItemDto | "new" | null>(null);
+  const [optionsFor, setOptionsFor] = useState<string | null>(null);
   const [rowError, setRowError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const load = useCallback(async () => {
@@ -268,6 +274,7 @@ export function VendorCatalogTab() {
             {canEdit && (
               <div className="flex gap-2">
                 <Button variant="secondary" className="min-h-9 px-3 text-xs" disabled={busyId === item.id} onClick={() => setEditing(item)}>Edit</Button>
+                <Button variant="secondary" className="min-h-9 px-3 text-xs" disabled={busyId === item.id} onClick={() => setOptionsFor(item.id)}>Options</Button>
                 <Button variant="secondary" className="min-h-9 px-3 text-xs" disabled={busyId === item.id} onClick={() => toggleVisibility(item)}>{item.isAvailable ? "Hide" : "Show"}</Button>
                 <Button variant="ghost" className="min-h-9 px-3 text-xs text-danger" disabled={busyId === item.id} onClick={() => archive(item)}>Archive</Button>
               </div>
@@ -275,6 +282,14 @@ export function VendorCatalogTab() {
           </li>
         ))}
       </ul>
+      {optionsFor && items?.some((x) => x.id === optionsFor) && (
+        <OptionGroupsDialog
+          vendorId={vendor.id}
+          item={items.find((x) => x.id === optionsFor)!}
+          onClose={() => setOptionsFor(null)}
+          onChange={(groups) => setItems((prev) => (prev ?? []).map((x) => (x.id === optionsFor ? { ...x, optionGroups: groups } : x)))}
+        />
+      )}
       {editing && (
         <ProductEditor
           vendorId={vendor.id}

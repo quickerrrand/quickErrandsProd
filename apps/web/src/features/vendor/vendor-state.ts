@@ -160,6 +160,8 @@ export function vendorOrderActions(order: Pick<BackendOrderDto, "status" | "fulf
       return [{ kind: "status", to: "READY_FOR_PICKUP", label: "Mark ready" }, cancel];
     case "READY_FOR_PICKUP":
       return order.fulfillmentMode === "PICKUP" ? [{ kind: "handover", label: "Hand over (buyer PIN)" }] : [];
+    case "RUNNER_ASSIGNED":
+      return order.fulfillmentMode === "PICKUP" ? [] : [{ kind: "handover", label: "Hand over to runner" }];
     default:
       return [];
   }

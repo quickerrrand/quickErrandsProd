@@ -31,9 +31,9 @@ export default function RootLayout({
         )}
         <SessionProvider>
           <BuyerDemoProvider>
-            <Suspense>
-              <SessionGate>{children}</SessionGate>
-            </Suspense>
+            <SessionGate>
+              <Suspense>{children}</Suspense>
+            </SessionGate>
           </BuyerDemoProvider>
         </SessionProvider>
       </body>

@@ -6,9 +6,9 @@ import { StatusPill } from "@/components/ui/status-pill";
 import { runnerApi, type RunnerAssignmentDto } from "@/lib/api/runner.api";
 import { formatDistance } from "@/lib/location/abu-landmarks";
 import { formatNaira } from "@/lib/buyer/format";
-import { VendorOrderChatModal } from "@/features/vendor/vendor-order-chat-modal";
 import { runnerErrorText, useRunner } from "./runner-context";
 import { jobStage } from "./runner-offers";
+import { RunnerOrderChat } from "./runner-order-chat";
 
 export function RunnerOffersList() {
   const { online, offers, claim, decline } = useRunner();
@@ -52,8 +52,8 @@ export function RunnerOffersList() {
             </div>
             <p className="text-xs text-text-muted">Drop-off details appear after you accept.</p>
             <div className="flex justify-end gap-2">
-              <Button variant="secondary" className="min-h-9 px-3 text-xs" disabled={busy !== null} onClick={() => act(o.id, () => decline(o.id), "Could not decline the offer.")}>Decline</Button>
-              <Button className="min-h-9 px-4 text-xs" disabled={busy !== null} onClick={() => act(o.id, () => claim(o.id), "Could not accept. The offer may have expired or been taken.")}>{busy === o.id ? "Working…" : "Accept job"}</Button>
+              <Button variant="secondary" className="min-h-11 px-3 text-xs" disabled={busy !== null} onClick={() => act(o.id, () => decline(o.id), "Could not decline the offer.")}>Decline</Button>
+              <Button className="min-h-11 px-4 text-xs" disabled={busy !== null} onClick={() => act(o.id, () => claim(o.id), "Could not accept. The offer may have expired or been taken.")}>{busy === o.id ? "Working…" : "Accept job"}</Button>
             </div>
           </article>
         ))
@@ -110,18 +110,32 @@ function ActiveJob({ assignment }: { assignment: RunnerAssignmentDto }) {
         </div>
         <StatusPill tone="info">{stage === "pickup" ? "Head to pickup" : stage === "delivery" ? "Deliver to buyer" : assignment.job.status}</StatusPill>
       </div>
-      {(stage === "pickup" || stage === "delivery") && (
+      {stage === "pickup" && assignment.pickupPin ? (
+        <p className="flex flex-wrap items-center gap-2 text-xs font-medium">
+          Show this pickup PIN to the vendor
+          <span data-testid="runner-pickup-pin" className="rounded-lg border border-border px-3 py-1.5 font-mono text-base font-bold tracking-widest">{assignment.pickupPin}</span>
+        </p>
+      ) : (stage === "pickup" || stage === "delivery") && (
         <div className="flex flex-wrap items-end gap-2">
           <label className="grid gap-1 text-xs font-medium">
             {stage === "pickup" ? "Pickup PIN from the vendor" : "Delivery PIN from the buyer"}
-            <input inputMode="numeric" autoComplete="off" value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 6))} className="h-10 w-32 rounded-lg border border-border px-2 text-sm" />
+            <input
+              inputMode="numeric"
+              autoComplete="off"
+              value={pin}
+              aria-invalid={error ? true : undefined}
+              aria-describedby={error ? `pin-error-${assignment.id}` : undefined}
+              onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
+              onKeyDown={(e) => e.key === "Enter" && void verify()}
+              className="h-11 w-32 rounded-lg border border-border px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus aria-[invalid=true]:border-danger"
+            />
           </label>
-          <Button className="min-h-10 px-4 text-xs" disabled={pending} onClick={verify}>{pending ? "Verifying…" : stage === "pickup" ? "Confirm pickup" : "Confirm delivery"}</Button>
-          <Button variant="ghost" className="min-h-10 px-3 text-xs" onClick={() => setChat(true)}>Message buyer</Button>
+          <Button className="min-h-11 px-4 text-xs" disabled={pending} aria-busy={pending} onClick={verify}>{pending ? "Verifying…" : stage === "pickup" ? "Confirm pickup" : "Confirm delivery"}</Button>
+          <Button variant="ghost" className="min-h-11 px-3 text-xs" onClick={() => setChat(true)}>Message buyer</Button>
         </div>
       )}
-      {error && <p role="alert" className="text-xs text-danger">{error}</p>}
-      {chat && <VendorOrderChatModal selfRole="runner" orderId={assignment.job.orderId} orderNumber={order?.orderNumber || assignment.job.orderId.slice(0, 8)} onClose={() => setChat(false)} />}
+      {error && <p id={`pin-error-${assignment.id}`} role="alert" className="text-xs text-danger">{error}</p>}
+      {chat && <RunnerOrderChat orderId={assignment.job.orderId} orderNumber={order?.orderNumber || assignment.job.orderId.slice(0, 8)} onClose={() => setChat(false)} />}
     </article>
   );
 }

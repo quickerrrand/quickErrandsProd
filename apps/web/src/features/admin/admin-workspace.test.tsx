@@ -109,9 +109,9 @@ describe("Admin read-only views", () => {
     expect(screen.queryByText(/Pharmacy/)).not.toBeInTheDocument();
   });
 
-  it("disables actions without endpoints", () => {
-    renderView("finance");
-    expect(screen.getByRole("button", { name: /Reconcile refund/ })).toBeDisabled();
+  it("keeps out-of-scope modules visibly unavailable", () => {
+    renderView("campuses");
+    expect(screen.getByRole("button", { name: /Toggle campus/ })).toBeDisabled();
   });
 });
 

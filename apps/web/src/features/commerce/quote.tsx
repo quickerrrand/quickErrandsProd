@@ -97,6 +97,7 @@ export function QuoteBreakdown({
   if (!quote) return emptyHint ? <p className="text-sm text-text-muted">{emptyHint}</p> : null;
   const rows: Array<[string, number]> = [
     ["Items", quote.subtotalKobo],
+    ["Packaging", quote.packagingFeeKobo ?? 0],
     ["Delivery", quote.deliveryFeeKobo],
     ["Service fee", quote.serviceFeeKobo],
     ["Urgency fee", quote.urgencyFeeKobo],
@@ -104,7 +105,26 @@ export function QuoteBreakdown({
     ["Tip", quote.tipKobo],
   ];
   return (
-    <dl className="space-y-2 text-sm" aria-busy={loading}>
+    <div className="space-y-3 text-sm" aria-busy={loading}>
+      {quote.lines?.length > 0 && (
+        <dl className="space-y-1.5 border-b border-border pb-3" aria-label="Items in this quote">
+          {quote.lines.map((line, index) => (
+            <div key={`${line.catalogItemId ?? line.inquiryId ?? line.name}-${index}`} className="flex justify-between gap-3">
+              <dt>
+                {line.quantity} × {line.name}
+                {line.isEstimate && <span className="text-text-muted"> (estimate)</span>}
+                {(line.options ?? []).length > 0 && (
+                  <span className="block text-xs text-text-muted">
+                    {(line.options ?? []).map((option) => (option.priceDeltaKobo ? `${option.name} +${formatNaira(option.priceDeltaKobo)}` : option.name)).join(", ")}
+                  </span>
+                )}
+              </dt>
+              <dd className="shrink-0">{formatNaira(line.totalPriceKobo)}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      <dl className="space-y-2">
       {rows
         .filter(([label, amount]) => amount > 0 || label === "Items" || label === "Delivery" || label === "Service fee")
         .map(([label, amount]) => (
@@ -117,7 +137,8 @@ export function QuoteBreakdown({
         <dt>Total</dt>
         <dd>{formatNaira(quote.totalKobo)}</dd>
       </div>
-    </dl>
+      </dl>
+    </div>
   );
 }
 

@@ -260,13 +260,14 @@ export function CheckoutScreen() {
 
         <aside className="rounded-2xl border border-border bg-surface p-5 shadow-card lg:sticky lg:top-24">
           <h2 className="mb-4 text-lg font-semibold">Order summary</h2>
-          <ul className="mb-4 space-y-1 text-sm">
+          {/* Once priced, the quote lists the items with their options. */}
+          {!quote && <ul className="mb-4 space-y-1 text-sm">
             {cart.map((item) => (
               <li key={item.id} className="flex justify-between gap-2">
                 <span>{item.quantity} × {item.name}</span>
               </li>
             ))}
-          </ul>
+          </ul>}
           <QuoteBreakdown
             quote={quote}
             loading={loading}

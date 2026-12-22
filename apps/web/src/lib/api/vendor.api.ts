@@ -15,6 +15,8 @@ export interface BackendOptionGroupDto {
   name: string;
   minSelectable: number;
   maxSelectable: number;
+  isRequired?: boolean;
+  sortOrder?: number;
   options: BackendOptionDto[];
 }
 
@@ -270,6 +272,65 @@ export const vendorApi = {
     });
   },
 
+  addOptionGroup(vendorId: string, itemId: string, dto: { name: string; minSelectable: number; maxSelectable: number }): Promise<BackendOptionGroupDto> {
+    return apiClient<BackendOptionGroupDto>(`/vendors/${vendorId}/catalog/items/${itemId}/option-groups`, { method: "POST", body: JSON.stringify(dto) });
+  },
+
+  /** Field names per the go-live contract (minSelections/maxSelections), not the create DTO's minSelectable. */
+  updateOptionGroup(vendorId: string, groupId: string, dto: OptionGroupPatch): Promise<BackendOptionGroupDto> {
+    return apiClient<BackendOptionGroupDto>(`/vendors/${vendorId}/catalog/option-groups/${groupId}`, { method: "PATCH", body: JSON.stringify(dto) });
+  },
+
+  deleteOptionGroup(vendorId: string, groupId: string): Promise<void> {
+    return apiClient<void>(`/vendors/${vendorId}/catalog/option-groups/${groupId}`, { method: "DELETE" });
+  },
+
+  addOption(vendorId: string, groupId: string, dto: { name: string; priceDeltaKobo: number; isAvailable?: boolean }): Promise<BackendOptionDto> {
+    return apiClient<BackendOptionDto>(`/vendors/${vendorId}/catalog/option-groups/${groupId}/options`, { method: "POST", body: JSON.stringify(dto) });
+  },
+
+  updateOption(vendorId: string, optionId: string, dto: Partial<Pick<BackendOptionDto, "name" | "priceDeltaKobo" | "isAvailable">>): Promise<BackendOptionDto> {
+    return apiClient<BackendOptionDto>(`/vendors/${vendorId}/catalog/options/${optionId}`, { method: "PATCH", body: JSON.stringify(dto) });
+  },
+
+  deleteOption(vendorId: string, optionId: string): Promise<void> {
+    return apiClient<void>(`/vendors/${vendorId}/catalog/options/${optionId}`, { method: "DELETE" });
+  },
+
+  listMembers(vendorId: string): Promise<VendorMemberDto[]> {
+    return apiClient<VendorMemberDto[] | { data: VendorMemberDto[] }>(`/vendors/${vendorId}/members`).then((r) => (Array.isArray(r) ? r : (r?.data ?? [])));
+  },
+
+  /** 404 with code ACCOUNT_NOT_FOUND when no QuickErrand account has this phone. */
+  addMember(vendorId: string, dto: { phone: string; role: VendorStaffRole }): Promise<VendorMemberDto> {
+    return apiClient<VendorMemberDto>(`/vendors/${vendorId}/members`, { method: "POST", body: JSON.stringify(dto) });
+  },
+
+  updateMemberRole(vendorId: string, memberId: string, role: VendorStaffRole): Promise<VendorMemberDto> {
+    return apiClient<VendorMemberDto>(`/vendors/${vendorId}/members/${memberId}`, { method: "PATCH", body: JSON.stringify({ role }) });
+  },
+
+  removeMember(vendorId: string, memberId: string): Promise<void> {
+    return apiClient<void>(`/vendors/${vendorId}/members/${memberId}`, { method: "DELETE" });
+  },
+
+  /** Paystack bank list (server-cached). */
+  listBanks(): Promise<BankDto[]> {
+    return apiClient<BankDto[] | { data: BankDto[] }>("/banks").then((r) => (Array.isArray(r) ? r : (r?.data ?? [])));
+  },
+
+  /** `payoutsEnabled` is only true when the server says so (ENABLE_PAYOUTS); unknown is treated as paused. */
+  listVendorPayouts(vendorId: string): Promise<{ payouts: VendorPayoutDto[]; payoutsEnabled: boolean }> {
+    return apiClient<VendorPayoutDto[] | { data: VendorPayoutDto[]; payoutsEnabled?: boolean }>(`/payouts/me?vendorId=${encodeURIComponent(vendorId)}&limit=50`).then((r) =>
+      Array.isArray(r) ? { payouts: r, payoutsEnabled: false } : { payouts: r?.data ?? [], payoutsEnabled: r?.payoutsEnabled === true },
+    );
+  },
+
+  /** Name check before saving a bank account. Not in the go-live contract yet (requested from API owners). */
+  resolveBankAccount(bankCode: string, accountNumber: string): Promise<{ accountName: string }> {
+    return apiClient<{ accountName: string }>(`/banks/resolve?bankCode=${encodeURIComponent(bankCode)}&accountNumber=${encodeURIComponent(accountNumber)}`);
+  },
+
   /** Caller's role + permission strings in this vendor (server-derived; never assume Owner). */
   getMyMembership(vendorId: string): Promise<VendorMembershipDto> {
     return apiClient<VendorMembershipDto>(`/vendors/${vendorId}/me`);
@@ -280,9 +341,12 @@ export const vendorApi = {
     return apiClient<VendorHoursDto[]>(`/vendors/${vendorId}/hours`, { method: "PUT", body: JSON.stringify({ hours }) });
   },
 
-  /** Owner-only; server re-checks the password, stores only bank code + last 4 and holds payouts for 48h. */
-  changeBankAccount(vendorId: string, dto: { bankCode: string; accountNumber: string; password: string }) {
-    return apiClient<{ bankCode?: string | null; bankAccountLast4?: string | null; bankAccountChangedAt?: string | null }>(
+  /**
+   * Owner-only; server re-checks the password, resolves the account name with the bank, stores only bank code + last 4
+   * and holds payouts for 48h. Send `accountName` = the name the owner confirmed so the server can reject a mismatch.
+   */
+  changeBankAccount(vendorId: string, dto: { bankCode: string; accountNumber: string; password: string; accountName?: string }) {
+    return apiClient<{ bankCode?: string | null; bankAccountLast4?: string | null; bankAccountChangedAt?: string | null; accountName?: string | null; bankAccountName?: string | null }>(
       `/vendors/${vendorId}/bank-account`,
       { method: "PUT", body: JSON.stringify(dto) },
     );
@@ -331,4 +395,32 @@ export interface VendorInquiryDto {
   messages?: Array<{ id: string; author: "buyer" | "vendor"; body: string; createdAt: string }>;
   unread?: boolean;
   createdAt: string;
+}
+
+export type OptionGroupPatch = Partial<{ name: string; isRequired: boolean; minSelections: number; maxSelections: number; sortOrder: number }>;
+
+export type VendorStaffRole = "MANAGER" | "STAFF";
+
+export interface VendorMemberDto {
+  id: string;
+  accountId?: string;
+  role: "OWNER" | VendorStaffRole;
+  fullName?: string | null;
+  phone?: string | null;
+  account?: { fullName?: string | null; phone?: string | null } | null;
+  createdAt?: string;
+}
+
+export interface BankDto {
+  code: string;
+  name: string;
+}
+
+export interface VendorPayoutDto {
+  id: string;
+  amountKobo: number;
+  status: "PENDING" | "HELD" | "PROCESSING" | "PAID" | "FAILED" | "REVERSED";
+  scheduledFor?: string | null;
+  paidAt?: string | null;
+  failureReason?: string | null;
 }

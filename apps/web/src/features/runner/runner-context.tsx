@@ -28,6 +28,10 @@ interface RunnerContextValue {
   offers: RunnerOfferView[];
   assignments: RunnerAssignmentDto[];
   incomingOffer: IncomingRunnerOfferAlert | null;
+  /** True while the runner's location is being shared (online or on an active job). */
+  sharing: boolean;
+  /** No GPS fix for LOCATION_STALE_MS while sharing. */
+  locationStale: boolean;
   error: string | null;
   setError: (e: string | null) => void;
   goOnline: () => Promise<void>;
@@ -41,6 +45,7 @@ interface RunnerContextValue {
 const RunnerContext = createContext<RunnerContextValue | null>(null);
 
 const LOCATION_INTERVAL_MS = 30000;
+export const LOCATION_STALE_MS = 60000;
 
 export function RunnerProvider({ children }: { children: ReactNode }) {
   const [profileState, setProfileState] = useState<ProfileState>({ status: "loading" });
@@ -94,6 +99,8 @@ export function RunnerProvider({ children }: { children: ReactNode }) {
 
   // Location: presence only while online; per-order tracking only while on an active job.
   const sharing = online || assignments.length > 0;
+  const [locationStale, setLocationStale] = useState(false);
+  const lastFixRef = useRef(0);
   const assignmentsRef = useRef(assignments);
   useEffect(() => {
     assignmentsRef.current = assignments;
@@ -101,9 +108,13 @@ export function RunnerProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!sharing || typeof navigator === "undefined" || !navigator.geolocation) return;
     let last = 0;
+    lastFixRef.current = Date.now();
+    const staleTimer = setInterval(() => setLocationStale(Date.now() - lastFixRef.current > LOCATION_STALE_MS), 5000);
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
         const now = Date.now();
+        lastFixRef.current = now;
+        setLocationStale(false);
         if (now - last < LOCATION_INTERVAL_MS) return;
         last = now;
         const { latitude, longitude, heading, speed } = pos.coords;
@@ -113,7 +124,11 @@ export function RunnerProvider({ children }: { children: ReactNode }) {
       () => setError("Location is unavailable. Turn location back on to keep receiving jobs."),
       { enableHighAccuracy: true, maximumAge: 10000 },
     );
-    return () => navigator.geolocation.clearWatch(watchId);
+    return () => {
+      navigator.geolocation.clearWatch(watchId);
+      clearInterval(staleTimer);
+      setLocationStale(false);
+    };
   }, [sharing]);
 
   const goOnline = useCallback(async () => {
@@ -172,8 +187,8 @@ export function RunnerProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo<RunnerContextValue>(
-    () => ({ profileState, online, toggling, offers, assignments, incomingOffer, error, setError, goOnline, goOffline, claim, decline, dismissIncoming: () => setIncomingOffer(null), refresh }),
-    [profileState, online, toggling, offers, assignments, incomingOffer, error, goOnline, goOffline, claim, decline, refresh],
+    () => ({ profileState, online, toggling, offers, assignments, incomingOffer, sharing, locationStale, error, setError, goOnline, goOffline, claim, decline, dismissIncoming: () => setIncomingOffer(null), refresh }),
+    [profileState, online, toggling, offers, assignments, incomingOffer, sharing, locationStale, error, goOnline, goOffline, claim, decline, refresh],
   );
   return <RunnerContext.Provider value={value}>{children}</RunnerContext.Provider>;
 }

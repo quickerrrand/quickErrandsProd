@@ -17,6 +17,7 @@ import {
   ShieldCheck,
   UserRound,
 } from "lucide-react";
+import { Avatar } from "@/components/ui/avatar";
 import { BuyerPage } from "@/components/layout/buyer-page";
 import { ErrorState, Skeleton } from "@/components/ui/async-states";
 import { Button } from "@/components/ui/button";
@@ -419,6 +420,7 @@ export function OrderDetailScreen({ id }: { id: string }) {
                             ? "border-2 border-action bg-surface text-action"
                             : "border border-border bg-surface text-text-muted"
                       }`}
+                      role="img"
                       aria-label={`${step.label}: ${step.state}`}
                     >
                       {step.state === "completed" ? (
@@ -506,11 +508,15 @@ export function OrderDetailScreen({ id }: { id: string }) {
               {order.runner && (
                 <div className="border-t border-border pt-3">
                   <div className="flex items-start gap-3">
-                    <UserRound
-                      className="mt-0.5 shrink-0 text-action"
-                      size={18}
-                      aria-hidden="true"
-                    />
+                    {order.runner.avatar ? (
+                      <Avatar name={order.runner.name} src={order.runner.avatar} size={40} />
+                    ) : (
+                      <UserRound
+                        className="mt-0.5 shrink-0 text-action"
+                        size={18}
+                        aria-hidden="true"
+                      />
+                    )}
                     <div className="min-w-0 flex-1 text-sm">
                       <p className="font-medium text-text">
                         {order.runner.name}
@@ -572,7 +578,7 @@ export function OrderDetailScreen({ id }: { id: string }) {
                       Give this 4-digit PIN to {order.runner?.name || "your runner"} when they arrive with your order. Never share this PIN beforehand.
                     </p>
                   </div>
-                  <div className="rounded-lg border border-border bg-surface px-3 py-1.5 font-mono text-base font-bold tracking-widest text-action shadow-sm shrink-0">
+                  <div className="rounded-lg border border-border bg-surface px-3 py-1.5 font-mono text-base font-bold tracking-widest text-action shadow-sm shrink-0" data-testid="delivery-pin">
                     {order.deliveryPin}
                   </div>
                 </div>
@@ -689,19 +695,19 @@ function SummaryRow({
   strong?: boolean;
 }) {
   return (
-    <div className="grid grid-cols-[36px_minmax(0,1fr)] items-center gap-2 py-3 first:pt-1 last:pb-0">
-      <span className="grid size-9 place-items-center rounded-full bg-action-soft text-action">
-        {icon}
-      </span>
-      <div className="flex min-w-0 items-center justify-between gap-3 text-sm">
-        <dt className="text-text-muted">{label}</dt>
-        <dd
-          className={`min-w-0 text-right font-medium text-text ${strong ? "font-semibold" : ""}`}
-          title={value}
-        >
-          {value}
-        </dd>
-      </div>
+    <div className="flex min-w-0 items-center justify-between gap-3 py-3 text-sm first:pt-1 last:pb-0">
+      <dt className="flex items-center gap-2 text-text-muted">
+        <span className="grid size-9 shrink-0 place-items-center rounded-full bg-surface-brand-soft text-action" aria-hidden="true">
+          {icon}
+        </span>
+        {label}
+      </dt>
+      <dd
+        className={`min-w-0 text-right font-medium text-text ${strong ? "font-semibold" : ""}`}
+        title={value}
+      >
+        {value}
+      </dd>
     </div>
   );
 }

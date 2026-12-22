@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Bike, Clock, MapPin, ShieldCheck } from "lucide-react";
 import { formatNaira } from "@/lib/buyer/format";
 import { playDispatchAlertChime } from "@/lib/notifications/alert-sound";
@@ -30,6 +30,15 @@ export function IncomingOfferModal({
   // Parent re-keys this component per offer, so state starts fresh for each offer.
   const [secondsRemaining, setSecondsRemaining] = useState(() => initialSeconds(offer));
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const acceptRef = useRef<HTMLButtonElement>(null);
+
+  // Move focus into the dialog so keyboard and screen-reader users land on the decision.
+  useEffect(() => {
+    if (!offer) return;
+    const opener = document.activeElement as HTMLElement | null;
+    acceptRef.current?.focus();
+    return () => opener?.focus?.();
+  }, [offer]);
 
   useEffect(() => {
     if (!offer) return;
@@ -92,7 +101,7 @@ export function IncomingOfferModal({
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <span className="flex size-9 items-center justify-center rounded-full bg-action/10 text-action">
-                <Bike className="size-5" />
+                <Bike className="size-5" aria-hidden="true" />
               </span>
               <div>
                 <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold bg-action/10 text-action">
@@ -109,11 +118,11 @@ export function IncomingOfferModal({
               className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-sm font-semibold border ${
                 isUrgent
                   ? "border-danger/30 bg-danger/10 text-danger"
-                  : "border-border bg-surface-muted text-text"
+                  : "border-border bg-surface-subtle text-text"
               }`}
             >
-              <Clock className="size-4" />
-              <span>{secondsRemaining}s</span>
+              <Clock className="size-4" aria-hidden="true" />
+              <span><span className="sr-only">Expires in </span>{secondsRemaining}s</span>
             </div>
           </div>
 
@@ -131,10 +140,10 @@ export function IncomingOfferModal({
           </div>
 
           {/* Corridor Details */}
-          <div id="incoming-offer-desc" className="mt-4 space-y-3 rounded-xl border border-border bg-surface-muted p-3.5 text-sm">
+          <div id="incoming-offer-desc" className="mt-4 space-y-3 rounded-xl border border-border bg-surface-subtle p-3.5 text-sm">
             <div className="flex items-start gap-2.5">
-              <div className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
-                <MapPin className="size-3.5" />
+              <div className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-action/10 text-action">
+                <MapPin className="size-3.5" aria-hidden="true" />
               </div>
               <div className="min-w-0 flex-1">
                 <p className="text-xs font-semibold text-text-muted uppercase">Pickup</p>
@@ -147,34 +156,35 @@ export function IncomingOfferModal({
 
           {isGasSpecialist && (
             <div className="mt-3 flex items-center gap-2 rounded-lg bg-warning/10 p-2.5 text-xs text-warning border border-warning/20">
-              <ShieldCheck className="size-4 shrink-0" />
+              <ShieldCheck className="size-4 shrink-0" aria-hidden="true" />
               <span>Gas job: only runners with current, approved gas safety eligibility receive this offer.</span>
             </div>
           )}
         </div>
 
         {/* Action Buttons */}
-        <div className="flex items-center gap-3 border-t border-border bg-surface-muted/50 p-4 sm:p-5">
+        <div className="flex items-center gap-3 border-t border-border bg-surface-subtle p-4 sm:p-5">
           <button
             type="button"
             onClick={() => onDecline(offer.offerId)}
             disabled={isSubmitting}
-            className="flex-1 rounded-xl border border-border bg-surface py-3 text-sm font-semibold text-text hover:bg-surface-muted transition-colors disabled:opacity-50"
+            className="flex-1 rounded-xl border border-border bg-surface py-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus font-semibold text-text hover:bg-surface-subtle transition-colors disabled:opacity-50"
           >
             Decline
           </button>
           <button
+            ref={acceptRef}
             type="button"
             onClick={handleAcceptClick}
             disabled={isSubmitting}
-            className="flex-2 rounded-xl bg-action py-3 text-sm font-semibold text-on-action shadow-md hover:bg-action-hover transition-colors disabled:opacity-50 flex items-center justify-center gap-2"
+            className="flex-2 rounded-xl bg-action py-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 text-sm font-semibold text-on-action shadow-md hover:bg-action-hover transition-colors disabled:opacity-50 flex items-center justify-center gap-2"
           >
             {isSubmitting ? (
               <span>Accepting...</span>
             ) : (
               <>
-                <Bike className="size-4" />
-                <span>Accept Job ({secondsRemaining}s)</span>
+                <Bike className="size-4" aria-hidden="true" />
+                <span>Accept Job</span>
               </>
             )}
           </button>

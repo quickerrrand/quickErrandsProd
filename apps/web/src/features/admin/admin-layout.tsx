@@ -34,6 +34,9 @@ function subscribeSession(onChange: () => void) {
 }
 import { useAdmin } from "./admin-context";
 
+/** Out of launch scope: the page says so and nothing on it changes data. */
+const NOT_YET = "Not yet";
+
 interface NavItem {
   label: string;
   href: string;
@@ -75,31 +78,31 @@ export function AdminLayout({ children }: { children: React.ReactNode }) {
       items: [
         { label: "Services", href: routes.admin.services, icon: Flame },
         { label: "Pricing & Fees", href: routes.admin.pricing, icon: Sliders },
-        { label: "Campuses & Zones", href: routes.admin.campuses, icon: MapPin },
-        { label: "Promotions", href: routes.admin.promotions, icon: Tag },
+        { label: "Campuses & Zones", href: routes.admin.campuses, icon: MapPin, badge: NOT_YET },
+        { label: "Promotions", href: routes.admin.promotions, icon: Tag, badge: NOT_YET },
       ],
     },
     {
       group: "Finance & Balances",
       items: [
         { label: "Finance & Payouts", href: routes.admin.finance, icon: Banknote },
-        { label: "Wallets", href: routes.admin.wallets, icon: WalletCards },
+        { label: "Wallets", href: routes.admin.wallets, icon: WalletCards, badge: NOT_YET },
       ],
     },
     {
       group: "Support & Safety",
       items: [
         { label: "Support & Disputes", href: routes.admin.support, icon: Headset },
-        { label: "Notifications", href: routes.admin.notifications, icon: Bell },
+        { label: "Notifications", href: routes.admin.notifications, icon: Bell, badge: NOT_YET },
         { label: "Audit Trail", href: routes.admin.audit, icon: History },
       ],
     },
     {
       group: "Governance",
       items: [
-        { label: "Analytics & Reports", href: routes.admin.analytics, icon: BarChart3 },
-        { label: "Admin Team", href: routes.admin.team, icon: ShieldCheck },
-        { label: "Settings & Security", href: routes.admin.settings, icon: Settings },
+        { label: "Analytics & Reports", href: routes.admin.analytics, icon: BarChart3, badge: NOT_YET },
+        { label: "Admin Team", href: routes.admin.team, icon: ShieldCheck, badge: NOT_YET },
+        { label: "Settings & Security", href: routes.admin.settings, icon: Settings, badge: NOT_YET },
       ],
     },
   ];

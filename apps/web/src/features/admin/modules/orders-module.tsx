@@ -1,13 +1,15 @@
 "use client";
 
 import React, { useState } from "react";
+import Link from "next/link";
+import { routes } from "@/lib/routes";
 import type { BackendOrderDto } from "@/lib/api/order.api";
 import { adminApi, type Page } from "@/lib/api/admin.api";
 import { formatLagosDate, formatNaira } from "@/lib/buyer/format";
 import { useAdmin, useAdminQuery } from "../admin-context";
 import { AdminStatusBadge } from "../components/admin-status-badge";
 import { REASON_CODES, useConfirmDialog } from "../components/admin-confirm-dialog";
-import { NotAvailableButton, QueryStatus } from "../components/not-available";
+import { QueryStatus } from "../components/not-available";
 import { Pager } from "./users-module";
 
 const PAGE_SIZE = 50;
@@ -64,8 +66,7 @@ export function OrdersModule() {
           <option value="">All</option>
           {ORDER_STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
         </select>
-        <NotAvailableButton label="Reassign runner" />
-        <NotAvailableButton label="Retry matching" />
+        <Link href={routes.admin.dispatch} className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-action">Retry or reassign in Dispatch centre</Link>
       </div>
       <QueryStatus loading={orders.loading} error={orders.error} onRetry={orders.reload} />
       <div className="overflow-x-auto rounded-card border border-border bg-surface">

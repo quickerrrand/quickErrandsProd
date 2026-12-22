@@ -5,6 +5,7 @@ import { renderHook } from '@testing-library/react';
 import { useOrderTracking } from '../../hooks/use-order-tracking';
 import { OrderTrackingMap } from './order-tracking-map';
 import * as trackingSocket from '../../lib/api/tracking-socket';
+import { axeViolations } from '@/test/axe';
 
 afterEach(() => {
   cleanup();
@@ -120,7 +121,8 @@ describe('OrderTrackingMap Component', () => {
       />
     );
 
-    expect(screen.getByText(/Live GPS • Streaming/i)).toBeDefined();
+    expect(screen.getByText(/Live location/i)).toBeDefined();
+    expect(screen.getByText(/Runner location last updated 0s ago/i)).toBeDefined();
     expect(screen.getByText('Musa Ibrahim')).toBeDefined();
   });
 
@@ -143,7 +145,21 @@ describe('OrderTrackingMap Component', () => {
       />
     );
 
-    expect(screen.getByText(/Live Socket Active · Waiting for GPS/i)).toBeDefined();
+    expect(screen.getByText(/Waiting for runner location/i)).toBeDefined();
     expect(screen.getByText(/Matching with nearest verified campus runner/i)).toBeDefined();
+  });
+
+  it('flags a stale runner location and never invents a position or phone number', () => {
+    vi.spyOn(trackingSocket, 'subscribeToOrderTracking').mockImplementation((orderId, onPosition, _status, onConn) => {
+      onConn?.(true);
+      onPosition({ orderId, latitude: 11.152, longitude: 7.649, timestamp: new Date(Date.now() - 95_000).toISOString() });
+      return () => {};
+    });
+    const { container } = render(<OrderTrackingMap orderId="o-stale" service="food" status="active" runner={{ name: 'Musa I.' }} />);
+    expect(screen.getByText(/Location may be out of date/i)).toBeDefined();
+    expect(screen.getByText(/last updated 1 min ago — they may have lost signal/i)).toBeDefined();
+    expect(screen.queryByText(/Call runner/i)).toBeNull();
+    expect(screen.queryByText(/Play demo/i)).toBeNull();
+    return axeViolations(container).then((violations) => expect(violations).toEqual([]));
   });
 });

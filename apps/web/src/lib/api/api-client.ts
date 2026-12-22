@@ -14,7 +14,7 @@ const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL ||
   (typeof window !== "undefined" && window.location?.origin && process.env.NODE_ENV !== "test"
     ? `${window.location.origin}/api/v1`
-    : "http://localhost:4000/api/v1");
+    : `${process.env.API_INTERNAL_URL || "http://localhost:4000"}/api/v1`); // server-side renders (e.g. /store/[slug])
 
 export const SESSION_CHANGE_EVENT = "quickerrand:session-change";
 /**
@@ -40,6 +40,9 @@ export interface ApiUser {
   roles: string[];
   activeRole: string;
   phoneVerifiedAt?: string | null;
+  /** What GET /auth/me returns; phoneVerifiedAt is the older field. */
+  phoneVerified?: boolean;
+  avatarUrl?: string;
 }
 
 export interface AuthTokensResult {

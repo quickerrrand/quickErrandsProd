@@ -135,4 +135,46 @@ describe("ProfileScreen", () => {
     await waitFor(() => expect(setDefault).toHaveBeenCalledWith("a2"));
     expect(await screen.findByText(/library is now your default/i)).toBeInTheDocument();
   });
+
+  it("changes the phone number: new number → SMS code + password, with errors shown", async () => {
+    const user = userEvent.setup();
+    const otp = vi.spyOn(authApi, "requestPhoneChangeOtp").mockResolvedValue();
+    const verify = vi
+      .spyOn(authApi, "verifyPhoneChange")
+      .mockRejectedValueOnce(new ApiError(401, "UNAUTHORIZED", "Password is incorrect"))
+      .mockResolvedValueOnce();
+    render(<ProfileScreen />);
+    await user.click(screen.getByRole("button", { name: "Change phone" }));
+    await user.type(screen.getByLabelText(/new phone number/i), "123");
+    await user.click(screen.getByRole("button", { name: "Send code" }));
+    expect(screen.getByLabelText(/new phone number/i)).toHaveAttribute("aria-invalid", "true");
+    expect(otp).not.toHaveBeenCalled();
+    await user.clear(screen.getByLabelText(/new phone number/i));
+    await user.type(screen.getByLabelText(/new phone number/i), "08091234567");
+    await user.click(screen.getByRole("button", { name: "Send code" }));
+    expect(otp).toHaveBeenCalledWith("08091234567");
+    await user.type(await screen.findByLabelText(/^code/i), "123456");
+    await user.type(screen.getByLabelText(/current password/i), "wrong");
+    await user.click(screen.getByRole("button", { name: "Change number" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Your password is incorrect.");
+    await user.click(screen.getByRole("button", { name: "Change number" }));
+    expect(await screen.findByText(/phone number changed/i)).toBeInTheDocument();
+    expect(verify).toHaveBeenLastCalledWith("08091234567", "123456", "wrong");
+    expect(refresh).toHaveBeenCalled();
+  });
+
+  it("changes the email only after the emailed code is confirmed", async () => {
+    const user = userEvent.setup();
+    const request = vi.spyOn(authApi, "requestEmailChange").mockResolvedValue({} as never);
+    const verify = vi.spyOn(authApi, "verifyEmail").mockResolvedValue({} as never);
+    render(<ProfileScreen />);
+    await user.click(screen.getByRole("button", { name: "Change email" }));
+    await user.type(screen.getByLabelText("New email"), "new@x.test");
+    await user.click(screen.getByRole("button", { name: "Send code" }));
+    expect(request).toHaveBeenCalledWith("new@x.test");
+    await user.type(await screen.findByLabelText(/^code/i), "654321");
+    await user.click(screen.getByRole("button", { name: "Confirm email" }));
+    expect(await screen.findByText(/email confirmed/i)).toBeInTheDocument();
+    expect(verify).toHaveBeenCalledWith("654321");
+  });
 });

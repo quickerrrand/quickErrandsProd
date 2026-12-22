@@ -1,4 +1,5 @@
-import type { Product, ProductOption, ProductVariant, Vendor } from "@/features/commerce/catalog";
+import type { Product, Vendor } from "@/features/commerce/catalog";
+import type { ProductOptionGroup } from "@/features/commerce/option-groups";
 import { hoursToday, isOpenNow } from "@/lib/vendor-hours";
 import { inferProductCategory, vendorApi, type BackendCatalogItemDto, type BackendVendorDto } from "./vendor.api";
 
@@ -7,20 +8,18 @@ const CATEGORY_LABEL: Record<string, string> = {
   GROCERIES_AND_SHOPS: "Groceries & Shops",
 };
 
-/** Buyer-side mapping that keeps option ids and invents no ratings, ETAs or fees. */
+/** Buyer-side mapping that keeps option ids and rules and invents no ratings, ETAs or fees. */
 export function toBuyerProduct(item: BackendCatalogItemDto): Product {
-  const variants: ProductVariant[] = [];
-  const addOns: ProductOption[] = [];
-  for (const group of item.optionGroups ?? []) {
-    const options = (group.options ?? []).filter((option) => option.isAvailable !== false);
-    // shortcut: one required single-choice group renders as radio "variants"; multi-group rules are enforced by the server quote.
-    const required = group.minSelectable >= 1 && group.maxSelectable === 1 && variants.length === 0;
-    for (const option of options) {
-      const mapped = { id: option.id, name: option.name, priceMinor: option.priceDeltaKobo };
-      if (required) variants.push({ ...mapped, required: true });
-      else addOns.push(mapped);
-    }
-  }
+  const optionGroups: ProductOptionGroup[] = [...(item.optionGroups ?? [])]
+    .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0))
+    .map((group) => {
+      const options = (group.options ?? [])
+        .filter((option) => option.isAvailable !== false)
+        .map((option) => ({ id: option.id, name: option.name, priceMinor: option.priceDeltaKobo }));
+      const min = Math.max(group.minSelectable ?? 0, group.isRequired ? 1 : 0);
+      return { id: group.id, name: group.name, min, max: Math.max(min, Math.min(group.maxSelectable ?? options.length, options.length)), options };
+    })
+    .filter((group) => group.options.length > 0 || group.min > 0);
   return {
     id: item.id,
     name: item.name,
@@ -29,8 +28,7 @@ export function toBuyerProduct(item: BackendCatalogItemDto): Product {
     image: item.imageUrl ?? "",
     priceMinor: item.priceKobo,
     available: item.isAvailable,
-    variants,
-    addOns,
+    optionGroups,
   };
 }
 

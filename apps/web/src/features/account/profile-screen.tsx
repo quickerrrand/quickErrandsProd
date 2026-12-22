@@ -21,7 +21,7 @@ import {
   WalletCards,
   X,
 } from "lucide-react";
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { BuyerPage } from "@/components/layout/buyer-page";
 import { ErrorState, Skeleton } from "@/components/ui/async-states";
 import { Button, ButtonLink } from "@/components/ui/button";
@@ -36,9 +36,10 @@ import { apiErrorMessage } from "@/lib/api/error-message";
 import { runnerApi, type OnboardRunnerInputDto } from "@/lib/api/runner.api";
 import { uploadsApi } from "@/lib/api/uploads.api";
 import type { LocationDetails } from "@/lib/location/types";
+import { isNigerianMobile } from "@/lib/phone";
 import { routes } from "@/lib/routes";
 
-type Panel = "address" | "privacy" | "runner" | null;
+type Panel = "address" | "privacy" | "runner" | "phone" | "email" | null;
 type Notice = { tone: "success" | "danger"; text: string } | null;
 
 export function ProfileScreen() {
@@ -130,20 +131,30 @@ export function ProfileScreen() {
                   </div>
                 )}
                 <dl className="mt-2 grid gap-1 text-sm text-text-muted">
-                  <div><dt className="sr-only">Email</dt><dd>{user.email}</dd></div>
-                  <div>
+                  <div className="flex flex-wrap items-center gap-x-2">
+                    <dt className="sr-only">Email</dt>
+                    <dd>{user.email}</dd>
+                    <dd>
+                      <button type="button" className="min-h-11 rounded-lg px-2 text-action underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus" onClick={() => setPanel("email")}>
+                        Change email
+                      </button>
+                    </dd>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-2">
                     <dt className="sr-only">Phone</dt>
                     <dd>
-                      {user.phone} · {user.phoneVerifiedAt ? <span className="text-success">Verified</span> : <span className="text-warning">Not verified</span>}
+                      {user.phone} · {(user.phoneVerified ?? Boolean(user.phoneVerifiedAt)) ? <span className="text-success">Verified</span> : <span className="text-warning">Not verified</span>}
+                    </dd>
+                    <dd>
+                      <button type="button" className="min-h-11 rounded-lg px-2 text-action underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus" onClick={() => setPanel("phone")}>
+                        Change phone
+                      </button>
                     </dd>
                   </div>
                   {campus && (
                     <div className="flex items-center gap-1.5"><dt className="sr-only">Campus</dt><MapPin className="size-4" aria-hidden="true" /><dd>{campus.name}</dd></div>
                   )}
                 </dl>
-                <p className="mt-3 text-xs text-text-muted">
-                  To change your email or phone number, contact support so we can re-verify it.
-                </p>
               </>
             ) : (
               <Skeleton className="h-16 w-2/3" />
@@ -273,6 +284,27 @@ export function ProfileScreen() {
             setEditing(null);
             reload();
             setNotice({ tone: "success", text: `${label} updated.` });
+          }}
+        />
+      )}
+      {panel === "phone" && (
+        <PhoneChangeDialog
+          currentPhone={user?.phone ?? ""}
+          close={() => setPanel(null)}
+          changed={async () => {
+            setPanel(null);
+            await refresh();
+            setNotice({ tone: "success", text: "Phone number changed. Other devices were signed out." });
+          }}
+        />
+      )}
+      {panel === "email" && (
+        <EmailChangeDialog
+          close={() => setPanel(null)}
+          changed={async () => {
+            setPanel(null);
+            await refresh();
+            setNotice({ tone: "success", text: "Email confirmed. Receipts will go to your new address." });
           }}
         />
       )}
@@ -426,6 +458,137 @@ function EditAddressDialog({ address, close, saved }: { address: SavedAddressDto
   );
 }
 
+function PhoneChangeDialog({ currentPhone, close, changed }: { currentPhone: string; close: () => void; changed: () => Promise<void> }) {
+  const [step, setStep] = useState<"number" | "code">("number");
+  const [newPhone, setNewPhone] = useState("");
+  const [code, setCode] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function sendCode(event?: FormEvent) {
+    event?.preventDefault();
+    if (busy) return;
+    if (!isNigerianMobile(newPhone)) return setError("Enter a Nigerian mobile number, such as 0803 123 4567.");
+    if (newPhone.replace(/\D/g, "").slice(-10) === currentPhone.replace(/\D/g, "").slice(-10)) return setError("That is already your phone number.");
+    setBusy(true);
+    setError("");
+    try {
+      await authApi.requestPhoneChangeOtp(newPhone.trim());
+      setStep("code");
+    } catch (caught) {
+      setError(apiErrorMessage(caught, { 409: "That phone number is already used by another account.", 429: "Too many attempts. Wait a few minutes and try again." }, "We couldn’t send a code to that number."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function verify(event: FormEvent) {
+    event.preventDefault();
+    if (busy) return;
+    if (!/^\d{6}$/.test(code)) return setError("Enter the 6-digit code we sent by SMS.");
+    if (!password) return setError("Enter your current password.");
+    setBusy(true);
+    setError("");
+    try {
+      await authApi.verifyPhoneChange(newPhone.trim(), code, password);
+      await changed();
+    } catch (caught) {
+      setError(apiErrorMessage(caught, { 400: "That code is wrong or has expired.", 401: "Your password is incorrect.", 409: "That phone number is already used by another account.", 429: "Too many attempts. Wait a few minutes and try again." }));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog title="Change phone number" close={close}>
+      {step === "number" ? (
+        <form className="grid gap-4" onSubmit={sendCode} noValidate>
+          <p className="text-sm text-text-muted">We’ll text a code to the new number to confirm it’s yours.</p>
+          <FormField label="New phone number" error={error || undefined}>
+            <TextInput type="tel" inputMode="tel" autoComplete="tel" value={newPhone} maxLength={20} onChange={(event) => setNewPhone(event.target.value)} required />
+          </FormField>
+          <DialogActions close={close} label={busy ? "Sending…" : "Send code"} disabled={busy} />
+        </form>
+      ) : (
+        <form className="grid gap-4" onSubmit={verify} noValidate>
+          <p role="status" className="text-sm text-text-muted">We sent a 6-digit code to {newPhone}. It expires in 10 minutes.</p>
+          <FormField label="Code">
+            <TextInput inputMode="numeric" autoComplete="one-time-code" value={code} maxLength={6} onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))} required />
+          </FormField>
+          <FormField label="Current password" hint="Changing your number signs you out on other devices.">
+            <TextInput type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required />
+          </FormField>
+          {error && <p role="alert" className="rounded-xl bg-danger-soft p-3 text-sm text-danger">{error}</p>}
+          <button type="button" className="justify-self-start text-sm text-action underline" disabled={busy} onClick={() => void sendCode()}>Send a new code</button>
+          <DialogActions close={close} label={busy ? "Confirming…" : "Change number"} disabled={busy} />
+        </form>
+      )}
+    </Dialog>
+  );
+}
+
+function EmailChangeDialog({ close, changed }: { close: () => void; changed: () => Promise<void> }) {
+  const [step, setStep] = useState<"email" | "code">("email");
+  const [email, setEmail] = useState("");
+  const [code, setCode] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function sendCode(event?: FormEvent) {
+    event?.preventDefault();
+    if (busy) return;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return setError("Enter a valid email address.");
+    setBusy(true);
+    setError("");
+    try {
+      await authApi.requestEmailChange(email.trim());
+      setStep("code");
+    } catch (caught) {
+      setError(apiErrorMessage(caught, { 409: "That email is already used by another account.", 429: "Too many attempts. Wait a few minutes and try again." }, "We couldn’t send a code to that email."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function verify(event: FormEvent) {
+    event.preventDefault();
+    if (busy) return;
+    if (!/^\d{6}$/.test(code)) return setError("Enter the 6-digit code from the email.");
+    setBusy(true);
+    setError("");
+    try {
+      await authApi.verifyEmail(code);
+      await changed();
+    } catch (caught) {
+      setError(apiErrorMessage(caught, { 400: "That code is wrong or has expired.", 409: "That email is already used by another account.", 429: "Too many attempts. Wait a few minutes and try again." }));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog title="Change email" close={close}>
+      {step === "email" ? (
+        <form className="grid gap-4" onSubmit={sendCode} noValidate>
+          <p className="text-sm text-text-muted">We’ll email a code to confirm the new address. Your current email stays until you confirm.</p>
+          <FormField label="New email" error={error || undefined}>
+            <TextInput type="email" autoComplete="email" value={email} maxLength={255} onChange={(event) => setEmail(event.target.value)} required />
+          </FormField>
+          <DialogActions close={close} label={busy ? "Sending…" : "Send code"} disabled={busy} />
+        </form>
+      ) : (
+        <form className="grid gap-4" onSubmit={verify} noValidate>
+          <p role="status" className="text-sm text-text-muted">We sent a 6-digit code to {email}. It expires in 10 minutes.</p>
+          <FormField label="Code" error={error || undefined}>
+            <TextInput inputMode="numeric" autoComplete="one-time-code" value={code} maxLength={6} onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))} required />
+          </FormField>
+          <button type="button" className="justify-self-start text-sm text-action underline" disabled={busy} onClick={() => void sendCode()}>Send a new code</button>
+          <DialogActions close={close} label={busy ? "Confirming…" : "Confirm email"} disabled={busy} />
+        </form>
+      )}
+    </Dialog>
+  );
+}
+
 function PrivacyDialog({ close, onDeleted }: { close: () => void; onDeleted: () => void }) {
   const [exported, setExported] = useState("");
   const [exportError, setExportError] = useState("");
@@ -562,9 +725,16 @@ function RunnerApplicationDialog({ close, submitted, campusId }: { close: () => 
 }
 
 function Dialog({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
+  const panel = useRef<HTMLDivElement>(null);
+  // Focus the first field on open and give focus back to the opener on close.
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    panel.current?.querySelector<HTMLElement>("input, select, textarea, button:not([aria-label='Close'])")?.focus();
+    return () => opener?.focus?.();
+  }, []);
   return (
     <div className="fixed inset-0 z-50 grid place-items-end bg-text/40 sm:place-items-center sm:p-4" onKeyDown={(event) => event.key === "Escape" && close()}>
-      <div role="dialog" aria-modal="true" aria-labelledby="profile-dialog-title" className="max-h-[90vh] w-full overflow-y-auto rounded-t-card bg-surface p-5 sm:max-w-lg sm:rounded-card">
+      <div ref={panel} role="dialog" aria-modal="true" aria-labelledby="profile-dialog-title" className="max-h-[90vh] w-full overflow-y-auto rounded-t-card bg-surface p-5 sm:max-w-lg sm:rounded-card">
         <div className="mb-4 flex items-center justify-between gap-3">
           <h2 id="profile-dialog-title" className="text-lg font-semibold">{title}</h2>
           <button type="button" className="rounded-lg p-2 hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus" onClick={close} aria-label="Close">

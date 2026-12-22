@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { FormField, SelectInput, TextArea, TextInput } from "@/components/ui/form-field";
 import { useBuyerDemo } from "@/features/buyer-state/buyer-demo-provider";
 import { useSession } from "@/features/session/session-provider";
+import { useOrderChat } from "@/hooks/use-order-chat";
 import { useResource } from "@/hooks/use-resource";
 import { chatApi } from "@/lib/api/chat.api";
 import { apiErrorMessage } from "@/lib/api/error-message";
@@ -39,46 +40,33 @@ const readParam = (name: string) => () => new URLSearchParams(window.location.se
 const loadOrders = async () => (await orderApi.listMyOrders()).map(mapBackendOrderToDemoOrder);
 
 /**
- * One polling loop per open thread with exponential backoff on errors; it pauses while the tab is hidden.
- * shortcut: polling instead of a chat socket; switch to the tracking socket once it carries chat events.
+ * Order threads are live over the tracking socket (useOrderChat). Store inquiries have no socket
+ * channel, so they poll with exponential backoff and pause while the tab is hidden.
  */
-function usePolledMessages(thread: Thread | null, viewerId: string | undefined) {
-  const [messages, setMessages] = useState<ViewMessage[] | null>(null);
+function useThreadMessages(thread: Thread | null, viewerId: string | undefined) {
+  const orderChat = useOrderChat(thread?.kind === "order" ? thread.orderId : null);
+  const [inquiryMessages, setInquiryMessages] = useState<ViewMessage[] | null>(null);
   const [inquiry, setInquiry] = useState<SharedVendorInquiry | null>(null);
-  const [error, setError] = useState(false);
+  const [inquiryError, setInquiryError] = useState(false);
 
-  const fetchOnce = useCallback(async () => {
-    if (!thread || thread.kind === "support") return;
-    if (thread.kind === "order") {
-      const result = await chatApi.getMessages(thread.orderId);
-      setMessages(
-        result.map((message) => ({
-          id: message.id,
-          mine: message.senderId === viewerId,
-          author: message.senderId === viewerId ? "You" : (message.sender?.fullName ?? message.senderRole ?? "Participant"),
-          body: message.messageText,
-          at: message.createdAt,
-          state: "sent",
-        })),
-      );
-    } else {
-      const result = await inquiryApi.getByConversation(thread.conversationId);
-      setInquiry(result);
-      setMessages(
-        (result?.messages ?? []).map((message) => ({
-          id: message.id,
-          mine: message.author === "buyer",
-          author: message.author === "buyer" ? "You" : thread.vendorName,
-          body: message.body,
-          at: message.createdAt,
-          state: "sent",
-        })),
-      );
-    }
-  }, [thread, viewerId]);
+  const fetchInquiry = useCallback(async () => {
+    if (thread?.kind !== "inquiry") return;
+    const result = await inquiryApi.getByConversation(thread.conversationId);
+    setInquiry(result);
+    setInquiryMessages(
+      (result?.messages ?? []).map((message) => ({
+        id: message.id,
+        mine: message.author === "buyer",
+        author: message.author === "buyer" ? "You" : thread.vendorName,
+        body: message.body,
+        at: message.createdAt,
+        state: "sent",
+      })),
+    );
+  }, [thread]);
 
   useEffect(() => {
-    if (!thread || thread.kind === "support") return;
+    if (thread?.kind !== "inquiry") return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let delay = POLL_BASE_MS;
@@ -86,11 +74,11 @@ function usePolledMessages(thread: Thread | null, viewerId: string | undefined) 
       if (stopped) return;
       if (!document.hidden) {
         try {
-          await fetchOnce();
-          setError(false);
+          await fetchInquiry();
+          setInquiryError(false);
           delay = POLL_BASE_MS;
         } catch {
-          setError(true);
+          setInquiryError(true);
           delay = Math.min(delay * 2, POLL_MAX_MS);
         }
       }
@@ -109,9 +97,21 @@ function usePolledMessages(thread: Thread | null, viewerId: string | undefined) 
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [fetchOnce, thread]);
+  }, [fetchInquiry, thread]);
 
-  return { messages, inquiry, setInquiry, error, refresh: fetchOnce };
+  if (thread?.kind === "order") {
+    const messages =
+      orderChat.messages?.map((message) => ({
+        id: message.id,
+        mine: message.senderId === viewerId,
+        author: message.senderId === viewerId ? "You" : (message.sender?.fullName ?? message.senderRole ?? "Participant"),
+        body: message.messageText,
+        at: message.createdAt,
+        state: "sent" as const,
+      })) ?? null;
+    return { messages, inquiry: null, setInquiry, error: orderChat.error && !orderChat.connected, refresh: orderChat.refresh };
+  }
+  return { messages: inquiryMessages, inquiry, setInquiry, error: inquiryError, refresh: fetchInquiry };
 }
 
 export function MessagesScreen() {
@@ -159,8 +159,8 @@ export function MessagesScreen() {
       ? "support"
       : params.conversation;
   const active = threads.find((thread) => thread.id === (selectedId ?? requestedId)) ?? null;
-  const { messages: serverMessages, inquiry, setInquiry, error, refresh } = usePolledMessages(active, user?.id);
-  // Unacknowledged messages live apart from the polled server list so a refetch never drops them.
+  const { messages: serverMessages, inquiry, setInquiry, error, refresh } = useThreadMessages(active, user?.id);
+  // Unacknowledged messages live apart from the server list so a refetch never drops them.
   const [outbox, setOutbox] = useState<Array<ViewMessage & { threadId: string }>>([]);
   const pendingRef = useRef(0);
   const messages =

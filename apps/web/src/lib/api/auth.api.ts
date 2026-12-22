@@ -52,6 +52,30 @@ export const authApi = {
     return apiClient<void>("/auth/phone/verify", { method: "POST", body: JSON.stringify({ phone, code }) });
   },
 
+  /** Sends a code to the NEW number (409 if it belongs to another account). */
+  requestPhoneChangeOtp(newPhone: string): Promise<void> {
+    return apiClient<void>("/auth/phone/change/otp", { method: "POST", body: JSON.stringify({ newPhone }) });
+  },
+
+  /** Changes the number after code + current password; the server signs out other sessions. */
+  verifyPhoneChange(newPhone: string, code: string, password: string): Promise<void> {
+    return apiClient<void>("/auth/phone/change/verify", { method: "POST", body: JSON.stringify({ newPhone, code, password }) });
+  },
+
+  /** Emails a code to the new address; the account email changes only after verifyEmail. */
+  requestEmailChange(email: string): Promise<ApiUser> {
+    return apiClient<ApiUser>("/auth/me", { method: "PATCH", body: JSON.stringify({ email }) });
+  },
+
+  verifyEmail(code: string): Promise<ApiUser> {
+    return apiClient<ApiUser>("/auth/email/verify", { method: "POST", body: JSON.stringify({ code }) });
+  },
+
+  /** Sets the profile photo from an AVATAR upload key. */
+  setAvatar(key: string): Promise<{ avatarUrl: string | null }> {
+    return apiClient<{ avatarUrl: string | null }>("/auth/me/avatar", { method: "PATCH", body: JSON.stringify({ key }) });
+  },
+
   forgotPassword(phone: string): Promise<void> {
     return apiClient<void>("/auth/password/forgot", { method: "POST", body: JSON.stringify({ phone }) });
   },

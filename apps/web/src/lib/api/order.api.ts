@@ -46,11 +46,14 @@ export interface OrderQuoteRequestDto {
 
 export interface QuoteLineDto {
   catalogItemId?: string;
+  inquiryId?: string;
   name: string;
   quantity: number;
+  /** Item price plus selected option deltas, per unit. */
   unitPriceKobo: number;
-  totalKobo: number;
-  options?: string[];
+  totalPriceKobo: number;
+  options?: Array<{ id: string; name: string; priceDeltaKobo: number }>;
+  isEstimate?: boolean;
 }
 
 export interface OrderQuoteResponseDto {
@@ -58,6 +61,7 @@ export interface OrderQuoteResponseDto {
   expiresAt: string;
   lines: QuoteLineDto[];
   subtotalKobo: number;
+  packagingFeeKobo?: number;
   deliveryFeeKobo: number;
   serviceFeeKobo: number;
   urgencyFeeKobo: number;
@@ -117,6 +121,7 @@ export interface BackendOrderDto {
     status?: string;
     eta?: string;
     rating?: number;
+    avatarUrl?: string | null;
   };
   pickupPin?: string;
   deliveryPin?: string;
@@ -265,7 +270,7 @@ export function mapBackendOrderToDemoOrder(bo: BackendOrderDto): import("@/lib/b
       ? {
           id: bo.runner.id,
           name: bo.runner.name,
-          avatar: "",
+          avatar: bo.runner.avatarUrl ?? "",
           phone: bo.runner.phone ?? "",
           rating: bo.runner.rating ?? 0,
           verified: true,

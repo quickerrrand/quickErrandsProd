@@ -178,12 +178,20 @@ const rc = (...pairs: [string, string][]): ReasonOption[] => pairs.map(([value, 
 
 /** Reason-code enums per action type; values are sent to the server as `reasonCode`. */
 export const REASON_CODES = {
-  approve: rc(["DOCUMENTS_VERIFIED", "Documents verified"], ["COMPLIANCE_CLEARED", "Compliance check cleared"]),
-  reject: rc(["DOCUMENTS_INVALID", "Documents invalid or unreadable"], ["INELIGIBLE", "Does not meet eligibility rules"], ["DUPLICATE", "Duplicate application"], ["OTHER", "Other"]),
-  suspend: rc(["POLICY_VIOLATION", "Policy violation"], ["SAFETY_CONCERN", "Safety concern"], ["FRAUD_SUSPECTED", "Suspected fraud"], ["COMPLIANCE_LAPSED", "Compliance lapsed"], ["OTHER", "Other"]),
-  reactivate: rc(["APPEAL_ACCEPTED", "Appeal accepted"], ["ISSUE_RESOLVED", "Issue resolved"], ["ERROR_CORRECTION", "Correcting an earlier error"]),
-  eligibility: rc(["TRAINING_COMPLETED", "Training / evidence verified"], ["ELIGIBILITY_REVOKED", "Eligibility revoked"], ["EVIDENCE_EXPIRED", "Evidence expired"]),
-  cancelOrder: rc(["BUYER_REQUEST", "Buyer request"], ["VENDOR_UNAVAILABLE", "Vendor unavailable"], ["NO_RUNNER", "No runner available"], ["FRAUD_SUSPECTED", "Suspected fraud"], ["SAFETY_CONCERN", "Safety concern"], ["OTHER", "Other"]),
+  // Values must be in the API's enums: ADMIN_REASON_CODES (admin.dto.ts) and ADMIN_CANCEL_REASON_CODES (order.dto.ts).
+  approve: rc(["VERIFICATION_PASSED", "Documents and compliance checks passed"], ["OTHER", "Other"]),
+  reject: rc(["DOCUMENTS_INVALID", "Documents invalid or unreadable"], ["VERIFICATION_FAILED", "Does not meet eligibility rules"], ["OTHER", "Other (e.g. duplicate application)"]),
+  suspend: rc(["POLICY_VIOLATION", "Policy violation"], ["SAFETY_CONCERN", "Safety concern"], ["FRAUD_SUSPECTED", "Suspected fraud"], ["CUSTOMER_COMPLAINTS", "Customer complaints"], ["OTHER", "Other (e.g. compliance lapsed)"]),
+  reactivate: rc(["REINSTATED_AFTER_REVIEW", "Appeal accepted or issue resolved"], ["USER_REQUEST", "Account holder request"], ["OTHER", "Correcting an earlier error"]),
+  eligibility: rc(["VERIFICATION_PASSED", "Training / evidence verified"], ["VERIFICATION_FAILED", "Eligibility revoked or evidence expired"], ["SAFETY_CONCERN", "Safety concern"]),
+  cancelOrder: rc(["BUYER_REQUEST", "Buyer request"], ["VENDOR_UNABLE", "Vendor unavailable"], ["NO_RUNNER_AVAILABLE", "No runner available"], ["FRAUD_SUSPECTED", "Suspected fraud"], ["SAFETY", "Safety concern"], ["OTHER", "Other"]),
   pricing: rc(["SCHEDULED_REVIEW", "Scheduled pricing review"], ["COST_CHANGE", "Operating cost change"], ["CORRECTION", "Correction"]),
   pricingApprove: rc(["REVIEWED_AND_APPROVED", "Reviewed and approved"]),
+  dispatch: rc(["NO_RUNNER_FOUND", "No runner found"], ["RUNNER_UNRESPONSIVE", "Runner unresponsive"], ["RUNNER_REQUEST", "Runner asked to be released"], ["SAFETY_CONCERN", "Safety concern"], ["OTHER", "Other"]),
+  reconcile: rc(["PROVIDER_CONFIRMED", "Confirmed with payment provider"], ["LEDGER_CORRECTED", "Ledger corrected"], ["DUPLICATE", "Duplicate item"], ["OTHER", "Other"]),
+  payoutHold: rc(["FRAUD_SUSPECTED", "Suspected fraud"], ["BANK_DETAILS_CHANGED", "Bank details recently changed"], ["DISPUTE_OPEN", "Open dispute"], ["OTHER", "Other"]),
+  payoutRelease: rc(["CHECKS_PASSED", "Checks passed"], ["ISSUE_RESOLVED", "Issue resolved"]),
+  payoutBatch: rc(["SCHEDULED_PAYOUT_RUN", "Scheduled payout run"], ["MANUAL_PAYOUT_RUN", "Manual payout run"]),
+  payoutBatchApprove: rc(["REVIEWED_AND_APPROVED", "Reviewed and approved"]),
+  dispute: rc(["EVIDENCE_SUBMITTED", "Evidence submitted"], ["REFUND_ACCEPTED", "Accepting the chargeback"], ["OTHER", "Other"]),
 } as const;

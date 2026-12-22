@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from "vitest";
 import {
   subscribeToRunnerAlerts,
+  subscribeToOrderChat,
+  subscribeToOrderTracking,
   emitRunnerLocation,
   getTrackingSocket,
   disconnectTrackingSocket,
@@ -114,5 +116,24 @@ describe("Tracking Socket - Runner Alerts", () => {
       heading: 90,
       speedMps: 4.5,
     });
+  });
+
+  it("delivers chat messages for one order and leaves the shared room only after the last subscriber", () => {
+    const socket = getTrackingSocket() as unknown as MockSocket;
+    socket.emit.mockClear();
+    const onMessage = vi.fn();
+    const unsubChat = subscribeToOrderChat("order-1", onMessage);
+    const unsubTracking = subscribeToOrderTracking("order-1", vi.fn());
+    expect(socket.emit).toHaveBeenCalledWith("join_order_tracking", { orderId: "order-1" });
+
+    socket.__trigger("chat:message", { id: "m1", orderId: "order-1", messageText: "hi" });
+    socket.__trigger("chat:message", { id: "m2", orderId: "order-2", messageText: "other order" });
+    expect(onMessage).toHaveBeenCalledTimes(1);
+    expect(onMessage).toHaveBeenCalledWith(expect.objectContaining({ id: "m1" }));
+
+    unsubChat();
+    expect(socket.emit).not.toHaveBeenCalledWith("leave_order_tracking", { orderId: "order-1" });
+    unsubTracking();
+    expect(socket.emit).toHaveBeenCalledWith("leave_order_tracking", { orderId: "order-1" });
   });
 });

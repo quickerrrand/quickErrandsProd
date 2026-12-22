@@ -9,6 +9,20 @@ vi.mock("@/components/layout/workspace-shell", () => ({
 }));
 vi.mock("@/lib/api/tracking-socket", () => ({ subscribeToRunnerAlerts: () => () => undefined, emitRunnerLocation: vi.fn() }));
 vi.mock("@/lib/notifications/alert-sound", () => ({ playDispatchAlertChime: vi.fn() }));
+vi.mock("@/lib/api/auth.api", () => ({
+  authApi: { getMe: vi.fn().mockResolvedValue({ id: "a1" }), setAvatar: vi.fn(), logout: vi.fn() },
+}));
+vi.mock("@/lib/api/uploads.api", () => ({ uploadsApi: { upload: vi.fn() } }));
+vi.mock("@/lib/api/payout.api", async (original) => ({
+  ...(await original<typeof import("@/lib/api/payout.api")>()),
+  payoutApi: {
+    listMyPayouts: vi.fn().mockResolvedValue({ data: [{ id: "p1", amountKobo: 90000, status: "HELD", scheduledFor: "2026-12-24T09:00:00Z" }], total: 1 }),
+    getMyPayoutAccount: vi.fn().mockResolvedValue(null),
+    listBanks: vi.fn().mockResolvedValue([{ name: "Zenith Bank", code: "057" }, { name: "Access Bank", code: "044" }]),
+    resolveAccountName: vi.fn().mockResolvedValue("AMINA YUSUF"),
+    setMyPayoutAccount: vi.fn(),
+  },
+}));
 vi.mock("@/lib/api/finance.api", () => ({ financeApi: { getRunnerLedger: vi.fn().mockResolvedValue({ currency: "NGN", balanceKobo: 150000, entries: [] }) } }));
 vi.mock("@/lib/api/runner.api", () => ({
   runnerApi: {
@@ -22,6 +36,9 @@ vi.mock("@/lib/api/runner.api", () => ({
   },
 }));
 
+import { authApi } from "@/lib/api/auth.api";
+import { payoutApi } from "@/lib/api/payout.api";
+import { uploadsApi } from "@/lib/api/uploads.api";
 import { runnerApi, type RunnerDispatchOfferDto } from "@/lib/api/runner.api";
 import { RunnerWorkspace } from "./runner-workspace";
 import { toOfferView } from "./runner-offers";
@@ -118,10 +135,43 @@ describe("runner workspace", () => {
     await waitFor(() => expect(screen.queryByText("Order #QE-1")).not.toBeInTheDocument());
   });
 
-  it("shows ledger earnings and keeps cash-out disabled", async () => {
+  it("shows ledger earnings and payouts, with no withdraw button while payouts are paused", async () => {
     render(createElement(RunnerWorkspace, { view: "wallet" }));
     expect(await screen.findByText("₦1,500")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Cash out" })).toBeDisabled();
-    expect(screen.getAllByText(/Payouts not available yet/).length).toBeGreaterThan(0);
+    expect(await screen.findByText("On hold")).toBeInTheDocument();
+    expect(screen.getByText("₦900")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /cash out|withdraw/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/Payouts are paused until launch approval/)).toBeInTheDocument();
+  });
+
+  it("shows the bank's account name before saving the payout account", async () => {
+    const user = userEvent.setup();
+    const saved = { bankCode: "057", bankName: "Zenith Bank", accountLast4: "6789", accountName: "AMINA YUSUF", changedAt: new Date().toISOString() };
+    vi.mocked(payoutApi.setMyPayoutAccount).mockResolvedValue(saved);
+    render(createElement(RunnerWorkspace, { view: "wallet" }));
+    await screen.findByRole("option", { name: "Zenith Bank" });
+    await user.selectOptions(screen.getByRole("combobox", { name: "Bank" }), "057");
+    await user.type(screen.getByRole("textbox", { name: /account number/i }), "0123456789");
+    await user.click(screen.getByRole("button", { name: "Check account" }));
+    expect(await screen.findByText("AMINA YUSUF")).toBeInTheDocument();
+    expect(payoutApi.setMyPayoutAccount).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Yes, save this account" }));
+    await waitFor(() => expect(payoutApi.setMyPayoutAccount).toHaveBeenCalledWith("057", "0123456789"));
+    expect(await screen.findByText(/48-hour hold after a change/)).toBeInTheDocument();
+  });
+
+  it("uploads a runner photo as an AVATAR and saves only its key", async () => {
+    const user = userEvent.setup({ applyAccept: false });
+    vi.mocked(uploadsApi.upload).mockResolvedValue("avatar/a1/xyz");
+    vi.mocked(authApi.setAvatar).mockResolvedValue({ avatarUrl: "https://cdn.example.test/avatar/a1/xyz" });
+    const { container } = render(createElement(RunnerWorkspace, { view: "profile" }));
+    await screen.findByRole("button", { name: "Add photo" });
+    const input = container.querySelector<HTMLInputElement>("#runner-avatar")!;
+    await user.upload(input, new File(["x"], "big.gif", { type: "image/gif" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/JPG, PNG or WebP/);
+    await user.upload(input, new File(["x"], "me.jpg", { type: "image/jpeg" }));
+    await waitFor(() => expect(authApi.setAvatar).toHaveBeenCalledWith("avatar/a1/xyz"));
+    expect(vi.mocked(uploadsApi.upload).mock.calls[0][1]).toBe("AVATAR");
+    expect(await screen.findByAltText(/Photo of/)).toHaveAttribute("src", "https://cdn.example.test/avatar/a1/xyz");
   });
 });

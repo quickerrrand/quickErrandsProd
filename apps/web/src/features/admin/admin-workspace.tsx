@@ -12,6 +12,8 @@ import { ServicesModule } from "./modules/services-module";
 import { PricingModule } from "./modules/pricing-module";
 import { SupportModule } from "./modules/support-module";
 import { AuditModule } from "./modules/audit-module";
+import { DispatchModule } from "./modules/dispatch-module";
+import { FinanceModule } from "./modules/finance-module";
 import { UnavailableModule } from "./components/not-available";
 import type { AdminView } from "./types";
 
@@ -25,9 +27,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
 }
 
 const unavailable: Partial<Record<AdminView, { title: string; description: string; actions: string[] }>> = {
-  dispatch: { title: "Dispatch", description: "Dispatch matching runs on the server.", actions: ["Reassign order", "Retry matching", "Dispatch engine config"] },
-  finance: { title: "Finance & payouts", description: "Refunds are issued by the server to the original payment method when an order is cancelled.", actions: ["Refund batch", "Reconcile refund", "Payout run"] },
-  wallets: { title: "Runner earnings ledgers", description: "Buyer credits and wallets are not offered. Runner earnings are ledger-backed on the server.", actions: ["Freeze wallet", "Unfreeze wallet", "Verify ledger"] },
+  wallets: { title: "Runner earnings ledgers", description: "Buyer credits and wallets are not offered. Runner and vendor balances are on Finance & payouts.", actions: ["Freeze wallet", "Unfreeze wallet", "Verify ledger"] },
   campuses: { title: "Campuses & zones", description: "Campus and zone activation require the documented approval gates.", actions: ["Toggle campus", "Toggle zone service"] },
   promotions: { title: "Promotions", description: "Promotions are not built yet.", actions: ["Create promotion", "Toggle promotion"] },
   analytics: { title: "Analytics", description: "See Overview for live platform totals.", actions: ["Export CSV"] },
@@ -57,6 +57,10 @@ export function AdminWorkspace({ view }: { view: AdminView }) {
       return <SupportModule />;
     case "audit":
       return <AuditModule />;
+    case "dispatch":
+      return <DispatchModule />;
+    case "finance":
+      return <FinanceModule />;
     default:
       return <OverviewModule />;
   }
