@@ -24,6 +24,49 @@ export enum RunnerStatus {
   REJECTED = "REJECTED",
 }
 
+/** Services a runner can be approved for (order service types map onto these; see eligibilityServiceFor). */
+export const RUNNER_SERVICES = ["FOOD_AND_DRINKS", "GROCERIES", "SEND_PACKAGE", "CUSTOM_ERRAND", "COOKING_GAS"] as const;
+export type RunnerService = (typeof RUNNER_SERVICES)[number];
+
+/** Order serviceType -> runner eligibility service. */
+export function eligibilityServiceFor(serviceType: string): RunnerService | null {
+  const map: Record<string, RunnerService> = {
+    FOOD_AND_DRINKS: "FOOD_AND_DRINKS",
+    GROCERIES_AND_SHOPS: "GROCERIES",
+    GROCERIES: "GROCERIES",
+    SEND_PACKAGE: "SEND_PACKAGE",
+    CUSTOM_ERRAND: "CUSTOM_ERRAND",
+    COOKING_GAS: "COOKING_GAS",
+    COOKING_GAS_REFILL: "COOKING_GAS",
+  };
+  return map[serviceType] ?? null;
+}
+
+/** Gas needs the explicit grant AND an unexpired approval; a NULL expiry (legacy grant) is not eligible. */
+export function hasCurrentGasEligibility(
+  runner: Pick<RunnerProfile, "isGasEligible" | "gasEligibilityExpiresAt" | "eligibleServices">,
+  now = new Date(),
+): boolean {
+  return (
+    runner.isGasEligible &&
+    (runner.eligibleServices ?? []).includes("COOKING_GAS") &&
+    !!runner.gasEligibilityExpiresAt &&
+    new Date(runner.gasEligibilityExpiresAt).getTime() > now.getTime()
+  );
+}
+
+/** Whether a runner may currently take a job of this order serviceType. */
+export function isRunnerEligibleFor(
+  runner: Pick<RunnerProfile, "isGasEligible" | "gasEligibilityExpiresAt" | "eligibleServices">,
+  serviceType: string,
+  now = new Date(),
+): boolean {
+  const service = eligibilityServiceFor(serviceType);
+  if (!service) return false;
+  if (service === "COOKING_GAS") return hasCurrentGasEligibility(runner, now);
+  return (runner.eligibleServices ?? []).includes(service);
+}
+
 @Entity("runner_profiles")
 export class RunnerProfile {
   @PrimaryGeneratedColumn("uuid")
@@ -48,10 +91,19 @@ export class RunnerProfile {
   isGasEligible!: boolean;
 
   @Column({ name: "gas_eligibility_approved_by", type: "uuid", nullable: true })
-  gasEligibilityApprovedBy?: string;
+  gasEligibilityApprovedBy?: string | null;
 
   @Column({ name: "gas_eligibility_approved_at", type: "timestamptz", nullable: true })
   gasEligibilityApprovedAt?: Date;
+
+  @Column({ name: "eligible_services", type: "text", array: true, default: () => "'{}'" })
+  eligibleServices!: string[];
+
+  @Column({ name: "gas_eligibility_expires_at", type: "timestamptz", nullable: true })
+  gasEligibilityExpiresAt?: Date | null;
+
+  @Column({ name: "gas_eligibility_evidence_key", type: "text", nullable: true })
+  gasEligibilityEvidenceKey?: string | null;
 
   @Column({ name: "student_id_url", type: "text" })
   studentIdUrl!: string;

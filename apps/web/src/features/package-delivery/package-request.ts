@@ -1,38 +1,9 @@
+import { ABU_LANDMARKS } from "@/lib/location/abu-landmarks";
+import type { CampusLandmark } from "@/lib/location/types";
+import { isNigerianMobile } from "@/lib/phone";
+
 export type PackageTiming = "asap" | "scheduled";
-export type RunnerAssignment = "automatic" | "chosen" | "open";
 export type TipChoice = "none" | "200" | "500" | "1000" | "custom";
-
-export interface PackageRunnerOption {
-  id: string;
-  name: string;
-  detail: string;
-  eligible: boolean;
-  available: boolean;
-}
-
-export const PACKAGE_RUNNERS = [
-  {
-    id: "sulaiman",
-    name: "Sulaiman A.",
-    detail: "Bike · 4.8",
-    eligible: true,
-    available: true,
-  },
-  {
-    id: "habib",
-    name: "Habib K.",
-    detail: "Bicycle · 4.7",
-    eligible: true,
-    available: true,
-  },
-  {
-    id: "daniel",
-    name: "Daniel O.",
-    detail: "Bike · currently busy",
-    eligible: true,
-    available: false,
-  },
-] as const satisfies readonly PackageRunnerOption[];
 
 export interface PackageRequestValues {
   packageType: string;
@@ -52,59 +23,33 @@ export interface PackageRequestValues {
   timing: PackageTiming;
   scheduleDate: string;
   scheduleTime: string;
-  assignment: RunnerAssignment;
-  preferredRunner: string;
+  scheduleEndTime: string;
   urgent: boolean;
   tipChoice: TipChoice;
   customTip: string;
   safetyAccepted: boolean;
 }
 
-export const DELIVERY_FEE_MINOR = 120_000;
-export const PLATFORM_FEE_MINOR = 15_000;
+/** Buyer tip cap in kobo (₦5,000); the server enforces its own cap. Prices themselves come only from the server quote. */
+export const MAX_TIP_KOBO = 500_000;
 
-const PRIORITY_FEE_BY_SIZE_MINOR: Record<string, number> = {
-  "Small · up to 2 kg": 30_000,
-  "Medium · 2–5 kg": 50_000,
-  "Large · 5–10 kg": 75_000,
-};
-
-export function calculatePriorityFeeMinor(sizeWeight: string) {
-  return PRIORITY_FEE_BY_SIZE_MINOR[sizeWeight] ?? 50_000;
+export function tipKobo(values: Pick<PackageRequestValues, "tipChoice" | "customTip">): number {
+  if (values.tipChoice === "none") return 0;
+  if (values.tipChoice !== "custom") return Number(values.tipChoice) * 100;
+  const naira = Number(values.customTip);
+  return Number.isFinite(naira) && naira > 0 ? Math.round(naira * 100) : 0;
 }
 
-export function calculatePackageFees(
-  values: Pick<
-    PackageRequestValues,
-    "urgent" | "tipChoice" | "customTip" | "sizeWeight"
-  >,
-) {
-  const customNaira = Number(values.customTip);
-  const tipMinor =
-    values.tipChoice === "custom"
-      ? Number.isFinite(customNaira) && customNaira > 0
-        ? Math.round(customNaira * 100)
-        : 0
-      : values.tipChoice === "none"
-        ? 0
-        : Number(values.tipChoice) * 100;
-  const priorityFeeMinor = values.urgent
-    ? calculatePriorityFeeMinor(values.sizeWeight)
-    : 0;
-  return {
-    deliveryFeeMinor: DELIVERY_FEE_MINOR,
-    platformFeeMinor: PLATFORM_FEE_MINOR,
-    priorityFeeMinor,
-    tipMinor,
-    totalMinor:
-      DELIVERY_FEE_MINOR + PLATFORM_FEE_MINOR + priorityFeeMinor + tipMinor,
-  };
+/** Resolves typed text to a known campus landmark; unknown text returns undefined so the UI asks the user to pick. */
+export function resolveLandmark(name: string): CampusLandmark | undefined {
+  const needle = name.trim().toLowerCase();
+  if (!needle) return undefined;
+  return ABU_LANDMARKS.find(
+    (landmark) => landmark.name.toLowerCase() === needle || landmark.aliases.some((alias) => alias.toLowerCase() === needle),
+  );
 }
 
-const validPhone = (value: string) => {
-  const digits = value.replace(/\D/g, "");
-  return digits.length >= 10 && digits.length <= 15;
-};
+const validPhone = isNigerianMobile;
 
 export function todayLagosDate(now = new Date()) {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -154,21 +99,28 @@ export function validatePackageRequest(
     !values.packageType ||
     !values.description.trim() ||
     !values.sizeWeight ||
-    !values.pickup.trim() ||
     !values.senderName.trim() ||
-    !values.recipientName.trim() ||
-    !values.dropoff.trim()
+    !values.recipientName.trim()
   ) {
     return "Complete all required package, contact and route details.";
   }
   if (!validPhone(values.senderPhone) || !validPhone(values.recipientPhone)) {
-    return "Enter valid sender and recipient phone numbers.";
+    return "Enter valid Nigerian sender and recipient phone numbers.";
+  }
+  if (!resolveLandmark(values.pickupLandmark)) {
+    return "Pick the pickup landmark from the campus list.";
+  }
+  if (!resolveLandmark(values.dropoffLandmark)) {
+    return "Pick the drop-off landmark from the campus list.";
   }
   if (
     values.timing === "scheduled" &&
-    (!values.scheduleDate || !values.scheduleTime)
+    (!values.scheduleDate || !values.scheduleTime || !values.scheduleEndTime)
   ) {
-    return "Choose both a date and time for the scheduled pickup.";
+    return "Choose a date and pickup window for the scheduled request.";
+  }
+  if (values.timing === "scheduled" && values.scheduleEndTime <= values.scheduleTime) {
+    return "The pickup window must end after it starts.";
   }
   if (values.timing === "scheduled") {
     const instant = scheduledInstant(values);
@@ -176,19 +128,14 @@ export function validatePackageRequest(
       return "Choose a valid future pickup date and time in WAT.";
     }
   }
-  if (values.assignment === "chosen") {
-    const runner = PACKAGE_RUNNERS.find(
-      (option) => option.id === values.preferredRunner,
-    );
-    if (!runner?.eligible || !runner.available) {
-      return "Choose an eligible available runner, or use another matching option.";
-    }
-  }
   if (
     values.tipChoice === "custom" &&
-    calculatePackageFees(values).tipMinor <= 0
+    tipKobo(values) <= 0
   ) {
     return "Enter a valid custom tip amount.";
+  }
+  if (tipKobo(values) > MAX_TIP_KOBO) {
+    return `Tips are capped at ₦${MAX_TIP_KOBO / 100}.`;
   }
   if (!values.safetyAccepted) {
     return "Confirm the prohibited-item and package safety requirements.";
@@ -202,9 +149,11 @@ export function packageSnapshotOptions(values: PackageRequestValues) {
     `Size / weight: ${values.sizeWeight}`,
     `Fragile: ${values.fragile ? "Yes" : "No"}`,
     values.photoName ? `Photo: ${values.photoName}` : "",
-    `Pickup: ${values.pickup}`,
-    `Sender: ${values.senderName} · ${values.senderPhone}`,
-    `Recipient: ${values.recipientName} · ${values.recipientPhone}`,
+    values.pickup ? `Pickup spot: ${values.pickup}` : "",
+    values.dropoff ? `Drop-off spot: ${values.dropoff}` : "",
+    // Phone numbers travel only in the dedicated recipient field, never in free-text descriptions.
+    `Sender: ${values.senderName}`,
+    `Recipient: ${values.recipientName}`,
     values.pickupLandmark ? `Pickup landmark: ${values.pickupLandmark}` : "",
     values.dropoffLandmark
       ? `Drop-off landmark: ${values.dropoffLandmark}`

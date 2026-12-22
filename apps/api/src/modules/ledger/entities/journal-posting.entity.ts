@@ -48,7 +48,7 @@ export class JournalPosting {
   @Column({ type: "varchar", length: 3, default: "NGN" })
   currency!: string;
 
-  @ManyToOne(() => JournalTransaction, (tx) => tx.postings, { onDelete: "CASCADE" })
+  @ManyToOne(() => JournalTransaction, (tx) => tx.postings, { onDelete: "RESTRICT" })
   @JoinColumn({ name: "transaction_id" })
   transaction!: JournalTransaction;
 

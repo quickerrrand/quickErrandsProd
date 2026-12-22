@@ -1,6 +1,8 @@
 import { AppDataSource } from "../data-source";
+import { assertSafeSeedTarget } from "./seed-guard";
 
 export async function seedCampuses() {
+  assertSafeSeedTarget();
   await AppDataSource.initialize();
 
   // 1. Seed ABU Samaru Campus

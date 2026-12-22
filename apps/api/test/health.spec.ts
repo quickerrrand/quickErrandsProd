@@ -34,11 +34,20 @@ describe("HealthController", () => {
   });
 
   it("should return healthy status with database and redis states", async () => {
-    const result = await controller.getHealth();
+    const res = { status: vi.fn() } as any;
+    const result = await controller.getHealth(res);
+    expect(res.status).not.toHaveBeenCalled();
     expect(result.status).toBe("ok");
     expect(result.services.database).toBe("healthy");
     expect(result.services.redis).toBe("healthy");
     expect(result.version).toBe("1.0.0");
     expect(service.checkHealth).toHaveBeenCalled();
+  });
+
+  it("answers 503 when a dependency is unhealthy", async () => {
+    (service.checkHealth as any).mockResolvedValueOnce({ status: "degraded", services: { database: "unhealthy", redis: "healthy" } });
+    const res = { status: vi.fn() } as any;
+    await controller.getHealth(res);
+    expect(res.status).toHaveBeenCalledWith(503);
   });
 });

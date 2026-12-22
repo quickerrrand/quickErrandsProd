@@ -1,6 +1,6 @@
 # Order, Payment, Dispatch, Scheduling, and Wallet Workflows
 
-**Status:** Proposed state and sequencing model; no application workflow is implemented. See [scope](../product/mvp-scope.md), [user flows](../product/user-flows.md), [database design](database-design.md), and [API design](api-design.md).
+**Status:** Target state and sequencing model; partly implemented in `apps/api` (see [STATUS.md](../STATUS.md) and [ADR-0006](../adr/ADR-0006-payment-capture-and-refunds.md) for the payment sequence the code uses). See [scope](../product/mvp-scope.md), [user flows](../product/user-flows.md), [database design](database-design.md), and [API design](api-design.md).
 
 ## State ownership
 
@@ -128,17 +128,17 @@ Task-based services are fundamentally distinct from vendor commerce and follow i
    - *Send Package:* Validates pickup/drop-off campus locations, package weight/size category, declared contents, and prohibited item declarations.
    - *Custom Errand:* Validates task instructions against permissible campus categories. Vague or high-risk requests trigger admin review.
 2. **Deterministic Fee Calculation:** Backend calculates server-controlled delivery fee, urgency surcharge, and platform fee. **Buyers cannot bid or negotiate fees.**
-3. **Runner Matching & Acceptance:** Dispatch matches eligible runners (automatic, preferred, or open request). The assigned runner must review and accept task terms before paid execution.
-4. **Confirmed-Stage Payment:** Payment is collected only after the task parameters and runner assignment are established.
+3. **Payment first (current code):** Buyer pays the server-quoted total; payment is captured on verification. Buyer-declared item costs for errands are labelled estimates and capped (cap pending owner decision).
+4. **Runner Matching & Acceptance:** Dispatch starts after verified payment. If no runner accepts within the dispatch window, the order is cancelled and refunded to the original payment method. See [ADR-0006](../adr/ADR-0006-payment-capture-and-refunds.md).
 5. **No Blind Purchases:** Runners never pay out of pocket for errand purchases. Any required item purchases must use an approved vendor quote with prior buyer payment.
 6. **Secure Completion:** Handover requires recipient PIN verification or verified photo handover proof.
 
 ---
 
-### 5. Cooking Gas & Pharmacy Regulatory Gates
+### 5. Cooking Gas Regulatory Gate (Pharmacy out of scope)
 
-- **Cooking Gas Refill:** Remains strictly gated. Runner signup interest is not qualification. Transport requires verified certification, container safety inspection, and audited station weigh-in records. Ordering remains disabled until operational compliance gates are signed off.
-- **Pharmacy & Wellness:** Regulated medications remain disabled. Only approved over-the-counter (OTC) personal care and first aid items are orderable from verified campus pharmacies.
+- **Cooking Gas Refill:** Remains strictly gated (server-side `ENABLE_GAS_SERVICE`, default off). Dispatch only to runners whose per-service gas eligibility is approved, evidenced and unexpired. Runner signup interest is not qualification. Transport requires verified certification, container safety inspection, and audited station weigh-in records. Ordering remains disabled until operational compliance gates are signed off.
+- **Pharmacy:** Out of scope. Not offered, including OTC items, pending PCN/NAFDAC counsel review. Order creation rejects it server-side.
 
 ---
 
@@ -155,16 +155,16 @@ Task-based services are fundamentally distinct from vendor commerce and follow i
 
 ### 7. Financial Allocation & Double-Entry Ledger Mapping
 
-Every successful payment initiates an atomic, balanced double-entry journal entry with distinct economic allocations:
+Fees come from the active, versioned pricing policy stored in the database (`pricing_policies`; drafts need a second admin to approve and apply only to future quotes). **Seed values, pending owner approval:** delivery ₦500 base for the first 2 km, then ₦100 per 500 m; service fee 5% of subtotal clamped to ₦100–₦500; vendor commission 10% of subtotal; platform share 15% of the delivery fee; VAT 7.5% (taxable base pending accountant confirmation). Worked example: [business model](../product/business-model.md).
 
-$$\text{Buyer Paid Total} = \text{Vendor Subtotal} + \text{Platform Service Fee} + \text{Delivery Fee} + \text{Runner Tip}$$
+$$\text{Buyer Paid Total} = \text{Vendor Subtotal} + \text{Service Fee} + \text{Delivery Fee} + \text{VAT} + \text{Runner Tip}$$
 
-1. **Vendor Proceeds:** Product sales minus platform commission (`subtotal_kobo - vendor_commission_kobo`). Held in Vendor Payable liability account until scheduled settlement.
-2. **Runner Earnings:** Base delivery fee + distance/weight bonus. Held in Runner Payable liability account until requested cash-out.
-3. **Runner Tip:** 100% of the buyer-allocated tip is credited directly to the runner's earnings obligation.
-4. **Platform Revenue:** Platform service fees + vendor commissions minus payment processing overhead.
-5. **Runner Withdrawal Fee:** Admin-configured cash-out fee is deducted from the runner's payout request at withdrawal time, not from gross delivery earnings.
-6. **Decoupled Payouts:** Vendor split settlements and runner bank payouts are independent processes. System obligations represent internal liabilities and do not constitute external bank settlement until confirmed by bank rails.
+1. **Vendor Proceeds:** subtotal minus vendor commission. Held in Vendor Payable until settlement (settlement not built).
+2. **Runner Earnings:** delivery fee minus platform delivery share. Recognised into Runner Payable **at delivery** (not at capture). Payouts are not built — pending [ADR-0007](../adr/ADR-0007-runner-payouts.md).
+3. **Runner Tip:** 100% of the tip goes to the runner's earnings obligation.
+4. **Platform Revenue:** service fee + vendor commission + platform delivery share, minus payment processing cost.
+5. **Payout fees:** none defined — pending ADR-0007.
+6. **Decoupled Payouts:** Vendor settlements and runner payouts are independent processes. Ledger obligations are not bank settlement until confirmed by the provider/bank.
 5. Buyer approves the final quote and payment arrangement. If price depends on measured refill, use a provider-confirmed quote/max authorization with an explicit capture/refund rule; do not silently capture more than approved.
 6. Track chain of custody: cylinder ID/description and condition, collection proof, station handoff, station inspection and rejection reason if any, actual fill weight and receipt, return handover, and buyer receipt confirmation.
 7. Gas delivery assignment is filtered by separately approved gas eligibility; never broadcast to the ordinary runner pool. If no approved transport is available, do not proceed. Stop-work/escalation is required for leaks, unsafe cylinders, mismatches, incident, or unauthorized route.

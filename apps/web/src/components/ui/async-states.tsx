@@ -39,17 +39,23 @@ export function EmptyState({
     </div>
   );
 }
-export function ErrorState({ retry }: { retry?: () => void }) {
+export function ErrorState({
+  retry,
+  title = "We couldn’t load this page",
+  message = "Check your connection and try again.",
+}: {
+  retry?: () => void;
+  title?: string;
+  message?: string;
+}) {
   return (
     <div
       className="mx-auto grid max-w-md justify-items-center gap-3 rounded-card border border-border bg-surface p-8 text-center"
       role="alert"
     >
       <AlertCircle className="text-danger" aria-hidden="true" />
-      <h2 className="font-medium">We couldn’t load this page</h2>
-      <p className="text-sm text-text-muted">
-        Check your connection and try again.
-      </p>
+      <h2 className="font-medium">{title}</h2>
+      <p className="text-sm text-text-muted">{message}</p>
       {retry && <Button onClick={retry}>Try again</Button>}
     </div>
   );

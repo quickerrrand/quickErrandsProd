@@ -4,6 +4,9 @@ import {
   IsBoolean,
   IsNotEmpty,
   IsNumber,
+  IsInt,
+  IsIn,
+  MaxLength,
   IsOptional,
   IsString,
   ArrayMaxSize,
@@ -16,6 +19,17 @@ import {
 import { Type } from "class-transformer";
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
 import { VendorCategory } from "../entities/vendor.entity";
+
+export class VendorDocumentDto {
+  @ApiProperty({ enum: ["CAC", "NAFDAC", "FOOD_PERMIT"] })
+  @IsIn(["CAC", "NAFDAC", "FOOD_PERMIT"])
+  type!: "CAC" | "NAFDAC" | "FOOD_PERMIT";
+
+  @ApiProperty({ example: "VENDOR_DOCUMENT/<accountId>/<uuid>.pdf", description: "Key from POST /uploads/presign (VENDOR_DOCUMENT)" })
+  @IsString()
+  @MaxLength(512)
+  key!: string;
+}
 
 export class CreateVendorDto {
   @ApiProperty({ example: "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7d01" })
@@ -67,7 +81,22 @@ export class CreateVendorDto {
 
   @ApiPropertyOptional({ example: false })
   @IsOptional()
+  @IsBoolean()
   autoAcceptOrders?: boolean;
+
+  @ApiPropertyOptional({ type: [VendorDocumentDto] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(10)
+  @ValidateNested({ each: true })
+  @Type(() => VendorDocumentDto)
+  documents?: VendorDocumentDto[];
+
+  @ApiProperty({ example: "2026-12-01", description: "Vendor terms version accepted by the applicant" })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(32)
+  acceptedTermsVersion!: string;
 }
 
 export class UpdateVendorDto {
@@ -113,11 +142,43 @@ export class UpdateVendorDto {
 
   @ApiPropertyOptional({ example: true })
   @IsOptional()
+  @IsBoolean()
   isOpen?: boolean;
 
   @ApiPropertyOptional({ example: true })
   @IsOptional()
+  @IsBoolean()
   autoAcceptOrders?: boolean;
+
+  @ApiPropertyOptional({ example: 10000, description: "Packaging fee per order in kobo (max ₦2,000)" })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(200000)
+  packagingFeeKobo?: number;
+}
+
+export class ChangeBankAccountDto {
+  @ApiProperty({ example: "058", description: "CBN bank code" })
+  @IsString()
+  @Matches(/^\d{3,6}$/)
+  bankCode!: string;
+
+  @ApiProperty({ example: "0123456789", description: "10-digit NUBAN; only the last 4 digits are stored" })
+  @IsString()
+  @Matches(/^\d{10}$/)
+  accountNumber!: string;
+
+  @ApiPropertyOptional({ description: "Ignored: the account holder name is taken from the bank via Paystack resolve" })
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  accountName?: string;
+
+  @ApiProperty({ description: "Current account password (re-authentication)" })
+  @IsString()
+  @IsNotEmpty()
+  password!: string;
 }
 
 export class VendorHoursItemDto {

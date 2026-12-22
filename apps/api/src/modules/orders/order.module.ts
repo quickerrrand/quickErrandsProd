@@ -4,30 +4,28 @@ import { Order } from "./entities/order.entity";
 import { OrderLineSnapshot } from "./entities/order-line-snapshot.entity";
 import { PaymentIntent } from "./entities/payment-intent.entity";
 import { InventoryReservation } from "./entities/inventory-reservation.entity";
-import { Vendor } from "../vendors/entities/vendor.entity";
-import { CatalogItem } from "../catalog/entities/catalog-item.entity";
-import { Campus } from "../campus/entities/campus.entity";
+import { OrderQuote } from "./entities/order-quote.entity";
+import { PricingPolicy } from "./entities/pricing-policy.entity";
 import { OrderService } from "./order.service";
 import { PricingService } from "./pricing.service";
-import { OrderController, VendorOrderController } from "./order.controller";
+import {
+  AdminOrderController,
+  OrderController,
+  ServiceAvailabilityController,
+  VendorOrderController,
+} from "./order.controller";
 import { VendorModule } from "../vendors/vendor.module";
 import { DispatchModule } from "../dispatch/dispatch.module";
+import { PaymentsModule } from "../payments/payments.module";
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([
-      Order,
-      OrderLineSnapshot,
-      PaymentIntent,
-      InventoryReservation,
-      Vendor,
-      CatalogItem,
-      Campus,
-    ]),
+    TypeOrmModule.forFeature([Order, OrderLineSnapshot, PaymentIntent, InventoryReservation, OrderQuote, PricingPolicy]),
     VendorModule,
     forwardRef(() => DispatchModule),
+    forwardRef(() => PaymentsModule),
   ],
-  controllers: [OrderController, VendorOrderController],
+  controllers: [OrderController, VendorOrderController, ServiceAvailabilityController, AdminOrderController],
   providers: [OrderService, PricingService],
   exports: [OrderService, PricingService],
 })

@@ -16,6 +16,13 @@ export enum VendorCategory {
   COOKING_GAS = "COOKING_GAS",
 }
 
+export enum VendorStatus {
+  PENDING = "PENDING",
+  APPROVED = "APPROVED",
+  REJECTED = "REJECTED",
+  SUSPENDED = "SUSPENDED",
+}
+
 @Entity("vendors")
 export class Vendor {
   @PrimaryGeneratedColumn("uuid")
@@ -58,14 +65,40 @@ export class Vendor {
   @Column({ type: "varchar", length: 32 })
   phone!: string;
 
+  /** Kept in sync with status: isVerified === (status === APPROVED). */
   @Column({ name: "is_verified", type: "boolean", default: false })
   isVerified!: boolean;
 
-  @Column({ name: "is_open", type: "boolean", default: true })
+  /** Only APPROVED vendors can sell. New vendors start PENDING. */
+  @Column({ type: "varchar", length: 16, default: VendorStatus.PENDING })
+  status!: VendorStatus;
+
+  /** Manual "accepting orders" toggle; real availability also requires opening hours (Africa/Lagos). */
+  @Column({ name: "is_open", type: "boolean", default: false })
   isOpen!: boolean;
+
+  @Column({ name: "packaging_fee_kobo", type: "bigint", default: 0, transformer: { to: (v: number) => v, from: (v: string | number) => Number(v) } })
+  packagingFeeKobo!: number;
+
+  @Column({ name: "bank_code", type: "varchar", length: 16, nullable: true })
+  bankCode?: string | null;
+
+  @Column({ name: "bank_account_last4", type: "varchar", length: 4, nullable: true })
+  bankAccountLast4?: string | null;
+
+  /** Payouts are held for 48h after a bank-account change (see isPayoutHeld). */
+  @Column({ name: "bank_account_changed_at", type: "timestamptz", nullable: true })
+  bankAccountChangedAt?: Date | null;
 
   @Column({ name: "auto_accept_orders", type: "boolean", default: false })
   autoAcceptOrders!: boolean;
+
+  /** Private compliance uploads (CAC / NAFDAC / food permit) reviewed before approval. */
+  @Column({ type: "jsonb", default: () => "'[]'" })
+  documents!: Array<{ type: "CAC" | "NAFDAC" | "FOOD_PERMIT"; key: string }>;
+
+  @Column({ name: "accepted_terms_version", type: "varchar", length: 32, nullable: true })
+  acceptedTermsVersion?: string | null;
 
   @OneToMany(() => VendorHours, (hours) => hours.vendor, { cascade: true })
   hours!: VendorHours[];

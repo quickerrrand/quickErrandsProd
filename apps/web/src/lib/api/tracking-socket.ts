@@ -1,6 +1,6 @@
 import { io, Socket } from "socket.io-client";
-import type { Coordinates } from "../location/types";
 import { getStoredToken } from "./api-client";
+import type { BackendChatMessageDto } from "./chat.api";
 
 export interface RunnerPositionUpdate {
   orderId: string;
@@ -31,6 +31,26 @@ export interface IncomingRunnerOfferAlert {
 }
 
 let socketInstance: Socket | null = null;
+// Tracking and chat can share one order room; leave it only when the last subscriber goes.
+const orderRoomRefs = new Map<string, number>();
+
+function joinOrderRoom(socket: Socket, orderId: string): void {
+  socket.emit("join_order_tracking", { orderId });
+}
+
+function retainOrderRoom(orderId: string): void {
+  orderRoomRefs.set(orderId, (orderRoomRefs.get(orderId) ?? 0) + 1);
+}
+
+function releaseOrderRoom(socket: Socket, orderId: string): void {
+  const left = (orderRoomRefs.get(orderId) ?? 1) - 1;
+  if (left > 0) {
+    orderRoomRefs.set(orderId, left);
+    return;
+  }
+  orderRoomRefs.delete(orderId);
+  socket.emit("leave_order_tracking", { orderId });
+}
 
 function resolveSocketUrl(): string {
   if (typeof window === "undefined") return "http://localhost:4000/tracking";
@@ -100,12 +120,14 @@ export function subscribeToOrderTracking(
 
   const handleConnect = () => {
     onConnectionChange?.(true);
-    socket.emit("join_order_tracking", { orderId });
+    joinOrderRoom(socket, orderId);
   };
 
   const handleDisconnect = () => {
     onConnectionChange?.(false);
   };
+
+  retainOrderRoom(orderId);
 
   const handlePosition = (data: RunnerPositionUpdate) => {
     if (data.orderId === orderId) {
@@ -131,11 +153,49 @@ export function subscribeToOrderTracking(
   }
 
   return () => {
-    socket.emit("leave_order_tracking", { orderId });
+    releaseOrderRoom(socket, orderId);
     socket.off("connect", handleConnect);
     socket.off("disconnect", handleDisconnect);
     socket.off("live_runner_position", handlePosition);
     socket.off("order_status_update", handleStatus);
+  };
+}
+
+/**
+ * Subscribes to `chat:message` events for one order (same DTO as the REST message list).
+ * REST stays the write path; this only delivers new messages live.
+ */
+export function subscribeToOrderChat(
+  orderId: string,
+  onMessage: (message: BackendChatMessageDto) => void,
+  onConnectionChange?: (connected: boolean) => void,
+): () => void {
+  const socket = prepareAuthenticatedSocket();
+  if (!socket) {
+    onConnectionChange?.(false);
+    return () => undefined;
+  }
+  const handleConnect = () => {
+    onConnectionChange?.(true);
+    joinOrderRoom(socket, orderId);
+  };
+  const handleDisconnect = () => onConnectionChange?.(false);
+  const handleMessage = (data: BackendChatMessageDto) => {
+    if (data?.orderId === orderId && data.id) onMessage(data);
+  };
+
+  retainOrderRoom(orderId);
+  socket.on("connect", handleConnect);
+  socket.on("disconnect", handleDisconnect);
+  socket.on("chat:message", handleMessage);
+  if (socket.connected) handleConnect();
+  else socket.connect();
+
+  return () => {
+    releaseOrderRoom(socket, orderId);
+    socket.off("connect", handleConnect);
+    socket.off("disconnect", handleDisconnect);
+    socket.off("chat:message", handleMessage);
   };
 }
 
@@ -213,5 +273,6 @@ export function disconnectTrackingSocket(): void {
   if (socketInstance) {
     socketInstance.disconnect();
     socketInstance = null;
+    orderRoomRefs.clear();
   }
 }

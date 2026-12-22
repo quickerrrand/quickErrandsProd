@@ -47,7 +47,7 @@ describe("imageKitApi", () => {
     global.fetch = vi.fn().mockResolvedValue({
       ok: true,
       json: async () => mockUploadResponse,
-    } as any);
+    } as unknown as Response);
 
     const blob = new Blob(["test image content"], { type: "image/jpeg" });
     const result = await imageKitApi.upload(blob, {

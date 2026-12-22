@@ -41,6 +41,8 @@ describe("Campus & Saved Locations E2E", () => {
         phone: `+23481${Math.floor(10000000 + Math.random() * 90000000)}`,
         password: "CampusTesterPassword123!",
         fullName: "Usman Danfodio",
+        acceptedTermsVersion: "2026-01",
+        dateOfBirth: "2000-01-01",
       });
 
     accessToken = authRes.body.accessToken;

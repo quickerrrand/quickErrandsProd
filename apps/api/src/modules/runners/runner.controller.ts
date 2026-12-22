@@ -10,7 +10,7 @@ import {
 } from "@nestjs/common";
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from "@nestjs/swagger";
 import { RunnerService } from "./runner.service";
-import { RunnerProfile, RunnerStatus } from "./entities/runner-profile.entity";
+import { RunnerProfile } from "./entities/runner-profile.entity";
 import {
   OnboardRunnerDto,
   UpdateRunnerLocationDto,
@@ -32,13 +32,13 @@ export class RunnerController {
   async onboard(
     @CurrentUser("id") accountId: string,
     @Body() dto: OnboardRunnerDto,
-  ): Promise<Omit<RunnerProfile, "studentIdUrl" | "nationalIdUrl">> {
+  ): Promise<Omit<RunnerProfile, "studentIdUrl" | "nationalIdUrl" | "gasEligibilityEvidenceKey" | "account">> {
     return this.publicProfile(await this.runnerService.onboardRunner(accountId, dto));
   }
 
   @Get("me/profile")
   @ApiOperation({ summary: "Get current authenticated runner profile and presence status" })
-  async getProfile(@CurrentUser("id") accountId: string): Promise<Omit<RunnerProfile, "studentIdUrl" | "nationalIdUrl">> {
+  async getProfile(@CurrentUser("id") accountId: string): Promise<Omit<RunnerProfile, "studentIdUrl" | "nationalIdUrl" | "gasEligibilityEvidenceKey" | "account">> {
     return this.publicProfile(await this.runnerService.getProfile(accountId));
   }
 
@@ -62,8 +62,14 @@ export class RunnerController {
     return { success: true };
   }
 
-  private publicProfile(runner: RunnerProfile): Omit<RunnerProfile, "studentIdUrl" | "nationalIdUrl"> {
-    const { studentIdUrl: _studentIdUrl, nationalIdUrl: _nationalIdUrl, ...publicRunner } = runner;
+  private publicProfile(runner: RunnerProfile): Omit<RunnerProfile, "studentIdUrl" | "nationalIdUrl" | "gasEligibilityEvidenceKey" | "account"> {
+    const {
+      studentIdUrl: _studentIdUrl,
+      nationalIdUrl: _nationalIdUrl,
+      gasEligibilityEvidenceKey: _gasEvidence,
+      account: _account,
+      ...publicRunner
+    } = runner;
     return publicRunner;
   }
 }

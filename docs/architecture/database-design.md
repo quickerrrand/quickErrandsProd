@@ -1,6 +1,6 @@
 # Physical PostgreSQL 16 + PostGIS 3 Database Design
 
-**Status:** Approved physical database architecture. This document defines the authoritative schema specifications, relational constraints, PostGIS spatial data types, indexes, audit logging, and payment-deferred transaction models for the QuickErrand backend.
+**Status:** Target database design. The TypeORM migrations in `apps/api/src/database/migrations` are the source of truth for the actual schema. This document defines the authoritative schema specifications, relational constraints, PostGIS spatial data types, indexes, audit logging, and payment-deferred transaction models for the QuickErrand backend.
 
 ## Design principles
 
@@ -10,7 +10,7 @@
 - PostGIS spatial coordinates use WGS84 (`SRID 4326`). Spatial operations use `geometry(Point, 4326)` and `geometry(Polygon, 4326)`.
 - Timestamps are stored as UTC instants (`TIMESTAMPTZ`). Scheduled delivery windows retain the named `Africa/Lagos` timezone representation.
 - Concurrency and single-winner assignment are enforced at the database layer via partial unique indexes and row-level locks (`SELECT ... FOR UPDATE`), not just in application memory.
-- Payment tables (`payment_intents`, `payments`, `pricing_snapshots`) are fully defined in the schema to ensure payment-readiness, while live PSP execution is deferred in favor of a test-simulation provider.
+- Payment tables (`payment_intents`, `payments`, `pricing_snapshots`) are defined in the schema; a Paystack adapter exists (untested in production) and a test-only simulation is gated by `ENABLE_PAYMENT_SIMULATION`.
 
 ## Logical entity map
 
@@ -108,7 +108,7 @@ CREATE INDEX idx_account_roles_account ON account_roles(account_id);
 ### 2. Campus & Geofencing (PostGIS Spatial Engine)
 
 ```sql
--- Campuses (e.g., ABU Samaru, ABU Kongo)
+-- Campuses (pilot: ABU Samaru; Kongo roadmap only)
 CREATE TABLE campuses (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name VARCHAR(128) NOT NULL,
@@ -231,6 +231,8 @@ CREATE TABLE runner_profiles (
     is_gas_eligible BOOLEAN NOT NULL DEFAULT FALSE, -- GATED CAPABILITY (Never auto-granted)
     gas_eligibility_approved_by UUID REFERENCES accounts(id),
     gas_eligibility_approved_at TIMESTAMPTZ,
+    -- Implemented as: eligible_services TEXT[], gas_eligibility_expires_at, gas_eligibility_evidence_key, gas_eligibility_approved_by.
+    -- Gas is eligible only while is_gas_eligible AND gas_eligibility_expires_at > NOW().
     student_id_url TEXT NOT NULL, -- Private Cloudflare R2 bucket reference
     national_id_url TEXT,         -- Private Cloudflare R2 bucket reference
     status VARCHAR(32) NOT NULL DEFAULT 'PENDING_REVIEW',

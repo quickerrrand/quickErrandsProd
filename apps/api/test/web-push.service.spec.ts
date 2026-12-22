@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { ConfigService } from "@nestjs/config";
-import { WebPushService } from "../src/modules/notifications/services/web-push.service";
+import { WebPushService, isAllowedPushEndpoint } from "../src/modules/notifications/services/web-push.service";
 
 describe("WebPushService", () => {
   let service: WebPushService;
@@ -55,6 +55,30 @@ describe("WebPushService", () => {
 
       expect(result.success).toBe(false);
       expect(result.error).toBe("Invalid subscription keys");
+    });
+
+
+    it("refuses endpoints that are not known push services", async () => {
+      const result = await service.sendNotification(
+        { endpoint: "https://169.254.169.254/internal", p256dhKey: "k", authSecret: "a" },
+        { title: "t", body: "b" },
+      );
+      expect(result.success).toBe(false);
+      expect(result.expired).toBe(true);
+    });
+  });
+
+  describe("isAllowedPushEndpoint", () => {
+    it("accepts only https URLs on the browser push hosts", () => {
+      expect(isAllowedPushEndpoint("https://fcm.googleapis.com/fcm/send/abc")).toBe(true);
+      expect(isAllowedPushEndpoint("https://updates.push.services.mozilla.com/wpush/v2/abc")).toBe(true);
+      expect(isAllowedPushEndpoint("https://wns2-par02p.notify.windows.com/w/?token=abc")).toBe(true);
+      expect(isAllowedPushEndpoint("https://web.push.apple.com/abc")).toBe(true);
+      expect(isAllowedPushEndpoint("http://fcm.googleapis.com/fcm/send/abc")).toBe(false);
+      expect(isAllowedPushEndpoint("https://fcm.googleapis.com.evil.com/x")).toBe(false);
+      expect(isAllowedPushEndpoint("https://notify.windows.com.evil.com/x")).toBe(false);
+      expect(isAllowedPushEndpoint("https://fcm.googleapis.com:8443/x")).toBe(false);
+      expect(isAllowedPushEndpoint("not a url")).toBe(false);
     });
   });
 });

@@ -4,8 +4,10 @@ import { initialBuyerDemoState } from "@/lib/buyer/fixtures";
 import { buyerDemoReducer } from "@/lib/buyer/reducer";
 import type { DemoOrder } from "@/lib/buyer/types";
 import {
-  calculatePackageFees,
+  MAX_TIP_KOBO,
   packageSnapshotOptions,
+  resolveLandmark,
+  tipKobo,
   validatePackageRequest,
   type PackageRequestValues,
 } from "./package-request";
@@ -16,20 +18,19 @@ const validValues: PackageRequestValues = {
   sizeWeight: "Small · up to 2 kg",
   photoName: "notes.jpg",
   fragile: true,
-  pickup: "Suleiman Hall, ABU Samaru",
+  pickup: "Room B12",
   senderName: "Amina Yusuf",
   senderPhone: "+234 803 123 4567",
   recipientName: "Tunde Bello",
   recipientPhone: "0803 555 0199",
-  dropoff: "Faculty of Science, Main Campus",
-  pickupLandmark: "Near the main gate",
-  dropoffLandmark: "Beside Science Library",
+  dropoff: "Lab 3",
+  pickupLandmark: "Suleiman Hall",
+  dropoffLandmark: "Faculty of Science",
   instructions: "Call the recipient at the faculty gate",
   timing: "asap",
   scheduleDate: "",
   scheduleTime: "",
-  assignment: "automatic",
-  preferredRunner: "",
+  scheduleEndTime: "",
   urgent: false,
   tipChoice: "none",
   customTip: "",
@@ -37,139 +38,41 @@ const validValues: PackageRequestValues = {
 };
 
 describe("package request rules", () => {
-  it("calculates platform-defined fees, priority and every tip mode", () => {
-    expect(calculatePackageFees(validValues)).toEqual({
-      deliveryFeeMinor: 120_000,
-      platformFeeMinor: 15_000,
-      priorityFeeMinor: 0,
-      tipMinor: 0,
-      totalMinor: 135_000,
-    });
-    expect(
-      calculatePackageFees({
-        urgent: true,
-        tipChoice: "500",
-        customTip: "",
-        sizeWeight: "Small · up to 2 kg",
-      }),
-    ).toMatchObject({
-      priorityFeeMinor: 30_000,
-      tipMinor: 50_000,
-      totalMinor: 215_000,
-    });
-    expect(
-      calculatePackageFees({
-        urgent: true,
-        tipChoice: "none",
-        customTip: "",
-        sizeWeight: "Large · 5–10 kg",
-      }),
-    ).toMatchObject({ priorityFeeMinor: 75_000, totalMinor: 210_000 });
-    expect(
-      calculatePackageFees({
-        urgent: false,
-        tipChoice: "custom",
-        customTip: "725.50",
-        sizeWeight: "Medium · 2–5 kg",
-      }),
-    ).toMatchObject({ tipMinor: 72_550, totalMinor: 207_550 });
+  it("computes only the tip on the client, capped", () => {
+    expect(tipKobo({ tipChoice: "500", customTip: "" })).toBe(50_000);
+    expect(tipKobo({ tipChoice: "custom", customTip: "725.50" })).toBe(72_550);
+    expect(validatePackageRequest({ ...validValues, tipChoice: "custom", customTip: String(MAX_TIP_KOBO / 100 + 1) })).toMatch(/capped/i);
   });
 
-  it("validates contacts, conditional scheduling, chosen runners, tips and safety", () => {
+  it("validates contacts, landmarks, scheduling, tips and safety", () => {
     expect(validatePackageRequest(validValues)).toBeNull();
+    expect(validatePackageRequest({ ...validValues, recipientPhone: "123" })).toMatch(/phone numbers/i);
+    expect(validatePackageRequest({ ...validValues, pickupLandmark: "behind the big tree" })).toMatch(/pickup landmark/i);
     expect(
-      validatePackageRequest({ ...validValues, recipientPhone: "123" }),
-    ).toMatch(/valid sender and recipient phone/i);
-    expect(
-      validatePackageRequest({
-        ...validValues,
-        timing: "scheduled",
-        scheduleDate: "2026-11-02",
-      }),
-    ).toMatch(/both a date and time/i);
-    expect(
-      validatePackageRequest({
-        ...validValues,
-        assignment: "chosen",
-      }),
-    ).toMatch(/choose an eligible available runner/i);
-    expect(
-      validatePackageRequest({
-        ...validValues,
-        tipChoice: "custom",
-        customTip: "0",
-      }),
-    ).toMatch(/valid custom tip/i);
-    expect(
-      validatePackageRequest({ ...validValues, safetyAccepted: false }),
-    ).toMatch(/prohibited-item and package safety/i);
+      validatePackageRequest({ ...validValues, timing: "scheduled", scheduleDate: "2026-11-02" }),
+    ).toMatch(/pickup window/i);
+    expect(validatePackageRequest({ ...validValues, tipChoice: "custom", customTip: "0" })).toMatch(/valid custom tip/i);
+    expect(validatePackageRequest({ ...validValues, safetyAccepted: false })).toMatch(/prohibited-item and package safety/i);
   });
 
-  it("requires scheduled pickups to be a future WAT instant", () => {
+  it("never silently maps unknown text to a default landmark", () => {
+    expect(resolveLandmark("somewhere")).toBeUndefined();
+    expect(resolveLandmark("suleiman hall")?.name).toBe("Suleiman Hall");
+  });
+
+  it("requires scheduled pickups to be a future WAT window", () => {
     const now = new Date("2026-10-29T10:30:00.000Z"); // 11:30 WAT
-
-    expect(
-      validatePackageRequest(
-        {
-          ...validValues,
-          timing: "scheduled",
-          scheduleDate: "2026-10-28",
-          scheduleTime: "18:00",
-        },
-        now,
-      ),
-    ).toMatch(/future pickup date and time in WAT/i);
-    expect(
-      validatePackageRequest(
-        {
-          ...validValues,
-          timing: "scheduled",
-          scheduleDate: "2026-10-29",
-          scheduleTime: "11:00",
-        },
-        now,
-      ),
-    ).toMatch(/future pickup date and time in WAT/i);
-    expect(
-      validatePackageRequest(
-        {
-          ...validValues,
-          timing: "scheduled",
-          scheduleDate: "2026-10-29",
-          scheduleTime: "12:00",
-        },
-        now,
-      ),
-    ).toBeNull();
-  });
-
-  it("accepts only known, eligible and available runners for direct selection", () => {
-    const chosen = { ...validValues, assignment: "chosen" as const };
-
-    expect(
-      validatePackageRequest({ ...chosen, preferredRunner: "unknown" }),
-    ).toMatch(/eligible available runner/i);
-    expect(
-      validatePackageRequest({ ...chosen, preferredRunner: "daniel" }),
-    ).toMatch(/eligible available runner/i);
-    expect(
-      validatePackageRequest({ ...chosen, preferredRunner: "sulaiman" }),
-    ).toBeNull();
+    const scheduled = { ...validValues, timing: "scheduled" as const, scheduleDate: "2026-10-29", scheduleEndTime: "13:00" };
+    expect(validatePackageRequest({ ...scheduled, scheduleTime: "11:00" }, now)).toMatch(/future pickup date and time in WAT/i);
+    expect(validatePackageRequest({ ...scheduled, scheduleTime: "13:30" }, now)).toMatch(/end after/i);
+    expect(validatePackageRequest({ ...scheduled, scheduleTime: "12:00" }, now)).toBeNull();
   });
 
   it("retains the reviewed package, route and contact details in the snapshot", () => {
     expect(packageSnapshotOptions(validValues)).toEqual(
-      expect.arrayContaining([
-        "Type: Documents",
-        "Size / weight: Small · up to 2 kg",
-        "Fragile: Yes",
-        "Photo: notes.jpg",
-        "Pickup: Suleiman Hall, ABU Samaru",
-        "Sender: Amina Yusuf · +234 803 123 4567",
-        "Recipient: Tunde Bello · 0803 555 0199",
-        "Pickup landmark: Near the main gate",
-        "Drop-off landmark: Beside Science Library",
-      ]),
+      expect.arrayContaining(["Type: Documents", "Fragile: Yes", "Recipient: Tunde Bello"]),
+    );
+    expect(packageSnapshotOptions(validValues).join(" ")).not.toMatch(/0803/
     );
   });
 });

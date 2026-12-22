@@ -1,33 +1,36 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useSyncExternalStore } from "react";
 import { notificationApi } from "@/lib/api/notification.api";
 
+const noopSubscribe = () => () => {};
+
+function getIsSupported() {
+  return "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+}
+
 export function usePushNotifications() {
-  const [isSupported, setIsSupported] = useState(false);
-  const [permission, setPermission] = useState<NotificationPermission>("default");
+  // Browser capability is read via useSyncExternalStore so SSR renders `false` without a state-sync effect.
+  const isSupported = useSyncExternalStore(noopSubscribe, getIsSupported, () => false);
+  const browserPermission = useSyncExternalStore<NotificationPermission>(
+    noopSubscribe,
+    () => (getIsSupported() ? Notification.permission : "default"),
+    () => "default",
+  );
+  const [requestedPermission, setPermission] = useState<NotificationPermission | null>(null);
+  const permission = requestedPermission ?? browserPermission;
   const [isSubscribed, setIsSubscribed] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const supported =
-      typeof window !== "undefined" &&
-      "serviceWorker" in navigator &&
-      "PushManager" in window &&
-      "Notification" in window;
-
-    setIsSupported(supported);
-
-    if (supported) {
-      setPermission(Notification.permission);
-      navigator.serviceWorker.ready.then((reg) => {
-        reg.pushManager.getSubscription().then((sub) => {
-          setIsSubscribed(!!sub);
-        });
+    if (!isSupported) return;
+    navigator.serviceWorker.ready.then((reg) => {
+      reg.pushManager.getSubscription().then((sub) => {
+        setIsSubscribed(!!sub);
       });
-    }
-  }, []);
+    });
+  }, [isSupported]);
 
   const subscribeToPush = useCallback(async (): Promise<boolean> => {
     if (!isSupported) {
@@ -82,9 +85,9 @@ export function usePushNotifications() {
       setIsSubscribed(true);
       setIsLoading(false);
       return true;
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.warn("Failed to subscribe to push notifications:", err);
-      setError(err.message || "Failed to enable notifications");
+      setError((err instanceof Error && err.message) || "Failed to enable notifications");
       setIsLoading(false);
       return false;
     }
@@ -106,9 +109,9 @@ export function usePushNotifications() {
       setIsSubscribed(false);
       setIsLoading(false);
       return true;
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.warn("Failed to unsubscribe from push notifications:", err);
-      setError(err.message);
+      setError(err instanceof Error ? err.message : String(err));
       setIsLoading(false);
       return false;
     }

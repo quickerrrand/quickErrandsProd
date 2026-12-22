@@ -44,11 +44,23 @@ export class FulfillmentJob {
   @Column({ name: "delivery_pin_hash", type: "varchar", length: 255, nullable: true })
   deliveryPinHash?: string;
 
-  @Column({ name: "pickup_pin", type: "varchar", length: 8, nullable: true })
-  pickupPin?: string;
+  /** Random per-job nonce from which PINs are derived (see handover-pin.ts). NULL for legacy migrated jobs. */
+  @Column({ name: "pin_nonce", type: "varchar", length: 64, nullable: true })
+  pinNonce?: string | null;
 
-  @Column({ name: "delivery_pin", type: "varchar", length: 8, nullable: true })
-  deliveryPin?: string;
+  /** Wrong PIN attempts across pickup + delivery; locked at MAX_PIN_ATTEMPTS. */
+  @Column({ name: "pin_attempts", type: "int", default: 0 })
+  pinAttempts!: number;
+
+  @Column({ name: "pin_locked_at", type: "timestamptz", nullable: true })
+  pinLockedAt?: Date | null;
+
+  @Column({ name: "needs_support", type: "boolean", default: false })
+  needsSupport!: boolean;
+
+  /** Number of offer waves sent so far. */
+  @Column({ type: "int", default: 0 })
+  wave!: number;
 
   @VersionColumn()
   version!: number;

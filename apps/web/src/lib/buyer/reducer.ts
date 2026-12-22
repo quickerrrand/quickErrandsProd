@@ -1,4 +1,4 @@
-import { initialBuyerDemoState } from "./fixtures";
+import { initialBuyerDemoState, initialBuyerState } from "./fixtures";
 import type {
   BuyerDemoAction,
   BuyerDemoState,
@@ -157,7 +157,7 @@ export function buyerDemoReducer(
     case "SIGN_IN":
       return { ...state, isSignedIn: true };
     case "SIGN_OUT":
-      return { ...state, isSignedIn: false };
+      return structuredClone(initialBuyerState);
     case "ADD_CART_ITEM": {
       const sameVendor =
         !state.cart.length || state.cart[0].vendorId === action.item.vendorId;
@@ -805,7 +805,7 @@ export function buyerDemoReducer(
         },
       };
     case "RESET_DEMO":
-      return structuredClone(initialBuyerDemoState);
+      return structuredClone(initialBuyerState);
     default:
       return state;
   }

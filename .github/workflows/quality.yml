@@ -4,51 +4,83 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
 
 permissions:
   contents: read
 
+concurrency:
+  group: quality-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   quality:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
+    # CI-only values. apps/api/test/setup.ts expects Postgres on 5433, db "quickerrand", Redis on 6379.
     env:
       NODE_ENV: test
       DB_HOST: 127.0.0.1
-      DB_PORT: 5432
+      DB_PORT: 5433
       DB_USER: postgres
       DB_PASSWORD: postgres
-      DB_NAME: quickerrand_ci
+      DB_NAME: quickerrand
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: 6379
       JWT_SECRET: quickerrand-ci-only-secret-must-be-at-least-32-chars
+      WEB_APP_URL: http://localhost:3000
+      # Test-only flag; must never be true in production (the API refuses to boot).
+      ENABLE_PAYMENT_SIMULATION: "true"
+      ENABLE_GAS_SERVICE: "false"
     services:
       postgres:
         image: postgis/postgis:16-3.4
         env:
-          POSTGRES_DB: quickerrand_ci
+          POSTGRES_DB: quickerrand
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
         ports:
-          - 5432:5432
+          - 5433:5432
         options: >-
-          --health-cmd "pg_isready -U postgres -d quickerrand_ci"
+          --health-cmd "pg_isready -U postgres -d quickerrand"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
 
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v4.2.2
         with:
           fetch-depth: 2
 
+      - name: Fail if build output is tracked
+        run: |
+          if git ls-files apps/api/dist apps/web/.next | grep -q .; then
+            echo "::error::Build output is committed (apps/api/dist or apps/web/.next). Untrack it with git rm -r --cached."
+            exit 1
+          fi
+
+      - name: Scan working tree for secrets (gitleaks, pinned image)
+        # Runs before install so node_modules is not scanned. Allowlist: .github/gitleaks.toml.
+        run: |
+          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.21.2 \
+            dir /repo --config /repo/.github/gitleaks.toml --redact --no-banner
+
       - name: Set up pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v4.1.0
         with:
           version: 12.3.4
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v4.4.0
         with:
           node-version: 22
           cache: pnpm
@@ -59,15 +91,28 @@ jobs:
       - name: Check diff whitespace
         run: git diff --check HEAD^ HEAD
 
-      - name: Validate API types and tests
+      - name: Audit production dependencies
+        # continue-on-error until existing advisories are triaged; flip to blocking afterwards.
+        continue-on-error: true
+        run: pnpm audit --prod --audit-level high
+
+      - name: Run database migrations (CI database)
         run: |
+          pnpm --filter @quickerrand/api migration:show
+          pnpm --filter @quickerrand/api migration:run
+          # API e2e specs (campus, saved locations) expect the dev campuses; the seed refuses non-local hosts.
+          pnpm --filter @quickerrand/api seed
+
+      - name: Validate API (lint, types, tests)
+        run: |
+          pnpm --filter @quickerrand/api run --if-present lint
           pnpm typecheck:api
           pnpm test:api
 
-      - name: Validate web types, lint, and tests
+      - name: Validate web (lint, types, tests)
         run: |
-          pnpm typecheck:web
           pnpm lint:web
+          pnpm typecheck:web
           pnpm test:web
 
       - name: Build deployable applications
@@ -75,5 +120,134 @@ jobs:
           pnpm build:api
           pnpm build:web
 
-      - name: Check migration discovery without applying migrations
-        run: pnpm --filter @quickerrand/api typeorm migration:show
+  docker:
+    # Builds the deployable images (no push) so Dockerfile breakage is caught before a deploy.
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4.2.2
+
+      - uses: docker/setup-buildx-action@v3.10.0
+
+      - name: Build API/worker image
+        uses: docker/build-push-action@v6.15.0
+        with:
+          context: .
+          file: apps/api/Dockerfile
+          push: false
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,mode=max,scope=api
+
+      - name: Build web image (Sentry DSN unset, so Sentry stays disabled)
+        uses: docker/build-push-action@v6.15.0
+        with:
+          context: .
+          file: apps/web/Dockerfile
+          push: false
+          build-args: |
+            NEXT_PUBLIC_API_URL=https://api.example.invalid/api/v1
+          cache-from: type=gha,scope=web-ci
+          cache-to: type=gha,mode=max,scope=web-ci
+
+      - name: Lint shell scripts
+        run: bash -n deploy/release.sh scripts/backup-db.sh scripts/restore-db.sh
+
+  e2e:
+    # Browser E2E (go-live checklist Q1): apps/web/e2e. Throwaway fixtures on the CI database; never production.
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      NODE_ENV: test
+      DB_HOST: 127.0.0.1
+      DB_PORT: 5433
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      DB_NAME: quickerrand
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: 6379
+      JWT_SECRET: quickerrand-ci-only-secret-must-be-at-least-32-chars
+      WEB_APP_URL: http://localhost:3000
+      CORS_ORIGIN: http://localhost:3000
+      # Test-only flag; must never be true in production (the API refuses to boot).
+      ENABLE_PAYMENT_SIMULATION: "true"
+      ENABLE_GAS_SERVICE: "false"
+      # Paystack is the in-process stub started by the suite's global setup (apps/web/e2e/paystack-stub.ts).
+      PAYSTACK_BASE_URL: http://127.0.0.1:4067
+      PAYSTACK_SECRET_KEY: e2e-dummy-not-a-secret
+      API_INTERNAL_URL: http://localhost:4000
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5433/quickerrand
+      E2E_BASE_URL: http://localhost:3000
+      E2E_API_URL: http://localhost:4000
+    services:
+      postgres:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_DB: quickerrand
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d quickerrand"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4.2.2
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4.1.0
+        with:
+          version: 12.3.4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies and Chromium
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @quickerrand/web exec playwright install --with-deps chromium
+
+      - name: Migrate the CI database
+        run: pnpm --filter @quickerrand/api migration:run
+
+      - name: Build API and web (web rewrites /api/v1 to API_INTERNAL_URL)
+        run: |
+          pnpm build:api
+          pnpm build:web
+
+      - name: Start API and web
+        run: |
+          (cd apps/api && nohup node dist/main.js > ../../api.log 2>&1 &)
+          (cd apps/web && nohup pnpm start > ../../web.log 2>&1 &)
+          for url in http://localhost:4000/api/v1/health http://localhost:3000/login; do
+            timeout 120 bash -c "until curl -fs $url > /dev/null; do sleep 2; done"
+          done
+
+      - name: Run browser E2E
+        run: pnpm --filter @quickerrand/web test:e2e
+
+      - name: Upload failure screenshots and server logs
+        if: failure()
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: e2e-results
+          path: |
+            apps/web/e2e/test-results
+            api.log
+            web.log
+          retention-days: 7

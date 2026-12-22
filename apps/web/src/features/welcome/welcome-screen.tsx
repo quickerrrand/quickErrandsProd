@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { ArrowRight, Bike, Package, ShoppingBag, Store } from "lucide-react";
 import { OrbitalLogo } from "@/components/brand/orbital-logo";
 import { BrandLogo } from "@/components/layout/brand-logo";
@@ -8,19 +9,19 @@ export function WelcomeScreen() {
     <main
       id="main-content"
       tabIndex={-1}
-      className="relative grid min-h-dvh place-items-center overflow-hidden bg-[#fbfdfa] px-4 py-5 text-text sm:px-6"
+      className="relative grid min-h-dvh place-items-center overflow-hidden bg-canvas px-4 py-5 text-text sm:px-6"
     >
       <a className="skip-link" href="#main-content">
         Skip to main content
       </a>
-      <div aria-hidden="true" className="absolute -bottom-40 -left-32 h-80 w-[55%] rounded-[50%] bg-[#eaf8ee]" />
-      <div aria-hidden="true" className="absolute -right-44 -top-44 size-[28rem] rounded-full bg-[#eff9f1]" />
+      <div aria-hidden="true" className="absolute -bottom-40 -left-32 h-80 w-[55%] rounded-[50%] bg-surface-brand-soft" />
+      <div aria-hidden="true" className="absolute -right-44 -top-44 size-[28rem] rounded-full bg-surface-subtle" />
       <header className="absolute inset-x-0 top-5 z-10 flex items-center justify-between px-5 sm:top-7 sm:px-10 lg:px-16">
         <BrandLogo className="h-10 w-44 sm:h-12 sm:w-52" />
         <ButtonLink
           href={routes.login}
           variant="ghost"
-          className="min-h-9 px-2 text-sm font-medium text-[#075c35] sm:text-base"
+          className="min-h-9 px-2 text-sm font-medium text-success sm:text-base"
         >
           Log In <span aria-hidden="true">↗</span>
         </ButtonLink>
@@ -31,11 +32,11 @@ export function WelcomeScreen() {
       >
         <OrbitalLogo priority />
         <h1 id="welcome-title" className="mt-6 text-[2rem] font-semibold leading-[1.08] tracking-[-.04em] sm:mt-8 sm:text-5xl lg:text-6xl">
-          <span className="block text-[#075c35]">Go about your day.</span>
+          <span className="block text-success">Go about your day.</span>
           <span className="block text-action">We&apos;ll handle the errands.</span>
         </h1>
         <p className="mt-3 text-sm text-text-muted sm:text-base">Everything you need around campus, delivered.</p>
-        <div className="my-6 flex items-center justify-center divide-x divide-border text-sm font-medium text-[#075c35] sm:my-8 sm:text-base">
+        <div className="my-6 flex items-center justify-center divide-x divide-border text-sm font-medium text-success sm:my-8 sm:text-base">
           {[
             [ShoppingBag, "Shop"], [Package, "Send"], [Store, "Request"], [Bike, "Earn"],
           ].map(([Icon, label]) => {
@@ -47,7 +48,7 @@ export function WelcomeScreen() {
           <ButtonLink href={routes.signup} className="min-h-13 w-full rounded-2xl text-base sm:min-h-15 sm:text-lg">
             Get Started <ArrowRight className="size-4" aria-hidden="true" />
           </ButtonLink>
-          <ButtonLink href={`${routes.home}?guest=1`} variant="secondary" className="min-h-13 w-full rounded-2xl border-2 border-[#075c35] text-base text-[#075c35] sm:min-h-15 sm:text-lg">
+          <ButtonLink href={`${routes.home}?guest=1`} variant="secondary" className="min-h-13 w-full rounded-2xl border-2 border-success text-base text-success sm:min-h-15 sm:text-lg">
             Explore as Guest
           </ButtonLink>
         </div>
@@ -56,6 +57,11 @@ export function WelcomeScreen() {
           <ButtonLink href={routes.login} variant="ghost" className="min-h-9 px-1.5 text-xs sm:text-sm">
             Log In
           </ButtonLink>
+        </p>
+        <p className="mt-2 text-center text-xs text-text-muted">
+          <Link className="underline hover:text-action" href={routes.terms}>Terms</Link>
+          {" · "}
+          <Link className="underline hover:text-action" href={routes.privacy}>Privacy</Link>
         </p>
       </section>
     </main>

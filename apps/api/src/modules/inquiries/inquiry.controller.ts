@@ -1,75 +1,71 @@
-import {
-  Controller,
-  Get,
-  Post,
-  Param,
-  Body,
-} from "@nestjs/common";
-import { ApiTags, ApiOperation, ApiResponse } from "@nestjs/swagger";
-import { InquiryService } from "./inquiry.service";
-import { VendorInquiry } from "./entities/vendor-inquiry.entity";
+import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Req, Res, UseGuards } from "@nestjs/common";
+import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
+import { Throttle } from "@nestjs/throttler";
+import type { Request, Response } from "express";
+import { InquiryService, InquiryView } from "./inquiry.service";
 import { RecordInquiryMessageDto, VendorReplyDto, VendorQuoteDto } from "./dto/inquiry.dto";
-import { Public } from "../../common/decorators/roles.decorator";
+import { JwtAuthGuard } from "../../common/guards/jwt-auth.guard";
+import { CurrentUser } from "../../common/decorators/current-user.decorator";
+
+type AuthUser = { id: string; roles: string[] };
 
 @ApiTags("Store & Vendor Inquiries")
 @Controller("inquiries")
+@UseGuards(JwtAuthGuard)
+@ApiBearerAuth()
 export class InquiryController {
   constructor(private readonly inquiryService: InquiryService) {}
 
-  @Public()
   @Post("message")
-  @ApiOperation({ summary: "Record a buyer inquiry message to a vendor" })
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @ApiOperation({ summary: "Buyer sends an inquiry message to a vendor" })
   @ApiResponse({ status: 201, description: "Message recorded in inquiry channel" })
-  async recordBuyerMessage(
-    @Body() dto: RecordInquiryMessageDto,
-  ): Promise<VendorInquiry> {
-    return this.inquiryService.recordBuyerMessage(dto);
+  recordBuyerMessage(@CurrentUser("id") buyerId: string, @Body() dto: RecordInquiryMessageDto): Promise<InquiryView> {
+    return this.inquiryService.recordBuyerMessage(buyerId, dto);
   }
 
-  @Public()
   @Get("vendor/:vendorId")
-  @ApiOperation({ summary: "List inquiries for a vendor workspace" })
-  async listVendorInquiries(
-    @Param("vendorId") vendorId: string,
-  ): Promise<VendorInquiry[]> {
-    return this.inquiryService.listInquiriesByVendor(vendorId);
+  @ApiOperation({ summary: "List inquiries for a vendor workspace (vendor members only)" })
+  listVendorInquiries(@Param("vendorId") vendorId: string, @CurrentUser() user: AuthUser): Promise<InquiryView[]> {
+    return this.inquiryService.listInquiriesByVendor(vendorId, user);
   }
 
-  @Public()
   @Get("conversation/:conversationId")
-  @ApiOperation({ summary: "Get inquiry details by conversation identifier" })
+  @ApiOperation({ summary: "Get an inquiry by conversation id (its buyer or vendor members only)" })
   async getInquiryByConversation(
     @Param("conversationId") conversationId: string,
-  ): Promise<VendorInquiry | null> {
-    return this.inquiryService.getInquiryByConversation(conversationId);
+    @CurrentUser() user: AuthUser,
+    @Res() res: Response,
+  ): Promise<void> {
+    // Explicit res.json: Nest sends an empty body for a null return, which is not valid JSON for clients.
+    res.status(200).json(await this.inquiryService.getInquiryByConversation(conversationId, user));
   }
 
-  @Public()
   @Post(":id/reply")
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
   @ApiOperation({ summary: "Vendor replies to an inquiry" })
-  async recordVendorReply(
-    @Param("id") id: string,
+  recordVendorReply(
+    @Param("id", ParseUUIDPipe) id: string,
     @Body() dto: VendorReplyDto,
-  ): Promise<VendorInquiry> {
-    return this.inquiryService.recordVendorReply(id, dto.text);
+    @CurrentUser() user: AuthUser,
+  ): Promise<InquiryView> {
+    return this.inquiryService.recordVendorReply(id, dto.text, user);
   }
 
-  @Public()
   @Post(":id/quote")
-  @ApiOperation({ summary: "Vendor sends structured quote for buyer approval" })
-  async recordVendorQuote(
-    @Param("id") id: string,
+  @ApiOperation({ summary: "Vendor (manager or owner) sends a structured quote for buyer approval" })
+  recordVendorQuote(
+    @Param("id", ParseUUIDPipe) id: string,
     @Body() dto: VendorQuoteDto,
-  ): Promise<VendorInquiry> {
-    return this.inquiryService.recordVendorQuote(id, dto);
+    @CurrentUser() user: AuthUser,
+    @Req() req: Request,
+  ): Promise<InquiryView> {
+    return this.inquiryService.recordVendorQuote(id, dto, user, { ip: req.ip, userAgent: req.get("user-agent") });
   }
 
-  @Public()
   @Post(":id/approve-quote")
-  @ApiOperation({ summary: "Buyer approves structured quote" })
-  async approveQuote(
-    @Param("id") id: string,
-  ): Promise<VendorInquiry> {
-    return this.inquiryService.approveQuote(id);
+  @ApiOperation({ summary: "Buyer approves the vendor's current, unexpired quote" })
+  approveQuote(@Param("id", ParseUUIDPipe) id: string, @CurrentUser("id") buyerId: string): Promise<InquiryView> {
+    return this.inquiryService.approveQuote(id, buyerId);
   }
 }

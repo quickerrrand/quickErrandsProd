@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { HttpException, HttpStatus, ArgumentsHost } from "@nestjs/common";
+import { QueryFailedError } from "typeorm";
 import { GlobalExceptionFilter } from "../src/common/filters/http-exception.filter";
 
 describe("GlobalExceptionFilter", () => {
@@ -42,5 +43,22 @@ describe("GlobalExceptionFilter", () => {
         }),
       }),
     );
+  });
+
+  it("never logs query parameters of database errors", () => {
+    const logged: string[] = [];
+    (filter as any).logger = { error: (...args: unknown[]) => logged.push(args.map(String).join(" ")) };
+    const err = new QueryFailedError("INSERT INTO accounts", ["victim@abu.edu.ng", "+2348011112222"], Object.assign(new Error("dup"), { code: "23505" }));
+    const statusMock = vi.fn().mockReturnValue({ json: vi.fn() });
+    const host = {
+      switchToHttp: () => ({ getResponse: () => ({ status: statusMock }), getRequest: () => ({ url: "/x" }) }),
+    } as unknown as ArgumentsHost;
+
+    filter.catch(err, host);
+
+    expect(statusMock).toHaveBeenCalledWith(500);
+    expect(logged.join("\n")).toContain("23505");
+    expect(logged.join("\n")).not.toContain("victim@abu.edu.ng");
+    expect(logged.join("\n")).not.toContain("+2348011112222");
   });
 });

@@ -58,6 +58,10 @@ export interface CartItem {
   unitPriceMinor: number;
   quantity: number;
   options: string[];
+  /** Set when the line came from an approved vendor inquiry quote. */
+  inquiryId?: string;
+  /** Catalog option ids sent to the quote endpoint; prices are never sent. */
+  optionIds?: string[];
   optionsDetails?: Array<{ name: string; priceDeltaKobo: number }>;
   service?: BuyerService;
   regulated?: boolean;
@@ -92,6 +96,7 @@ export interface DemoOrder {
   deliveryFeeMinor?: number;
   serviceFeeMinor?: number;
   urgencyFeeMinor?: number;
+  vatMinor?: number;
   tipMinor?: number;
   finalPriceMinor?: number;
   priceRevision?: {

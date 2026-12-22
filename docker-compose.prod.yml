@@ -1,0 +1,50 @@
+# EXAMPLE production/staging topology (provider-neutral). No secrets here:
+# every value comes from env files that live only on the host / secret store:
+#   deploy/api.env   (from apps/api/.env.production.example)
+# Postgres (with PostGIS) and Redis are MANAGED services; they are not in this file.
+#
+# Release order (deploy/release.sh does this):
+#   1. docker compose -f docker-compose.prod.yml run --rm migrate
+#   2. docker compose -f docker-compose.prod.yml up -d api worker web
+# Images are built and pushed by .github/workflows/deploy.yml.
+
+x-api-image: &api-image
+  image: ${API_IMAGE:-ghcr.io/OWNER/quickerrand-api:latest}
+  env_file: [deploy/api.env]
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  migrate:
+    <<: *api-image
+    restart: "no"
+    profiles: [release]
+    command: ["node", "node_modules/typeorm/cli.js", "migration:run", "-d", "dist/database/data-source.js"]
+    healthcheck:
+      disable: true
+
+  api:
+    <<: *api-image
+    ports:
+      - "127.0.0.1:4000:4000" # put the TLS-terminating reverse proxy / load balancer in front
+    stop_grace_period: 30s
+
+  worker:
+    <<: *api-image
+    command: ["node", "dist/worker.js"]
+    stop_grace_period: 60s
+    healthcheck:
+      disable: true # no HTTP server; the process exits on fatal errors and restart policy revives it
+
+  web:
+    image: ${WEB_IMAGE:-ghcr.io/OWNER/quickerrand-web:latest}
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp, /app/apps/web/.next/cache]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - api

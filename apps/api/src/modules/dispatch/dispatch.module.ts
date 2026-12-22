@@ -11,6 +11,7 @@ import { RunnerModule } from "../runners/runner.module";
 import { AuthModule } from "../auth/auth.module";
 import { Account } from "../auth/entities/account.entity";
 import { Vendor } from "../vendors/entities/vendor.entity";
+import { LedgerModule } from "../ledger/ledger.module";
 
 @Module({
   imports: [
@@ -24,6 +25,7 @@ import { Vendor } from "../vendors/entities/vendor.entity";
     ]),
     RunnerModule,
     AuthModule,
+    LedgerModule,
   ],
   controllers: [DispatchController],
   providers: [DispatchService, TrackingGateway],

@@ -20,6 +20,10 @@ export class JournalTransaction {
   @Column({ name: "reference_id", type: "varchar", length: 128 })
   referenceId!: string;
 
+  /** Economic event; unique with (referenceType, referenceId) so retries cannot double-post. */
+  @Column({ type: "varchar", length: 64, default: "CAPTURE" })
+  kind!: string;
+
   @Column({ type: "text" })
   description!: string;
 

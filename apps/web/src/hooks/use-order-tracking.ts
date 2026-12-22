@@ -33,10 +33,7 @@ export function useOrderTracking(orderId?: string | null): UseOrderTrackingRetur
   const [latestStatusUpdate, setLatestStatusUpdate] = useState<OrderStatusUpdate | null>(null);
 
   useEffect(() => {
-    if (!orderId) {
-      setIsConnected(false);
-      return;
-    }
+    if (!orderId) return;
 
     const unsubscribe = subscribeToOrderTracking(
       orderId,
@@ -59,6 +56,7 @@ export function useOrderTracking(orderId?: string | null): UseOrderTrackingRetur
 
     return () => {
       unsubscribe();
+      setIsConnected(false);
     };
   }, [orderId]);
 

@@ -15,14 +15,10 @@ import {
   formatDistance,
 } from '../../lib/location/abu-landmarks';
 import {
-  MapPin,
   Navigation,
   Compass,
   ZoomIn,
   ZoomOut,
-  Maximize2,
-  Layers,
-  Sparkles,
 } from 'lucide-react';
 
 export interface InteractiveCampusMapProps {

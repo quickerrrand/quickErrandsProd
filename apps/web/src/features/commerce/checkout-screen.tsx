@@ -1,1800 +1,292 @@
 "use client";
 
-import Image from "next/image";
-import {
-  Bike,
-  CalendarClock,
-  Check,
-  Clock3,
-  CreditCard,
-  Heart,
-  Info,
-  Map as MapIcon,
-  MapPin,
-  PackageCheck,
-  Pencil,
-  Phone,
-  Plus,
-  ShieldCheck,
-  Store,
-  TriangleAlert,
-  UserRound,
-  Zap,
-} from "lucide-react";
-import { InteractiveCampusMap } from "@/components/maps/interactive-campus-map";
-import {
-  searchLandmarks,
-  buildRoutePreview,
-  formatDistance,
-} from "@/lib/location/abu-landmarks";
+import { CalendarClock, MapPin, Zap } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useState, useEffect, type FormEvent, type ReactNode } from "react";
+import { useMemo, useRef, useState, type FormEvent } from "react";
 import { BuyerPage } from "@/components/layout/buyer-page";
+import { LocationPicker } from "@/components/maps/location-picker";
+import { ErrorState } from "@/components/ui/async-states";
 import { Button, ButtonLink } from "@/components/ui/button";
-import { DemoNotice } from "@/components/ui/demo-notice";
-import {
-  FormField,
-  SelectInput,
-  TextArea,
-  TextInput,
-} from "@/components/ui/form-field";
+import { FormField, TextArea, TextInput } from "@/components/ui/form-field";
 import { useBuyerDemo } from "@/features/buyer-state/buyer-demo-provider";
-import { formatNaira } from "@/lib/buyer/format";
+import { useSavedAddresses } from "@/hooks/use-saved-addresses";
+import { apiErrorMessage } from "@/lib/api/error-message";
+import { orderApi, type OrderQuoteRequestDto } from "@/lib/api/order.api";
+import { paymentApi } from "@/lib/api/payment.api";
+import { LAGOS_LABEL, lagosIso, lagosNow } from "@/lib/lagos-time";
+import type { LocationDetails } from "@/lib/location/types";
 import { routes } from "@/lib/routes";
-import type { BuyerService, SavedPlace } from "@/lib/buyer/types";
-import { orderApi, type BackendOrderDto } from "@/lib/api/order.api";
-import { vendorApi } from "@/lib/api/vendor.api";
-import { getStoredToken } from "@/lib/api/api-client";
-import { findVendor, type Vendor } from "./catalog";
-import { determineCheckoutMode } from "./checkout-eligibility";
+import { cartToQuoteLines, isStaleQuoteError, ORDER_CREATE_ERRORS, QuoteBreakdown, SERVICE_TYPE_BY_CART, useOrderQuote } from "./quote";
 
-type Fulfillment = "delivery" | "pickup";
-type Assignment = "automatic" | "chosen";
-type Timing = "asap" | "scheduled";
-type TipChoice = "none" | "200" | "500" | "1000" | "custom";
-
-const SERVICE_FEE_MINOR = 15000;
-const URGENCY_FEE_MINOR = 30000;
-const runners = [
-  {
-    id: "sulaiman",
-    name: "Sulaiman A.",
-    vehicle: "Bicycle",
-    location: "~0.8 km away · near Suleiman Hall",
-    detail: "Bike · 0.8 km away · 4.8 rating",
-    rating: "4.8",
-    etaMinutes: "5–7 mins",
-    available: true,
-    pharmacyEligible: true,
-    gasEligible: false,
-  },
-  {
-    id: "habib",
-    name: "Habib K.",
-    vehicle: "Motorcycle",
-    location: "~1.2 km away · near Ribadu Hall",
-    detail: "Motorcycle · 1.2 km away · 4.7 rating · Gas eligible",
-    rating: "4.7",
-    etaMinutes: "8–10 mins",
-    available: true,
-    pharmacyEligible: false,
-    gasEligible: true,
-  },
-  {
-    id: "daniel",
-    name: "Daniel O.",
-    vehicle: "Bicycle",
-    location: "~1.5 km away · currently on a job",
-    detail: "Bike · 1.5 km away · currently on a job",
-    rating: "4.9",
-    etaMinutes: "15+ mins",
-    available: false,
-    pharmacyEligible: true,
-    gasEligible: false,
-  },
-  {
-    id: "musa",
-    name: "Musa B.",
-    vehicle: "Motorcycle",
-    location: "~0.5 km away · near Samaru Main Gate",
-    detail: "Motorcycle · 0.5 km away · 4.9 rating · Certified Gas Courier",
-    rating: "4.9",
-    etaMinutes: "4–6 mins",
-    available: true,
-    pharmacyEligible: true,
-    gasEligible: true,
-  },
-];
-const blankPlace = { label: "", address: "", landmark: "", instructions: "" };
-
-function getLagosDateAndTime() {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: "Africa/Lagos",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(new Date());
-  const part = (type: Intl.DateTimeFormatPartTypes) =>
-    parts.find((item) => item.type === type)?.value ?? "";
-  return {
-    date: `${part("year")}-${part("month")}-${part("day")}`,
-    time: `${part("hour")}:${part("minute")}`,
-  };
-}
+/** Upper bound on a buyer-entered tip, in kobo (₦5,000). The server enforces its own cap too. */
+export const MAX_TIP_KOBO = 500_000;
+const TIP_CHOICES = [0, 20_000, 50_000, 100_000];
+const PAYABLE = new Set(["AWAITING_PAYMENT", "PAYMENT_REQUIRED"]);
 
 export function CheckoutScreen() {
   const router = useRouter();
-  const { state, cartSubtotalMinor, createOrder, addPlace, updatePlace } =
-    useBuyerDemo();
-  const defaultPlace =
-    state.profile.places.find((place) => place.isDefault) ??
-    state.profile.places[0];
-  const [fulfillment, setFulfillment] = useState<Fulfillment>("delivery");
-  const [selectedPlaceOverride, setSelectedPlaceId] = useState<string | null>(
-    null,
-  );
-  const [placeEditor, setPlaceEditor] = useState<"new" | SavedPlace | null>(
-    null,
-  );
-  const [placeDraft, setPlaceDraft] = useState(blankPlace);
-  const [assignment, setAssignment] = useState<Assignment>("automatic");
-  const [preferredRunner, setPreferredRunner] = useState("");
-  const [runnerCapacity, setRunnerCapacity] = useState(true);
-  const [matchingModalOpen, setMatchingModalOpen] = useState(false);
-  const [matchingStep, setMatchingStep] = useState<
-    "searching" | "preview_match" | "processing" | "confirmed" | "no_capacity"
-  >("searching");
-  const [matchedRunner, setMatchedRunner] = useState<(typeof runners)[0] | null>(null);
-  const [holdCountdown, setHoldCountdown] = useState(60);
+  const { state, dispatch } = useBuyerDemo();
+  const cart = state.cart;
+  const first = cart[0];
+  const serviceType = first ? SERVICE_TYPE_BY_CART[first.service ?? "food"] : undefined;
+  const { addresses, defaultAddress, error: addressError, reload: reloadAddresses } = useSavedAddresses(cart.length > 0);
+
+  const [addressChoice, setAddressChoice] = useState<string | null>(null); // saved address id or "picker"
+  const [picked, setPicked] = useState<LocationDetails>({ address: "" });
+  const [instructions, setInstructions] = useState("");
   const [urgent, setUrgent] = useState(false);
-  const [tipChoice, setTipChoice] = useState<TipChoice>("none");
+  const [tipKobo, setTipKobo] = useState(0);
   const [customTip, setCustomTip] = useState("");
-  const [timing, setTiming] = useState<Timing>("asap");
+  const [timing, setTiming] = useState<"asap" | "scheduled">("asap");
   const [scheduledDate, setScheduledDate] = useState("");
-  const [scheduledTime, setScheduledTime] = useState("");
-  const [phoneOverride, setPhone] = useState<string | null>(null);
+  const [scheduledStart, setScheduledStart] = useState("");
+  const [scheduledEnd, setScheduledEnd] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [notice, setNotice] = useState("");
-  const mockVendor = state.cart[0] ? findVendor(state.cart[0].vendorId) : undefined;
-  const [hydratedVendor, setHydratedVendor] = useState<Vendor | undefined>(mockVendor);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const idempotency = useRef<{ quoteId: string; key: string } | null>(null);
 
-  useEffect(() => {
-    const rawId = state.cart[0]?.vendorId;
-    if (!rawId) return;
-    let cancelled = false;
-    vendorApi
-      .getHydratedVendor(rawId)
-      .then((v) => {
-        if (!cancelled && v) {
-          setHydratedVendor(v);
-        }
-      })
-      .catch(() => {
-        // keep mockVendor or existing hydratedVendor
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [state.cart[0]?.vendorId]);
+  const selected = addressChoice ?? defaultAddress?.id ?? (addresses?.length === 0 ? "picker" : null);
+  const usePicker = selected === "picker";
+  const tipError = tipKobo > MAX_TIP_KOBO ? `Tips are capped at ₦${MAX_TIP_KOBO / 100}.` : undefined;
+  const scheduleError =
+    timing === "scheduled" && scheduledDate && scheduledStart && scheduledEnd && scheduledEnd <= scheduledStart
+      ? "The window must end after it starts."
+      : undefined;
 
-  const vendor = hydratedVendor || mockVendor;
-  const isPharmacy = state.cart[0]?.service === "pharmacy";
-  const isGas = state.cart[0]?.service === "gas";
-  const hasRegulatedItems = state.cart.some((item) => item.regulated === true);
-  const pharmacyItemsDeliveryEligible = state.cart.every(
-    (item) => item.deliveryEligible === true,
-  );
-  const automaticRunner = runners.find(
-    (runner) =>
-      runner.available &&
-      (!isPharmacy || runner.pharmacyEligible) &&
-      (!isGas || runner.gasEligible),
-  );
-  const selectedRunner = runners.find(
-    (runner) => runner.id === preferredRunner,
-  );
-  const activeRunner =
-    assignment === "automatic"
-      ? (selectedRunner ?? automaticRunner)
-      : selectedRunner;
-  const pharmacyRunnerEligible = Boolean(
-    activeRunner?.available && activeRunner.pharmacyEligible,
-  );
-  const gasRunnerEligible = Boolean(
-    activeRunner?.available && activeRunner.gasEligible,
-  );
-  const deliveryAvailable =
-    runnerCapacity &&
-    (!isPharmacy || (pharmacyItemsDeliveryEligible && pharmacyRunnerEligible)) &&
-    (!isGas || gasRunnerEligible);
-  const isDelivery = fulfillment === "delivery";
-  const checkoutEligibility = useMemo(() => {
-    return determineCheckoutMode({
-      vendor,
-      items: state.cart,
-      fulfillment,
-      runnerCapacity,
-      isPharmacy,
-    });
-  }, [vendor, state.cart, fulfillment, runnerCapacity, isPharmacy]);
-  const isExpress = checkoutEligibility.isExpress;
-  const selectedPlaceId = state.profile.places.some(
-    (place) => place.id === selectedPlaceOverride,
-  )
-    ? (selectedPlaceOverride ?? "")
-    : (defaultPlace?.id ?? "");
-  const [showDeliveryMap, setShowDeliveryMap] = useState(false);
-  const currentDeliveryPlace = state.profile.places.find(
-    (place) => place.id === selectedPlaceId,
-  );
-  const vendorCoords = useMemo(() => {
-    if (!vendor) return searchLandmarks("samaru market")[0]?.coordinates;
-    const match =
-      searchLandmarks(vendor.name)[0] || searchLandmarks(vendor.category)[0];
-    return match?.coordinates || searchLandmarks("samaru market")[0]?.coordinates;
-  }, [vendor]);
-  const deliveryCoords = useMemo(() => {
-    if (!currentDeliveryPlace)
-      return searchLandmarks("suleiman hall")[0]?.coordinates;
-    const match =
-      (currentDeliveryPlace.landmark &&
-        searchLandmarks(currentDeliveryPlace.landmark)[0]) ||
-      searchLandmarks(currentDeliveryPlace.address)[0];
-    return (
-      match?.coordinates || searchLandmarks("suleiman hall")[0]?.coordinates
-    );
-  }, [currentDeliveryPlace]);
-  const checkoutRoute = useMemo(() => {
-    if (!vendorCoords || !deliveryCoords) return null;
-    return buildRoutePreview(
-      vendorCoords,
-      deliveryCoords,
-      vendor?.name || "Vendor Store",
-      currentDeliveryPlace?.label || "Delivery Point",
-    );
-  }, [vendorCoords, deliveryCoords, vendor, currentDeliveryPlace]);
-
-  useEffect(() => {
-    const token = typeof window !== "undefined" ? getStoredToken() : null;
-    if (token && process.env.NODE_ENV !== "test") {
-      orderApi
-        .checkRunnerCapacity({
-          campusId: "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7d01",
-          latitude: vendorCoords?.lat || 11.152,
-          longitude: vendorCoords?.lng || 7.649,
-          serviceType: isGas
-            ? "COOKING_GAS"
-            : isPharmacy
-              ? "PHARMACY"
-              : "FOOD_AND_DRINKS",
-        })
-        .then((res) => {
-          setRunnerCapacity(res.available);
-        })
-        .catch(() => {
-          // Keep current simulated state if endpoint unreachable
-        });
-    }
-  }, [vendorCoords, isPharmacy, isGas]);
-
-  useEffect(() => {
-    let timer: ReturnType<typeof setInterval>;
-    if (
-      matchingModalOpen &&
-      matchingStep === "preview_match" &&
-      holdCountdown > 0
-    ) {
-      timer = setInterval(() => {
-        setHoldCountdown((prev) => {
-          if (prev <= 1) {
-            setMatchingStep("no_capacity");
-            return 0;
-          }
-          return prev - 1;
-        });
-      }, 1000);
-    }
-    return () => {
-      if (timer) clearInterval(timer);
-    };
-  }, [matchingModalOpen, matchingStep, holdCountdown]);
-
-  const phone = phoneOverride ?? state.profile.phone;
-  const deliveryMinor = isDelivery ? (vendor?.deliveryMinor ?? 50000) : 0;
-  const urgencyMinor = isDelivery && urgent ? URGENCY_FEE_MINOR : 0;
-  const tipMinor = useMemo(() => {
-    if (!isDelivery) return 0;
-    if (tipChoice === "custom") {
-      const naira = Number(customTip);
-      return Number.isFinite(naira) && naira > 0 ? Math.round(naira * 100) : 0;
-    }
-    return Number(tipChoice) * 100 || 0;
-  }, [customTip, isDelivery, tipChoice]);
-  const serviceFeeMinor =
-    cartSubtotalMinor > 0
-      ? Math.max(10000, Math.min(50000, Math.round(cartSubtotalMinor * 0.05)))
-      : 0;
-  const total =
-    cartSubtotalMinor +
-    deliveryMinor +
-    urgencyMinor +
-    tipMinor +
-    serviceFeeMinor;
-
-  function chooseFulfillment(value: Fulfillment) {
-    setFulfillment(value);
-    if (value === "pickup") {
-      setUrgent(false);
-      setTipChoice("none");
-      setPreferredRunner("");
-    }
-  }
-
-  function openPlaceEditor(place?: SavedPlace) {
-    if (place) {
-      setPlaceEditor(place);
-      setPlaceDraft({
-        label: place.label,
-        address: place.address,
-        landmark: place.landmark ?? "",
-        instructions: place.instructions ?? "",
-      });
+  const request = useMemo<OrderQuoteRequestDto | null>(() => {
+    if (!first || !serviceType || tipError || scheduleError) return null;
+    let dropoff: Pick<OrderQuoteRequestDto, "dropoffLocationId" | "dropoff">;
+    if (usePicker) {
+      if (!picked.coordinates || !picked.landmark) return null;
+      dropoff = { dropoff: { lat: picked.coordinates.lat, lng: picked.coordinates.lng, landmark: picked.landmark } };
+    } else if (selected) {
+      dropoff = { dropoffLocationId: selected };
     } else {
-      setPlaceEditor("new");
-      setPlaceDraft(blankPlace);
+      return null;
     }
-  }
-
-  function savePlace() {
-    const clean = {
-      label: placeDraft.label.trim(),
-      address: placeDraft.address.trim(),
-      landmark: placeDraft.landmark.trim(),
-      instructions: placeDraft.instructions.trim(),
-    };
-    if (!clean.label || !clean.address) {
-      setNotice("Add a location label and address before saving.");
-      return;
-    }
-    if (placeEditor && placeEditor !== "new") {
-      updatePlace({ ...placeEditor, ...clean });
-      setSelectedPlaceId(placeEditor.id);
-      setNotice("Delivery location updated.");
-    } else {
-      addPlace({ ...clean, isDefault: state.profile.places.length === 0 });
-      setNotice("Delivery location saved. Select it from the list to use it.");
-    }
-    setPlaceEditor(null);
-  }
-
-  function showNoCapacity() {
-    setRunnerCapacity(false);
-    setUrgent(false);
-    setTipChoice("none");
-    setPreferredRunner("");
-  }
-
-  function toggleRunnerCapacity() {
-    if (runnerCapacity) {
-      setRunnerCapacity(false);
-      setUrgent(false);
-      setTipChoice("none");
-      setPreferredRunner("");
-    } else {
-      setRunnerCapacity(true);
-    }
-  }
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!state.cart.length) return;
-    if (hasRegulatedItems) {
-      setNotice(
-        "Regulated medicine ordering is disabled pending compliance approval.",
-      );
-      return;
-    }
-    if (!phone.trim()) {
-      setNotice("Enter a phone number for order and handover updates.");
-      return;
-    }
-    if (isDelivery && !deliveryAvailable) {
-      setMatchingStep("no_capacity");
-      setMatchingModalOpen(true);
-      return;
-    }
-    if (
-      isDelivery &&
-      !state.profile.places.some((place) => place.id === selectedPlaceId)
-    ) {
-      setNotice("Choose or add a delivery location before continuing.");
-      return;
-    }
-    if (assignment === "chosen" && isDelivery && !preferredRunner) {
-      setNotice("Choose an available runner, or use automatic matching.");
-      return;
-    }
-    if (tipChoice === "custom" && tipMinor <= 0) {
-      setNotice("Enter a valid custom tip amount, or choose No tip.");
-      return;
-    }
-    if (timing === "scheduled" && (!scheduledDate || !scheduledTime)) {
-      setNotice("Choose both a date and time for your scheduled order.");
-      return;
-    }
+    let scheduledWindow: OrderQuoteRequestDto["scheduledWindow"];
     if (timing === "scheduled") {
-      const now = getLagosDateAndTime();
-      if (
-        scheduledDate < now.date ||
-        (scheduledDate === now.date && scheduledTime <= now.time)
-      ) {
-        setNotice("Choose a future date and time in West Africa Time.");
-        return;
-      }
-      if (scheduledTime < "08:00" || scheduledTime > "20:00") {
-        setNotice("Choose a time within the vendor's 8:00 AM–8:00 PM hours.");
-        return;
-      }
+      if (!scheduledDate || !scheduledStart || !scheduledEnd) return null;
+      scheduledWindow = {
+        start: lagosIso(scheduledDate, scheduledStart),
+        end: lagosIso(scheduledDate, scheduledEnd),
+        timezone: "Africa/Lagos",
+      };
     }
-    const token = typeof window !== "undefined" ? getStoredToken() : null;
-    if (!token && process.env.NODE_ENV !== "test") {
-      router.push(`${routes.login}?from=${encodeURIComponent(routes.checkout)}`);
-      return;
-    }
-
-    setSubmitting(true);
-    setNotice("");
-
-    // If Delivery is selected, initiate the live runner matching verification
-    if (isDelivery) {
-      setMatchingStep("searching");
-      setMatchingModalOpen(true);
-
-      // Pre-flight check: scan for active runners near the vendor
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-
-      if (
-        !runnerCapacity ||
-        (!isPharmacy && !isGas && !activeRunner?.available) ||
-        (isGas && !gasRunnerEligible)
-      ) {
-        setSubmitting(false);
-        setMatchingStep("no_capacity");
-        return;
-      }
-
-      // Runner available! Pause and present Runner Preview Card with Proceed / Cancel
-      setMatchedRunner(activeRunner || runners[0]);
-      setHoldCountdown(60);
-      setMatchingStep("preview_match");
-      setSubmitting(false);
-      return;
-    }
-
-    // Pickup fulfillment bypasses runner matching
-    await executeOrderPlacement();
-  }
-
-  async function executeOrderPlacement() {
-    const token = typeof window !== "undefined" ? getStoredToken() : null;
-    setSubmitting(true);
-    setNotice("");
-
-    if (isDelivery) {
-      setMatchingStep("processing");
-    }
-
-    const scheduledWindow =
-      timing === "scheduled"
-        ? `${scheduledDate} · ${scheduledTime} WAT (requested window)`
-        : undefined;
-    const selectedPlace = state.profile.places.find(
-      (place) => place.id === selectedPlaceId,
-    );
-    const checkoutMode = checkoutEligibility.mode;
-
-    const rawVendorId = state.cart[0]?.vendorId || vendor?.id;
-    const effectiveVendorId =
-      rawVendorId === "mamat" || rawVendorId === "mama-iya-delicacies"
-        ? "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b01"
-        : rawVendorId === "samaru" || rawVendorId === "samaru-fresh-mart"
-          ? "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b02"
-          : rawVendorId === "wellcare" || rawVendorId === "wellcare-campus-pharmacy"
-            ? "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b03"
-            : rawVendorId === "green-cross" || rawVendorId === "green-cross-health"
-              ? "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b04"
-              : rawVendorId === "unity" || rawVendorId === "unity-care-pharmacy"
-                ? "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b05"
-                : rawVendorId === "samaru-gas" || rawVendorId === "abu-gas-depot-samaru" || rawVendorId === "kongo-gas-depot" || rawVendorId === "safe-gas"
-                  ? "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b06"
-                  : rawVendorId && rawVendorId.includes("-")
-                    ? rawVendorId
-                    : undefined;
-
-    let backendOrderId: string | undefined;
-    let createdBackendOrder: BackendOrderDto | undefined;
-    if (token) {
-      try {
-        const backendRes = await orderApi.createOrder({
-          campusId: "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7d01",
-          vendorId: effectiveVendorId,
-          serviceType: isGas
-            ? "COOKING_GAS"
-            : isPharmacy
-              ? "PHARMACY"
-              : vendor?.kind === "grocery"
-                ? "GROCERIES_AND_SHOPS"
-                : "FOOD_AND_DRINKS",
-          checkoutMode: isExpress ? "EXPRESS" : "MANUAL",
-          fulfillmentMode: fulfillment === "pickup" ? "PICKUP" : "DELIVERY",
-          pickupAddressText:
-            vendor?.description ||
-            (isGas
-              ? (vendor?.name || "Samaru Gas Station Refill") + ", Samaru Campus"
-              : isPharmacy
-                ? "North Gate Commercial Complex, Samaru Campus"
-                : "Food Court, Samaru Campus"),
-          dropoffAddressText: selectedPlace?.address || "Danfodio Hall, Samaru",
-          pickupLatitude: vendorCoords?.lat || (isGas ? 11.1435 : isPharmacy ? 11.156 : 11.152),
-          pickupLongitude: vendorCoords?.lng || (isGas ? 7.6470 : isPharmacy ? 7.646 : 7.649),
-          dropoffLatitude: 11.154,
-          dropoffLongitude: 7.646,
-          packagingFeeKobo: 0,
-          tipKobo: tipMinor,
-          items: state.cart.map((item) => {
-            const rawItemId = item.productId || item.id;
-            const isUuid =
-              rawItemId &&
-              /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-                rawItemId,
-              );
-            const optionsWithPrices =
-              item.optionsDetails && item.optionsDetails.length > 0
-                ? item.optionsDetails
-                : (item.options || []).map((optName) => {
-                    const prod = vendor?.products?.find(
-                      (p) => p.id === item.productId || p.id === item.id,
-                    );
-                    const allOpts = [
-                      ...(prod?.variants ?? []),
-                      ...(prod?.addOns ?? prod?.options ?? []),
-                    ];
-                    const matchedOpt = allOpts.find((o) => o.name === optName);
-                    return {
-                      name: optName,
-                      priceDeltaKobo: matchedOpt?.priceMinor ?? 0,
-                    };
-                  });
-            const totalOptionsDelta = optionsWithPrices.reduce(
-              (sum, o) => sum + (o.priceDeltaKobo || 0),
-              0,
-            );
-            const baseUnitPriceKobo = Math.max(
-              0,
-              item.unitPriceMinor - totalOptionsDelta,
-            );
-            return {
-              catalogItemId: isUuid ? rawItemId : undefined,
-              name: item.name,
-              quantity: item.quantity,
-              unitPriceKobo: baseUnitPriceKobo,
-              options: optionsWithPrices,
-            };
-          }),
-        });
-        createdBackendOrder = backendRes;
-        backendOrderId = backendRes.id;
-        if (isExpress && backendOrderId) {
-          try {
-            await orderApi.simulatePayment(backendOrderId);
-          } catch (simErr) {
-            console.warn("Payment simulation warning:", simErr);
-          }
-        }
-      } catch (apiErr: any) {
-        setSubmitting(false);
-        const errMsg = apiErr?.message || "";
-        if (
-          errMsg.toLowerCase().includes("runner") ||
-          errMsg.toLowerCase().includes("capacity") ||
-          errMsg.toLowerCase().includes("dispatch") ||
-          apiErr?.statusCode === 409 ||
-          apiErr?.status === 409
-        ) {
-          setMatchingStep("no_capacity");
-          return;
-        }
-        setMatchingModalOpen(false);
-        setNotice(
-          apiErr?.message || "Failed to create order on server. Please try again.",
-        );
-        return;
-      }
-    }
-
-    if (isDelivery) {
-      setMatchingStep("confirmed");
-      await new Promise((resolve) => setTimeout(resolve, 600));
-    }
-
-    const orderInput = {
-      service: (isGas
-        ? "gas"
-        : isPharmacy
-          ? "pharmacy"
-          : vendor?.kind === "grocery"
-            ? "grocery"
-            : "food") as BuyerService,
-      title: `${state.cart.length} item${state.cart.length === 1 ? "" : "s"} from ${state.cart[0].vendorName}`,
-      vendor: state.cart[0].vendorName,
-      totalMinor: createdBackendOrder?.totalKobo ?? total,
-      scheduledWindow,
-      checkoutMode,
-      recordPaymentActivity: isExpress,
-      lifecycleStage: (isExpress ? "payment_confirmed" : "request_submitted") as
-        | "payment_confirmed"
-        | "request_submitted",
-      paymentStatus: (isExpress ? "confirmed" : "not_required") as
-        | "confirmed"
-        | "not_required",
-      fulfillment,
-      items: state.cart.map((item) => ({
-        id: item.id,
-        name: item.name,
-        image: item.image,
-        quantity: item.quantity,
-        unitPriceMinor: item.unitPriceMinor,
-        options: item.options,
-      })),
-      deliveryAddress: isDelivery ? selectedPlace?.address : undefined,
-      deliveryInstructions: isDelivery
-        ? [selectedPlace?.landmark, selectedPlace?.instructions]
-            .filter(Boolean)
-            .join(" · ") || undefined
-        : undefined,
-      runnerPreference: isDelivery
-        ? (matchedRunner?.name ?? activeRunner?.name ?? "Automatic matching")
-        : undefined,
-      urgent,
-      subtotalMinor: createdBackendOrder?.subtotalKobo ?? cartSubtotalMinor,
-      deliveryFeeMinor: createdBackendOrder?.deliveryFeeKobo ?? deliveryMinor,
-      serviceFeeMinor: createdBackendOrder?.serviceFeeKobo ?? serviceFeeMinor,
-      urgencyFeeMinor: urgencyMinor,
-      tipMinor: createdBackendOrder?.tipKobo ?? tipMinor,
-      vendorConversationId:
-        vendor?.id === "mamat"
-          ? "conversation-mamat"
-          : vendor?.id === "shawarma"
-            ? "conversation-shawarma"
-            : "conversation-store",
+    return {
+      vendorId: first.vendorId,
+      serviceType,
+      items: cartToQuoteLines(cart),
+      ...dropoff,
+      tipKobo,
+      urgent: timing === "asap" && urgent,
+      ...(scheduledWindow ? { scheduledWindow } : {}),
     };
+  }, [cart, first, picked, scheduleError, scheduledDate, scheduledEnd, scheduledStart, selected, serviceType, timing, tipError, tipKobo, urgent, usePicker]);
 
-    const id = backendOrderId
-      ? createOrder(orderInput, true, backendOrderId)
-      : createOrder(orderInput, true);
-    router.push(routes.order(id));
+  const { quote, loading, error: quoteError, retry } = useOrderQuote(request);
+
+  async function placeOrder(event: FormEvent) {
+    event.preventDefault();
+    if (submitting || !quote || loading) return;
+    setSubmitError(null);
+    setSubmitting(true);
+    // One key per quote: a retry of the same attempt can never create a second order.
+    if (idempotency.current?.quoteId !== quote.quoteId) {
+      idempotency.current = { quoteId: quote.quoteId, key: crypto.randomUUID() };
+    }
+    try {
+      const order = await orderApi.createOrder(
+        { quoteId: quote.quoteId, deliveryInstructions: instructions.trim() || undefined },
+        idempotency.current.key,
+      );
+      dispatch({ type: "CLEAR_CART" });
+      if (PAYABLE.has(order.status)) {
+        const payment = await paymentApi.initializePayment(order.id, routes.order(order.id));
+        window.location.assign(payment.authorizationUrl);
+        return;
+      }
+      router.push(routes.order(order.id));
+    } catch (caught) {
+      setSubmitError(apiErrorMessage(caught, ORDER_CREATE_ERRORS));
+      if (isStaleQuoteError(caught)) void retry();
+      setSubmitting(false);
+    }
   }
 
-  if (!state.cart.length)
+  if (!first) {
     return (
-      <BuyerPage
-        title="Checkout"
-        description="Complete your order details."
-        backHref={routes.cart}
-        backLabel="Cart"
-      >
-        <div className="rounded-2xl border border-dashed border-border bg-surface p-8 text-center">
-          <p className="font-medium">There is nothing to check out yet.</p>
-          <ButtonLink href={routes.food} className="mt-4">
-            Browse vendors
-          </ButtonLink>
+      <BuyerPage title="Checkout" backHref={routes.cart} backLabel="Cart">
+        <div className="mx-auto max-w-md rounded-2xl border border-dashed border-border bg-surface p-8 text-center">
+          <h2 className="font-semibold">Your cart is empty</h2>
+          <ButtonLink href={routes.food} className="mt-4">Browse Food & Drinks</ButtonLink>
         </div>
       </BuyerPage>
     );
+  }
 
-  if (hasRegulatedItems)
+  if (!serviceType) {
     return (
-      <BuyerPage
-        eyebrow="Pharmacy safety"
-        title="Checkout unavailable"
-        description="Regulated medicine ordering is not available pending licensing and operational approval."
-        backHref={routes.cart}
-        backLabel="Back to cart"
-      >
-        <div
-          role="alert"
-          className="rounded-2xl border border-warning/25 bg-warning-soft p-5"
-        >
-          <h2 className="font-semibold">This cart needs pharmacist review</h2>
-          <p className="mt-2 text-sm leading-6 text-text-muted">
-            Prescription upload and pharmacist verification are being prepared
-            for future use. No regulated medicine request can be submitted in
-            this demo.
-          </p>
-          <ButtonLink href={routes.cart} className="mt-4">
-            Review cart
-          </ButtonLink>
-        </div>
+      <BuyerPage title="Checkout" backHref={routes.cart} backLabel="Cart">
+        <p role="alert" className="rounded-2xl bg-warning-soft p-6 text-sm">This service is not available yet.</p>
       </BuyerPage>
     );
+  }
+
+  const { date: today } = lagosNow();
 
   return (
-    <BuyerPage
-      title="Checkout"
-      description="Review your order and choose how you want to receive it."
-      backHref={routes.cart}
-      backLabel="Back to cart"
-    >
-      {notice && (
-        <div
-          role="status"
-          className="mb-4 flex items-start gap-2 rounded-xl border border-action/20 bg-surface-brand-soft px-4 py-3 text-sm text-text"
-        >
-          <Info className="mt-0.5 size-4 shrink-0 text-action" />
-          <span>{notice}</span>
-        </div>
-      )}
-      <form
-        onSubmit={submit}
-        className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_390px]"
-      >
-        <div className="space-y-4">
-          <CheckoutSection
-            number="1"
-            icon={<PackageCheck />}
-            title="Fulfillment method"
-            description="Choose how you want to receive your order."
-          >
-            <fieldset className="grid gap-3 sm:grid-cols-2">
-              <legend className="sr-only">Fulfillment method</legend>
-              {(!isPharmacy || deliveryAvailable) && (!isGas || deliveryAvailable) && (
-                <ChoiceCard
-                  name="fulfillment"
-                  value="delivery"
-                  checked={fulfillment === "delivery"}
-                  onChange={() => chooseFulfillment("delivery")}
-                  icon={<Bike />}
-                  title="Delivery"
-                  description="By a QuickErrand runner"
-                  disabled={!runnerCapacity}
-                  badge={runnerCapacity ? "Available" : "No runners active"}
-                />
-              )}
-              <ChoiceCard
-                name="fulfillment"
-                value="pickup"
-                checked={fulfillment === "pickup"}
-                onChange={() => chooseFulfillment("pickup")}
-                icon={<Store />}
-                title="Pickup"
-                description="Collect it yourself"
-              />
-            </fieldset>
-            {!deliveryAvailable && (
-              <div className="mt-3 flex flex-col gap-3 rounded-xl border border-warning/25 bg-warning-soft p-3 text-sm sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex items-start gap-2">
-                  <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warning" />
-                  <p>
-                    {isGas && !gasRunnerEligible
-                      ? "Gas refill orders require an active motorcycle runner with gas handling eligibility. Pickup remains available."
-                      : isPharmacy && !pharmacyItemsDeliveryEligible
-                        ? "One or more pharmacy products are not eligible for runner delivery. Pickup remains available."
-                        : "No eligible runner capacity is available. Pickup is the only option for this request."}
-                  </p>
-                </div>
-                <Button
-                  type="button"
-                  className="shrink-0"
-                  onClick={() => chooseFulfillment("pickup")}
-                >
-                  Use pickup
-                </Button>
+    <BuyerPage title="Checkout" description={`Order from ${first.vendorName}`} backHref={routes.cart} backLabel="Cart">
+      <form onSubmit={placeOrder} className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_360px]" noValidate>
+        <div className="grid gap-5">
+          <section className="rounded-2xl border border-border bg-surface p-5" aria-labelledby="dropoff-heading">
+            <h2 id="dropoff-heading" className="flex items-center gap-2 font-semibold">
+              <MapPin className="size-4 text-action" aria-hidden="true" /> Deliver to
+            </h2>
+            {addressError ? (
+              <div className="mt-3">
+                <ErrorState title="We couldn’t load your saved places" retry={reloadAddresses} />
               </div>
-            )}
-          </CheckoutSection>
-
-          {isDelivery && deliveryAvailable && (
-            <CheckoutSection
-              number="2"
-              icon={<MapPin />}
-              title="Delivery location"
-              description="Choose a saved place or add a delivery address."
-              action={
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowDeliveryMap(!showDeliveryMap)}
-                    className="inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-action hover:bg-surface-brand-soft transition-colors"
-                  >
-                    <MapIcon className="size-3.5" />
-                    <span>{showDeliveryMap ? "Hide Map" : "View Route Map"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openPlaceEditor()}
-                    className="inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-action hover:bg-surface-brand-soft transition-colors"
-                  >
-                    <Plus className="size-3.5" /> Add location
-                  </button>
-                </div>
-              }
-            >
-              <fieldset className="space-y-2">
-                <legend className="sr-only">Saved delivery locations</legend>
-                {state.profile.places.map((place) => (
-                  <div
-                    key={place.id}
-                    className="flex cursor-pointer items-start gap-3 rounded-xl border border-border p-3 transition-colors has-checked:border-action has-checked:bg-surface-brand-soft"
-                  >
-                    <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-3">
-                      <input
-                        type="radio"
-                        name="delivery-location"
-                        className="mt-1 size-4 accent-action"
-                        checked={selectedPlaceId === place.id}
-                        onChange={() => setSelectedPlaceId(place.id)}
-                      />
-                      <span className="min-w-0 flex-1">
-                        <span className="flex flex-wrap items-center gap-2 text-sm font-medium">
-                          {place.label}
-                          {place.isDefault && (
-                            <span className="rounded-full bg-success-soft px-2 py-0.5 text-[11px] font-medium text-success">
-                              Default
-                            </span>
-                          )}
-                        </span>
-                        <span className="mt-0.5 block text-xs text-text-muted">
-                          {place.address}
-                        </span>
-                        {(place.landmark || place.instructions) && (
-                          <span className="mt-1 block text-xs leading-5 text-text-muted">
-                            {[place.landmark, place.instructions]
-                              .filter(Boolean)
-                              .join(" · ")}
-                          </span>
-                        )}
-                      </span>
-                    </label>
-                    <button
-                      type="button"
-                      className="grid size-9 shrink-0 place-items-center rounded-lg text-text-muted hover:bg-surface hover:text-action"
-                      onClick={(event) => {
-                        event.preventDefault();
-                        openPlaceEditor(place);
-                      }}
-                      aria-label={`Edit ${place.label}`}
-                    >
-                      <Pencil className="size-4" />
-                    </button>
-                  </div>
-                ))}
-              </fieldset>
-
-              {showDeliveryMap && (
-                <div className="mt-4 space-y-2">
-                  <InteractiveCampusMap
-                    pickupCoords={vendorCoords}
-                    dropoffCoords={deliveryCoords}
-                    route={checkoutRoute?.polyline}
-                    routeInfo={checkoutRoute}
-                    interactiveMode="none"
-                    heightClass="h-[280px] sm:h-[320px]"
-                  />
-                  <div className="flex items-center justify-between px-1 text-xs text-text-muted">
-                    <span>
-                      Vendor: <strong className="text-text">{vendor?.name || "Campus Store"}</strong>
+            ) : !addresses ? (
+              <p className="mt-3 text-sm text-text-muted" role="status">Loading your saved places…</p>
+            ) : (
+              <fieldset className="mt-3 grid gap-2">
+                <legend className="sr-only">Delivery location</legend>
+                {addresses.map((address) => (
+                  <label key={address.id} className="flex cursor-pointer items-start gap-3 rounded-xl border border-border p-3 has-[:checked]:border-action">
+                    <input
+                      type="radio"
+                      name="dropoff"
+                      className="mt-1 accent-action"
+                      checked={selected === address.id}
+                      onChange={() => setAddressChoice(address.id)}
+                    />
+                    <span className="text-sm">
+                      <span className="font-medium">{address.label}</span>
+                      <span className="block text-text-muted">{address.landmark ?? address.addressText}</span>
                     </span>
-                    {checkoutRoute && (
-                      <span>
-                        Route: <strong className="text-action">{formatDistance(checkoutRoute.distanceMeters)}</strong> (~{checkoutRoute.estimatedMinutes} mins)
-                      </span>
-                    )}
-                  </div>
-                </div>
-              )}
-              {placeEditor && (
-                <PlaceEditor
-                  draft={placeDraft}
-                  setDraft={setPlaceDraft}
-                  editing={placeEditor !== "new"}
-                  cancel={() => setPlaceEditor(null)}
-                  save={savePlace}
-                />
-              )}
-            </CheckoutSection>
-          )}
-
-          {isDelivery &&
-            runnerCapacity &&
-            (!isPharmacy || pharmacyItemsDeliveryEligible) && (
-              <CheckoutSection
-                number="3"
-                icon={<UserRound />}
-                title="Runner assignment"
-                description="QuickErrand manages matching. A runner request is subject to eligibility, availability and acceptance."
-              >
-                <fieldset className="grid gap-3 sm:grid-cols-2">
-                  <legend className="sr-only">Runner assignment method</legend>
-                  <ChoiceCard
-                    name="assignment"
-                    value="automatic"
-                    checked={assignment === "automatic"}
-                    onChange={() => setAssignment("automatic")}
-                    icon={<Bike />}
-                    title="Automatic matching"
-                    description="Fastest eligible available runner"
-                    badge="Recommended"
-                  />
-                  <ChoiceCard
-                    name="assignment"
-                    value="chosen"
-                    checked={assignment === "chosen"}
-                    onChange={() => setAssignment("chosen")}
-                    icon={<UserRound />}
-                    title="Choose my runner"
-                    description="Request a specific eligible runner"
-                  />
-                </fieldset>
-                <div className="mt-4">
-                  <FormField
-                    label={
-                      assignment === "chosen"
-                        ? "Requested runner"
-                        : "Preferred runner (optional)"
-                    }
-                    htmlFor="preferred-runner"
-                    hint="Selection is a preference, not a guaranteed assignment. The runner must still be eligible, available and accept."
-                  >
-                    <SelectInput
-                      id="preferred-runner"
-                      value={preferredRunner}
-                      required={assignment === "chosen"}
-                      onChange={(event) =>
-                        setPreferredRunner(event.target.value)
-                      }
-                    >
-                      <option value="">
-                        {assignment === "chosen"
-                          ? "Choose an available runner"
-                          : "No preference — fastest available"}
-                      </option>
-                      {runners
-                        .filter(
-                          (runner) =>
-                            runner.available &&
-                            (!isPharmacy || runner.pharmacyEligible) &&
-                            (!isGas || runner.gasEligible),
-                        )
-                        .map((runner) => (
-                          <option key={runner.id} value={runner.id}>
-                            {runner.name} · {runner.detail}
-                          </option>
-                        ))}
-                    </SelectInput>
-                  </FormField>
-                </div>
-                <div className="mt-4 flex items-center justify-between rounded-xl border border-border bg-surface-subtle p-3 text-xs">
-                  <span className="text-text-muted">
-                    Runner capacity: <strong className="text-text">{runnerCapacity ? "Active runners on duty" : "No runners active"}</strong>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={toggleRunnerCapacity}
-                    className="font-medium text-action underline decoration-border underline-offset-4 hover:text-action"
-                  >
-                    {runnerCapacity ? "Simulate 0 runners active" : "Restore active runners"}
-                  </button>
-                </div>
-              </CheckoutSection>
-            )}
-
-          {isDelivery && deliveryAvailable && (
-            <CheckoutSection
-              number="4"
-              icon={<Zap />}
-              title="Priority handling (optional)"
-              description="Ask us to check whether the vendor and an eligible runner can prioritize this request."
-              action={
-                <Toggle
-                  checked={urgent}
-                  onChange={setUrgent}
-                  label="Request priority handling"
-                />
-              }
-            >
-              <div className="rounded-xl border border-warning/25 bg-warning-soft p-3 text-xs leading-5 text-text-muted">
-                Priority depends on live availability and does not guarantee
-                faster delivery. If selected, a disclosed{" "}
-                {formatNaira(URGENCY_FEE_MINOR)} fee is included in this request
-                and remains reviewable before payment.
-              </div>
-            </CheckoutSection>
-          )}
-
-          {isDelivery && deliveryAvailable && (
-            <CheckoutSection
-              number="5"
-              icon={<Heart />}
-              title="Tip your runner (optional)"
-              description="The full tip is attributed to the runner who completes the delivery."
-            >
-              <fieldset>
-                <legend className="sr-only">Runner tip</legend>
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-                  {(
-                    [
-                      ["none", "No tip"],
-                      ["200", "₦200"],
-                      ["500", "₦500"],
-                      ["1000", "₦1,000"],
-                      ["custom", "Custom"],
-                    ] as const
-                  ).map(([value, label]) => (
-                    <label
-                      key={value}
-                      className="cursor-pointer rounded-xl border border-border px-3 py-2.5 text-center text-sm font-medium transition-colors has-checked:border-action has-checked:bg-surface-brand-soft has-checked:text-action has-focus-visible:outline has-focus-visible:outline-offset-2 has-focus-visible:outline-action"
-                    >
-                      <input
-                        type="radio"
-                        name="tip"
-                        value={value}
-                        checked={tipChoice === value}
-                        onChange={() => setTipChoice(value)}
-                        className="sr-only"
-                      />
-                      {label}
-                    </label>
-                  ))}
-                </div>
-                {tipChoice === "custom" && (
-                  <div className="mt-3 max-w-xs">
-                    <FormField
-                      label="Custom tip amount"
-                      htmlFor="custom-tip"
-                      hint="Enter an amount in naira."
-                    >
-                      <TextInput
-                        id="custom-tip"
-                        type="number"
-                        inputMode="numeric"
-                        min="1"
-                        step="1"
-                        value={customTip}
-                        onChange={(event) => setCustomTip(event.target.value)}
-                        placeholder="e.g. 750"
-                        required
-                      />
-                    </FormField>
-                  </div>
+                  </label>
+                ))}
+                <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-border p-3 has-[:checked]:border-action">
+                  <input type="radio" name="dropoff" className="accent-action" checked={usePicker} onChange={() => setAddressChoice("picker")} />
+                  <span className="text-sm font-medium">Choose another location</span>
+                </label>
+                {usePicker && (
+                  <LocationPicker label="Delivery landmark" value={picked} onChange={setPicked} pinType="dropoff" required />
+                )}
+                {usePicker && !picked.coordinates && (
+                  <p className="text-xs text-text-muted">Pick a campus landmark so we can price delivery.</p>
                 )}
               </fieldset>
-            </CheckoutSection>
-          )}
+            )}
+            <div className="mt-4">
+              <FormField label="Delivery instructions (optional)" hint="Shared with your runner only for this order.">
+                <TextArea value={instructions} maxLength={280} onChange={(e) => setInstructions(e.target.value)} />
+              </FormField>
+            </div>
+          </section>
 
-          <CheckoutSection
-            number={isDelivery ? "6" : "2"}
-            icon={<CalendarClock />}
-            title="When do you need it?"
-            description="ASAP is subject to vendor readiness. Scheduled requests use a service window."
-          >
-            <fieldset className="grid gap-3 sm:grid-cols-2">
-              <legend className="sr-only">Order timing</legend>
-              <ChoiceCard
-                name="timing"
-                value="asap"
-                checked={timing === "asap"}
-                onChange={() => setTiming("asap")}
-                icon={<Clock3 />}
-                title="ASAP"
-                description={`Estimated ${vendor?.eta ?? "after confirmation"}`}
-              />
-              <ChoiceCard
-                name="timing"
-                value="scheduled"
-                checked={timing === "scheduled"}
-                onChange={() => setTiming("scheduled")}
-                icon={<CalendarClock />}
-                title="Schedule for later"
-                description="Choose a requested service window"
-              />
+          <section className="rounded-2xl border border-border bg-surface p-5" aria-labelledby="timing-heading">
+            <h2 id="timing-heading" className="flex items-center gap-2 font-semibold">
+              <CalendarClock className="size-4 text-action" aria-hidden="true" /> When
+            </h2>
+            <fieldset className="mt-3 flex flex-wrap gap-2">
+              <legend className="sr-only">Delivery timing</legend>
+              {(["asap", "scheduled"] as const).map((value) => (
+                <label key={value} className="flex items-center gap-2 rounded-xl border border-border px-3 py-2 text-sm has-[:checked]:border-action">
+                  <input type="radio" name="timing" className="accent-action" checked={timing === value} onChange={() => setTiming(value)} />
+                  {value === "asap" ? "As soon as possible" : "Schedule a window"}
+                </label>
+              ))}
             </fieldset>
-            {timing === "scheduled" && (
-              <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                <FormField label="Date" htmlFor="schedule-date">
-                  <TextInput
-                    id="schedule-date"
-                    type="date"
-                    min={getLagosDateAndTime().date}
-                    value={scheduledDate}
-                    onChange={(event) => setScheduledDate(event.target.value)}
-                    required
-                  />
+            {timing === "asap" ? (
+              <label className="mt-3 flex items-start gap-3 text-sm">
+                <input type="checkbox" className="mt-1 accent-action" checked={urgent} onChange={(e) => setUrgent(e.target.checked)} />
+                <span>
+                  <span className="flex items-center gap-1 font-medium"><Zap className="size-4 text-warning" aria-hidden="true" /> Urgent</span>
+                  <span className="text-text-muted">Prioritised dispatch. The urgency fee is shown in your total.</span>
+                </span>
+              </label>
+            ) : (
+              <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                <FormField label="Date">
+                  <TextInput type="date" min={today} value={scheduledDate} onChange={(e) => setScheduledDate(e.target.value)} required />
                 </FormField>
-                <FormField label="Preferred time" htmlFor="schedule-time">
-                  <TextInput
-                    id="schedule-time"
-                    type="time"
-                    min="08:00"
-                    max="20:00"
-                    value={scheduledTime}
-                    onChange={(event) => setScheduledTime(event.target.value)}
-                    required
-                  />
+                <FormField label={`From (${LAGOS_LABEL})`}>
+                  <TextInput type="time" value={scheduledStart} onChange={(e) => setScheduledStart(e.target.value)} required />
                 </FormField>
-                <p className="text-xs leading-5 text-text-muted sm:col-span-2">
-                  Demo vendor hours are 8:00 AM–8:00 PM. The vendor confirms the
-                  window, and runner capacity is rechecked near dispatch.
-                </p>
+                <FormField label={`To (${LAGOS_LABEL})`} error={scheduleError}>
+                  <TextInput type="time" value={scheduledEnd} onChange={(e) => setScheduledEnd(e.target.value)} required />
+                </FormField>
               </div>
             )}
-          </CheckoutSection>
+          </section>
 
-          <CheckoutSection
-            number={isDelivery ? "7" : "3"}
-            icon={<Phone />}
-            title="Contact details"
-            description="We use this number for important order and handover updates."
-          >
-            <div className="max-w-md">
-              <FormField label="Phone number" htmlFor="checkout-phone">
+          <section className="rounded-2xl border border-border bg-surface p-5" aria-labelledby="tip-heading">
+            <h2 id="tip-heading" className="font-semibold">Tip your runner (optional)</h2>
+            <p className="mt-1 text-xs text-text-muted">100% of tips go to your runner.</p>
+            <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Tip amount">
+              {TIP_CHOICES.map((amount) => (
+                <button
+                  key={amount}
+                  type="button"
+                  aria-pressed={tipKobo === amount && !customTip}
+                  onClick={() => {
+                    setCustomTip("");
+                    setTipKobo(amount);
+                  }}
+                  className="min-h-10 rounded-xl border border-border px-4 text-sm aria-pressed:border-action aria-pressed:bg-surface-brand-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                >
+                  {amount ? `₦${amount / 100}` : "No tip"}
+                </button>
+              ))}
+            </div>
+            <div className="mt-3 max-w-48">
+              <FormField label="Custom tip (₦)" error={tipError}>
                 <TextInput
-                  id="checkout-phone"
-                  name="phone"
-                  type="tel"
-                  autoComplete="tel"
-                  value={phone}
-                  onChange={(event) => setPhone(event.target.value)}
-                  required
+                  inputMode="numeric"
+                  value={customTip}
+                  onChange={(e) => {
+                    const digits = e.target.value.replace(/\D/g, "").slice(0, 6);
+                    setCustomTip(digits);
+                    setTipKobo(Number(digits || 0) * 100);
+                  }}
                 />
               </FormField>
             </div>
-          </CheckoutSection>
-          <DemoNotice>
-            This checkout uses simulated data. It does not contact a vendor,
-            runner, bank or payment provider.
-          </DemoNotice>
+          </section>
         </div>
 
-        <aside className="rounded-2xl border border-border bg-surface p-4 shadow-(--shadow-card) sm:p-5 xl:sticky xl:top-24">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <PackageCheck className="size-5 text-action" />
-              <h2 className="text-base font-semibold">Order summary</h2>
-            </div>
-            <ButtonLink
-              href={routes.cart}
-              variant="ghost"
-              className="min-h-9 px-2 text-xs"
-            >
-              Edit cart
-            </ButtonLink>
-          </div>
-          {vendor && (
-            <div className="mt-4 flex items-center gap-3 rounded-xl border border-border p-3">
-              <Image
-                src={vendor.image}
-                alt=""
-                width={72}
-                height={56}
-                className="h-14 w-18 rounded-lg object-cover"
-              />
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-semibold">{vendor.name}</p>
-                <p className="mt-0.5 truncate text-xs text-text-muted">
-                  {vendor.description}
-                </p>
-                <span className="mt-1 inline-flex rounded-full bg-success-soft px-2 py-0.5 text-[11px] font-medium text-success">
-                  {isExpress ? "Express checkout" : vendor.status}
-                </span>
-              </div>
-            </div>
-          )}
-          <ul className="mt-4 divide-y divide-border">
-            {state.cart.map((item) => (
-              <li key={item.id} className="flex gap-3 py-3 first:pt-0">
-                <Image
-                  src={item.image}
-                  alt=""
-                  width={48}
-                  height={48}
-                  className="size-12 shrink-0 rounded-lg object-cover"
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="flex justify-between gap-3 text-sm">
-                    <p className="font-medium">
-                      {item.quantity} × {item.name}
-                    </p>
-                    <p className="shrink-0 font-medium">
-                      {formatNaira(item.unitPriceMinor * item.quantity)}
-                    </p>
-                  </div>
-                  {item.options.length > 0 && (
-                    <p className="mt-1 text-xs leading-5 text-text-muted">
-                      {item.options.join(" · ")}
-                    </p>
-                  )}
-                </div>
+        <aside className="rounded-2xl border border-border bg-surface p-5 shadow-card lg:sticky lg:top-24">
+          <h2 className="mb-4 text-lg font-semibold">Order summary</h2>
+          {/* Once priced, the quote lists the items with their options. */}
+          {!quote && <ul className="mb-4 space-y-1 text-sm">
+            {cart.map((item) => (
+              <li key={item.id} className="flex justify-between gap-2">
+                <span>{item.quantity} × {item.name}</span>
               </li>
             ))}
-          </ul>
-          <dl className="space-y-2.5 border-t border-border pt-4 text-sm">
-            <SummaryLine label="Subtotal" value={cartSubtotalMinor} />
-            {isDelivery && (
-              <SummaryLine label="Delivery fee" value={deliveryMinor} />
-            )}
-            <SummaryLine label="Service fee" value={serviceFeeMinor} />
-            {urgencyMinor > 0 && (
-              <SummaryLine label="Priority handling" value={urgencyMinor} />
-            )}
-            {isDelivery && <SummaryLine label="Runner tip" value={tipMinor} />}
-            <div className="flex items-center justify-between border-t border-border pt-3 text-base font-semibold">
-              <dt>{isExpress ? "Total" : "Estimated total"}</dt>
-              <dd className="text-action">{formatNaira(total)}</dd>
-            </div>
-          </dl>
-          <div className="mt-4 rounded-xl bg-surface-brand-soft p-3">
-            <div className="flex items-start gap-2">
-              <Clock3 className="mt-0.5 size-4 shrink-0 text-action" />
-              <div>
-                <p className="text-sm font-medium">
-                  {timing === "scheduled"
-                    ? "Requested service window"
-                    : isDelivery
-                      ? `Estimated delivery ${vendor?.eta ?? "after confirmation"}`
-                      : "Pickup after vendor confirmation"}
-                </p>
-                <p className="mt-1 text-xs leading-5 text-text-muted">
-                  Timing may change after availability and final pricing are
-                  confirmed.
-                </p>
-              </div>
-            </div>
-          </div>
-          <div className="mt-4">
-            <h3 className="flex items-center gap-2 text-sm font-semibold">
-              <CreditCard className="size-4 text-action" /> Payment workflow
-            </h3>
-            {isExpress ? (
-              <ol className="mt-3 space-y-2">
-                <WorkflowStep number="1" title={`Pay ${formatNaira(total)} securely`}>
-                  Payment is verified online before the kitchen begins cooking.
-                </WorkflowStep>
-                <WorkflowStep number="2" title="Kitchen auto-accepts & prepares">
-                  Order confirmed immediately with no waiting screens.
-                </WorkflowStep>
-                <WorkflowStep number="3" title={isDelivery ? "Fast runner delivery" : "Self-collection"}>
-                  {isDelivery
-                    ? "QuickErrand assigns an eligible runner near pickup readiness."
-                    : "Collect your order from the kitchen once ready."}
-                </WorkflowStep>
-              </ol>
-            ) : (
-              <ol className="mt-3 space-y-2">
-                <WorkflowStep number="1" title="Submit order request">
-                  No money is collected at this stage.
-                </WorkflowStep>
-                <WorkflowStep number="2" title="Vendor confirms or revises">
-                  You approve any change to availability or final price.
-                </WorkflowStep>
-                <WorkflowStep number="3" title="Complete payment">
-                  Payment becomes available only after confirmation.
-                </WorkflowStep>
-              </ol>
-            )}
-          </div>
-          <Button
-            type="submit"
-            className="mt-5 w-full"
-            disabled={submitting}
-          >
-            {submitting
-              ? isExpress
-                ? "Verifying payment…"
-                : "Submitting request…"
-              : isExpress
-                ? `Pay ${formatNaira(total)}`
-                : "Submit order request"}
+          </ul>}
+          <QuoteBreakdown
+            quote={quote}
+            loading={loading}
+            error={quoteError}
+            retry={retry}
+            emptyHint="Choose where and when to deliver to see your total."
+          />
+          {submitError && (
+            <p role="alert" className="mt-4 rounded-xl bg-danger-soft p-3 text-sm text-danger">{submitError}</p>
+          )}
+          <Button type="submit" className="mt-5 w-full" disabled={!quote || loading || submitting} aria-busy={submitting}>
+            {submitting ? "Placing order…" : quote ? "Place order and pay" : "Place order"}
           </Button>
-          <p className="mt-3 flex items-start gap-2 text-xs leading-5 text-text-muted">
-            <ShieldCheck className="mt-0.5 size-4 shrink-0 text-success" />
-            {isExpress
-              ? `Auto-accepted by ${vendor?.name}. Full refund if unfulfilled.`
-              : "You will review the confirmed total before any demo payment step."}
+          <p className="mt-3 text-xs leading-5 text-text-muted">
+            You’ll pay securely with Paystack. Some vendors confirm availability first; if so, we’ll ask you to pay once they accept. By placing this order you agree to our{" "}
+            <Link className="underline" href={routes.terms}>Terms</Link>.
           </p>
         </aside>
       </form>
-      {matchingModalOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="matching-modal-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
-        >
-          <div className="relative w-full max-w-md rounded-2xl border border-border bg-surface p-6 shadow-xl animate-in fade-in zoom-in-95 duration-200">
-            {matchingStep === "searching" && (
-              <div className="flex flex-col items-center text-center">
-                <div className="relative mb-5 flex size-20 items-center justify-center">
-                  <span className="absolute inline-flex size-full animate-ping rounded-full bg-action/20" />
-                  <span className="absolute inline-flex size-14 animate-pulse rounded-full bg-action/30" />
-                  <div className="relative grid size-12 place-items-center rounded-full bg-action text-on-action shadow-md">
-                    <Bike className="size-6 animate-pulse" />
-                  </div>
-                </div>
-                <h3
-                  id="matching-modal-title"
-                  className="text-lg font-semibold text-text"
-                >
-                  Matching an available runner…
-                </h3>
-                <p className="mt-2 text-sm leading-6 text-text-muted">
-                  Checking active runners near{" "}
-                  <strong className="text-text">
-                    {vendor?.name || "the vendor"}
-                  </strong>{" "}
-                  to deliver your freshly prepared meal immediately.
-                </p>
-                <div className="mt-4 flex items-center gap-2 rounded-full bg-surface-subtle px-3 py-1.5 text-xs text-text-muted">
-                  <Clock3 className="size-3.5 text-action animate-spin" />
-                  <span>Verifying runner shifts & capacity…</span>
-                </div>
-              </div>
-            )}
-
-            {matchingStep === "preview_match" && (
-              <div className="flex flex-col text-left">
-                <div className="flex items-center justify-between pb-3 border-b border-border">
-                  <div className="flex items-center gap-2">
-                    <span className="grid size-8 place-items-center rounded-full bg-success-soft text-success">
-                      <Check className="size-4 stroke-[3]" />
-                    </span>
-                    <h3
-                      id="matching-modal-title"
-                      className="text-base font-semibold text-text"
-                    >
-                      Runner Available!
-                    </h3>
-                  </div>
-                  <span className="rounded-full bg-surface-subtle px-2.5 py-1 text-xs font-medium text-action flex items-center gap-1">
-                    <Clock3 className="size-3" />
-                    Hold: {holdCountdown}s
-                  </span>
-                </div>
-
-                {/* Runner Profile Card */}
-                <div className="mt-4 rounded-xl border border-border bg-surface-subtle p-4">
-                  <div className="flex items-start gap-3">
-                    <div className="grid size-12 shrink-0 place-items-center rounded-full bg-surface-brand-soft text-action font-semibold text-base">
-                      {matchedRunner?.name?.slice(0, 1) || "R"}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <h4 className="text-sm font-semibold text-text truncate">
-                          {matchedRunner?.name}
-                        </h4>
-                        <span className="inline-flex items-center gap-1 rounded-md bg-surface px-1.5 py-0.5 text-xs font-semibold text-action border border-border">
-                          ★ {matchedRunner?.rating || "4.8"}
-                        </span>
-                      </div>
-                      <p className="mt-0.5 text-xs font-medium text-text-muted flex items-center gap-1">
-                        <Bike className="size-3.5 text-action" />
-                        <span>{matchedRunner?.vehicle || "Bicycle"}</span>
-                      </p>
-                      <p className="mt-1.5 text-xs text-text-muted flex items-center gap-1">
-                        <MapPin className="size-3.5 text-action shrink-0" />
-                        <span className="truncate">
-                          {matchedRunner?.location || "Near campus food court"}
-                        </span>
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="mt-3 pt-3 border-t border-border/60 flex items-center justify-between text-xs">
-                    <span className="text-text-muted">Estimated pickup:</span>
-                    <strong className="text-success">
-                      {matchedRunner?.etaMinutes || "5–7 mins"}
-                    </strong>
-                  </div>
-                </div>
-
-                <p className="mt-3 text-xs leading-5 text-text-muted">
-                  Meals from{" "}
-                  <strong className="text-text">{vendor?.name}</strong> are
-                  freshly prepared and ready for handover. Proceeding will assign{" "}
-                  <strong className="text-text">{matchedRunner?.name}</strong>{" "}
-                  for immediate pickup.
-                </p>
-
-                <div className="mt-5 flex flex-col gap-2 sm:flex-row">
-                  <Button
-                    type="button"
-                    className="flex-1"
-                    disabled={submitting}
-                    onClick={executeOrderPlacement}
-                  >
-                    {isExpress
-                      ? `Proceed & Pay ${formatNaira(total)}`
-                      : "Proceed with Delivery"}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    className="flex-1"
-                    onClick={() => {
-                      setMatchingModalOpen(false);
-                      setMatchingStep("searching");
-                    }}
-                  >
-                    Cancel
-                  </Button>
-                </div>
-              </div>
-            )}
-
-            {matchingStep === "processing" && (
-              <div className="flex flex-col items-center text-center py-4">
-                <div className="relative mb-5 flex size-16 items-center justify-center">
-                  <span className="absolute inline-flex size-full animate-ping rounded-full bg-action/20" />
-                  <div className="relative grid size-12 place-items-center rounded-full bg-action text-on-action shadow-md">
-                    <Clock3 className="size-6 animate-spin" />
-                  </div>
-                </div>
-                <h3
-                  id="matching-modal-title"
-                  className="text-lg font-semibold text-text"
-                >
-                  Confirming with {matchedRunner?.name}…
-                </h3>
-                <p className="mt-2 text-sm leading-6 text-text-muted">
-                  Securing your runner assignment and finalizing order with{" "}
-                  <strong className="text-text">{vendor?.name}</strong>.
-                </p>
-              </div>
-            )}
-
-            {matchingStep === "confirmed" && (
-              <div className="flex flex-col items-center text-center py-4">
-                <div className="mb-5 grid size-16 place-items-center rounded-full bg-success-soft text-success shadow-inner">
-                  <Check className="size-8 stroke-[2.5]" />
-                </div>
-                <h3
-                  id="matching-modal-title"
-                  className="text-lg font-semibold text-text"
-                >
-                  Delivery Confirmed!
-                </h3>
-                <p className="mt-2 text-sm leading-6 text-text-muted">
-                  <strong className="text-text">{matchedRunner?.name}</strong> is
-                  heading to <strong className="text-text">{vendor?.name}</strong>{" "}
-                  now. Redirecting to your live order…
-                </p>
-              </div>
-            )}
-
-            {matchingStep === "no_capacity" && (
-              <div className="flex flex-col items-center text-center">
-                <div className="mb-4 grid size-14 place-items-center rounded-full bg-warning-soft text-warning">
-                  <TriangleAlert className="size-7" />
-                </div>
-                <h3
-                  id="matching-modal-title"
-                  className="text-lg font-semibold text-text"
-                >
-                  No Delivery Runners Available
-                </h3>
-                <div className="mt-3 rounded-xl border border-warning/25 bg-warning-soft p-3.5 text-left">
-                  <p className="text-sm font-medium text-text">
-                    No eligible runner capacity is available. Pickup is the only
-                    option for this request.
-                  </p>
-                </div>
-                <p className="mt-3 text-xs leading-5 text-text-muted text-left">
-                  Meals from{" "}
-                  <strong className="text-text">
-                    {vendor?.name || "this kitchen"}
-                  </strong>{" "}
-                  are freshly prepared and ready for handover. Because all
-                  runners on campus are currently offline or busy, delivery
-                  cannot be dispatched right now. You can pick up your order
-                  directly from the counter without any delivery fee.
-                </p>
-                <div className="mt-5 flex w-full flex-col gap-2 sm:flex-row">
-                  <Button
-                    type="button"
-                    className="flex-1"
-                    onClick={() => {
-                      chooseFulfillment("pickup");
-                      setMatchingModalOpen(false);
-                      setMatchingStep("searching");
-                      setNotice(
-                        "Fulfillment switched to Pickup. Delivery fee has been removed.",
-                      );
-                    }}
-                  >
-                    Switch to Pickup
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    className="flex-1"
-                    onClick={() => {
-                      setMatchingModalOpen(false);
-                      setMatchingStep("searching");
-                    }}
-                  >
-                    Keep cart & close
-                  </Button>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
     </BuyerPage>
-  );
-}
-
-function CheckoutSection({
-  number,
-  icon,
-  title,
-  description,
-  action,
-  children,
-}: {
-  number: string;
-  icon: ReactNode;
-  title: string;
-  description: string;
-  action?: ReactNode;
-  children: ReactNode;
-}) {
-  return (
-    <section className="rounded-2xl border border-border bg-surface p-4 sm:p-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 items-start gap-3">
-          <span className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-lg bg-surface-brand-soft text-action [&_svg]:size-4">
-            {icon}
-          </span>
-          <div>
-            <h2 className="text-base font-semibold">
-              {number}. {title}
-            </h2>
-            <p className="mt-0.5 text-xs leading-5 text-text-muted">
-              {description}
-            </p>
-          </div>
-        </div>
-        {action}
-      </div>
-      <div className="mt-4">{children}</div>
-    </section>
-  );
-}
-
-function ChoiceCard({
-  name,
-  value,
-  checked,
-  onChange,
-  icon,
-  title,
-  description,
-  badge,
-  disabled,
-}: {
-  name: string;
-  value: string;
-  checked: boolean;
-  onChange: () => void;
-  icon: ReactNode;
-  title: string;
-  description: string;
-  badge?: string;
-  disabled?: boolean;
-}) {
-  return (
-    <label className="relative flex min-h-20 cursor-pointer items-center gap-3 rounded-xl border border-border p-3 transition-colors has-[:checked]:border-action has-checked:bg-surface-brand-soft has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50 has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-focus-visible:outline-offset-2 has-[:focus-visible]:outline-action">
-      <input
-        type="radio"
-        name={name}
-        value={value}
-        checked={checked}
-        onChange={onChange}
-        disabled={disabled}
-        className="sr-only"
-      />
-      <span className="grid size-10 shrink-0 place-items-center rounded-full bg-surface-subtle text-action [&_svg]:size-5">
-        {icon}
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="flex flex-wrap items-center gap-2 text-sm font-semibold">
-          {title}
-          {badge && (
-            <span className="rounded-full bg-success-soft px-2 py-0.5 text-[10px] font-medium text-success">
-              {badge}
-            </span>
-          )}
-        </span>
-        <span className="mt-0.5 block text-xs leading-5 text-text-muted">
-          {description}
-        </span>
-      </span>
-      <span
-        aria-hidden="true"
-        className={`grid size-5 shrink-0 place-items-center rounded-full border ${checked ? "border-action bg-action text-on-action" : "border-border text-transparent"}`}
-      >
-        <Check className="size-3" />
-      </span>
-    </label>
-  );
-}
-
-function Toggle({
-  checked,
-  onChange,
-  label,
-}: {
-  checked: boolean;
-  onChange: (checked: boolean) => void;
-  label: string;
-}) {
-  return (
-    <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium">
-      <span>{checked ? "On" : "Off"}</span>
-      <input
-        type="checkbox"
-        className="peer sr-only"
-        checked={checked}
-        onChange={(event) => onChange(event.target.checked)}
-        aria-label={label}
-      />
-      <span className="relative h-6 w-11 rounded-full bg-border transition-colors after:absolute after:left-1 after:top-1 after:size-4 after:rounded-full after:bg-surface after:transition-transform peer-checked:bg-action peer-checked:after:translate-x-5 peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-action" />
-    </label>
-  );
-}
-
-function PlaceEditor({
-  draft,
-  setDraft,
-  editing,
-  cancel,
-  save,
-}: {
-  draft: typeof blankPlace;
-  setDraft: React.Dispatch<React.SetStateAction<typeof blankPlace>>;
-  editing: boolean;
-  cancel: () => void;
-  save: () => void;
-}) {
-  return (
-    <div className="mt-4 grid gap-3 rounded-xl border border-border bg-surface-subtle p-4 sm:grid-cols-2">
-      <FormField label="Location label" htmlFor="place-label">
-        <TextInput
-          id="place-label"
-          value={draft.label}
-          onChange={(event) =>
-            setDraft((current) => ({ ...current, label: event.target.value }))
-          }
-          placeholder="e.g. Hostel"
-          required
-        />
-      </FormField>
-      <FormField label="Address" htmlFor="place-address">
-        <TextInput
-          id="place-address"
-          value={draft.address}
-          onChange={(event) =>
-            setDraft((current) => ({ ...current, address: event.target.value }))
-          }
-          placeholder="Building and campus"
-          required
-        />
-      </FormField>
-      <div className="sm:col-span-2">
-        <label className="mb-1 block text-xs font-medium text-text-muted">
-          Quick Campus Landmarks
-        </label>
-        <div className="flex flex-wrap gap-1.5">
-          {[
-            "Suleiman Hall",
-            "Danfodio Hall",
-            "Queen Amina Hall",
-            "Ribadu Hall",
-            "Kashim Ibrahim Library (KIL)",
-            "Samaru Main Gate",
-            "Faculty of Science",
-          ].map((name) => (
-            <button
-              key={name}
-              type="button"
-              onClick={() => {
-                setDraft((current) => ({
-                  ...current,
-                  landmark: name,
-                  address: current.address || `${name}, Samaru Campus`,
-                }));
-              }}
-              className="rounded-full border border-border bg-surface px-2.5 py-1 text-xs text-text hover:border-action hover:text-action transition-colors"
-            >
-              {name}
-            </button>
-          ))}
-        </div>
-      </div>
-      <FormField label="Landmark (optional)" htmlFor="place-landmark">
-        <TextInput
-          id="place-landmark"
-          value={draft.landmark}
-          onChange={(event) =>
-            setDraft((current) => ({
-              ...current,
-              landmark: event.target.value,
-            }))
-          }
-          placeholder="e.g. Beside the library"
-        />
-      </FormField>
-      <FormField
-        label="Delivery instructions (optional)"
-        htmlFor="place-instructions"
-      >
-        <TextArea
-          id="place-instructions"
-          className="min-h-20"
-          value={draft.instructions}
-          onChange={(event) =>
-            setDraft((current) => ({
-              ...current,
-              instructions: event.target.value,
-            }))
-          }
-          placeholder="e.g. Call at the gate"
-        />
-      </FormField>
-      <div className="flex justify-end gap-2 sm:col-span-2">
-        <Button type="button" variant="secondary" onClick={cancel}>
-          Cancel
-        </Button>
-        <Button type="button" onClick={save}>
-          {editing ? "Save changes" : "Save location"}
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-function SummaryLine({ label, value }: { label: string; value: number }) {
-  return (
-    <div className="flex justify-between gap-3">
-      <dt className="text-text-muted">{label}</dt>
-      <dd>{formatNaira(value)}</dd>
-    </div>
-  );
-}
-
-function WorkflowStep({
-  number,
-  title,
-  children,
-}: {
-  number: string;
-  title: string;
-  children: ReactNode;
-}) {
-  return (
-    <li className="flex items-start gap-2 text-xs">
-      <span className="grid size-5 shrink-0 place-items-center rounded-full bg-surface-brand-soft font-semibold text-action">
-        {number}
-      </span>
-      <span>
-        <span className="block font-medium text-text">{title}</span>
-        <span className="mt-0.5 block leading-5 text-text-muted">
-          {children}
-        </span>
-      </span>
-    </li>
   );
 }

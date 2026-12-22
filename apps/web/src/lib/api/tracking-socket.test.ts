@@ -1,18 +1,23 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, type Mock } from "vitest";
 import {
   subscribeToRunnerAlerts,
+  subscribeToOrderChat,
+  subscribeToOrderTracking,
   emitRunnerLocation,
   getTrackingSocket,
   disconnectTrackingSocket,
 } from "./tracking-socket";
 import { io } from "socket.io-client";
 
+type Handler = (data?: unknown) => void;
+type MockSocket = { emit: Mock; __trigger: (event: string, data?: unknown) => void };
+
 vi.mock("./api-client", () => ({
   getStoredToken: vi.fn(() => "test-access-token"),
 }));
 
 vi.mock("socket.io-client", () => {
-  const listeners: Record<string, Function[]> = {};
+  const listeners: Record<string, Handler[]> = {};
   const mockSocket = {
     connected: false,
     connect: vi.fn().mockImplementation(() => {
@@ -24,16 +29,16 @@ vi.mock("socket.io-client", () => {
       listeners["disconnect"]?.forEach((fn) => fn());
     }),
     emit: vi.fn(),
-    on: vi.fn().mockImplementation((event: string, handler: Function) => {
+    on: vi.fn().mockImplementation((event: string, handler: Handler) => {
       if (!listeners[event]) listeners[event] = [];
       listeners[event].push(handler);
     }),
-    off: vi.fn().mockImplementation((event: string, handler: Function) => {
+    off: vi.fn().mockImplementation((event: string, handler: Handler) => {
       if (listeners[event]) {
         listeners[event] = listeners[event].filter((h) => h !== handler);
       }
     }),
-    __trigger: (event: string, data?: any) => {
+    __trigger: (event: string, data?: unknown) => {
       listeners[event]?.forEach((fn) => fn(data));
     },
     __reset: () => {
@@ -52,7 +57,7 @@ describe("Tracking Socket - Runner Alerts", () => {
   });
 
   it("joins runner channel on connect and receives new offer alerts", () => {
-    const socket = getTrackingSocket() as any;
+    const socket = getTrackingSocket() as unknown as MockSocket;
     const onOffer = vi.fn();
     const onConn = vi.fn();
 
@@ -96,7 +101,7 @@ describe("Tracking Socket - Runner Alerts", () => {
   });
 
   it("emits runner GPS location updates to tracking room", () => {
-    const socket = getTrackingSocket() as any;
+    const socket = getTrackingSocket() as unknown as MockSocket;
     emitRunnerLocation("order-999", {
       latitude: 11.152,
       longitude: 7.649,
@@ -111,5 +116,24 @@ describe("Tracking Socket - Runner Alerts", () => {
       heading: 90,
       speedMps: 4.5,
     });
+  });
+
+  it("delivers chat messages for one order and leaves the shared room only after the last subscriber", () => {
+    const socket = getTrackingSocket() as unknown as MockSocket;
+    socket.emit.mockClear();
+    const onMessage = vi.fn();
+    const unsubChat = subscribeToOrderChat("order-1", onMessage);
+    const unsubTracking = subscribeToOrderTracking("order-1", vi.fn());
+    expect(socket.emit).toHaveBeenCalledWith("join_order_tracking", { orderId: "order-1" });
+
+    socket.__trigger("chat:message", { id: "m1", orderId: "order-1", messageText: "hi" });
+    socket.__trigger("chat:message", { id: "m2", orderId: "order-2", messageText: "other order" });
+    expect(onMessage).toHaveBeenCalledTimes(1);
+    expect(onMessage).toHaveBeenCalledWith(expect.objectContaining({ id: "m1" }));
+
+    unsubChat();
+    expect(socket.emit).not.toHaveBeenCalledWith("leave_order_tracking", { orderId: "order-1" });
+    unsubTracking();
+    expect(socket.emit).toHaveBeenCalledWith("leave_order_tracking", { orderId: "order-1" });
   });
 });

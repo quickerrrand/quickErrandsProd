@@ -44,13 +44,13 @@ Variable-weight goods, substitutions, and quantity changes require explicit pric
 
 ## Send Package
 
-Services → Send Package → pickup/drop-off places and contacts → package description, size/weight band, handling and allowed-content confirmation → ASAP or scheduled pickup window → route/zone and package eligibility check → server fee quote → automatic/preferred/open assignment if available → disclosed payment flow → one eligible runner accepts → pickup proof → in-transit updates → recipient PIN or approved exception proof → completion, receipt, and optional tip.
+Services → Send Package → pickup/drop-off places and contacts → package description, size/weight band, handling and allowed-content confirmation → ASAP or scheduled pickup window → route/zone and package eligibility check → server fee quote → buyer pays (captured on verification) → automatic/preferred/open assignment; no runner → cancel and refund to original method → one eligible runner accepts → pickup proof → in-transit updates → recipient PIN or approved exception proof → completion, receipt, and optional tip.
 
 Exact addresses and recipient details are withheld from unassigned runners. Prohibited, misdeclared, oversized, unsupported, or high-risk packages are rejected or sent to review under policy.
 
 ## Custom Errand
 
-Services → Custom Errand → defined safe category → task instructions, route/locations, stops, recipient, constraints and permitted attachments → eligibility/prohibited-task review → ASAP or scheduled window → system-generated fee quote → assignment mode → runner reviews the task and fixed earnings → payment/authorization per approved sequence → execution updates and proof → buyer completion/dispute path → runner earnings/tip.
+Services → Custom Errand → defined safe category → task instructions, route/locations, stops, recipient, constraints and permitted attachments → eligibility/prohibited-task review → ASAP or scheduled window → system-generated fee quote → assignment mode → buyer pays the quoted total (captured on verification; item costs are a capped estimate) → dispatch; a runner reviews the task and fixed earnings and accepts (no runner → cancel and refund to original method) → execution updates and proof → buyer completion/dispute path → runner earnings/tip.
 
 Unsupported or ambiguous work does not enter standard dispatch. Any purchase must use an approved vendor quote/payment route; runners do not pay out of pocket. Scope changes require buyer consent and a revised price where applicable.
 

@@ -1,5 +1,6 @@
 import {
   IsBoolean,
+  MaxLength,
   IsInt,
   IsNotEmpty,
   IsOptional,
@@ -63,21 +64,101 @@ export class UpdateCatalogItemDto {
   isAvailable?: boolean;
 }
 
+/** Accepts the contract names (minSelections/maxSelections/isRequired) and, for compatibility, minSelectable/maxSelectable. */
 export class CreateCatalogOptionGroupDto {
   @ApiProperty({ example: "Choose Protein" })
   @IsString()
   @IsNotEmpty()
+  @MaxLength(128)
   name!: string;
 
-  @ApiProperty({ example: 1, description: "Minimum number of choices required" })
+  @ApiPropertyOptional({ example: 1, description: "Minimum number of choices required" })
   @IsInt()
   @Min(0)
-  minSelectable!: number;
+  @IsOptional()
+  minSelections?: number;
 
-  @ApiProperty({ example: 1, description: "Maximum choices allowed" })
+  @ApiPropertyOptional({ example: 1, description: "Maximum choices allowed" })
   @IsInt()
   @Min(1)
-  maxSelectable!: number;
+  @IsOptional()
+  maxSelections?: number;
+
+  @ApiPropertyOptional({ description: "Deprecated alias of minSelections" })
+  @IsInt()
+  @Min(0)
+  @IsOptional()
+  minSelectable?: number;
+
+  @ApiPropertyOptional({ description: "Deprecated alias of maxSelections" })
+  @IsInt()
+  @Min(1)
+  @IsOptional()
+  maxSelectable?: number;
+
+  @ApiPropertyOptional()
+  @IsBoolean()
+  @IsOptional()
+  isRequired?: boolean;
+
+  @ApiPropertyOptional({ example: 0 })
+  @IsInt()
+  @Min(0)
+  @IsOptional()
+  sortOrder?: number;
+}
+
+/** PATCH option group. Field names follow the go-live contract; isRequired is equivalent to minSelections >= 1. */
+export class UpdateCatalogOptionGroupDto {
+  @ApiPropertyOptional()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(128)
+  @IsOptional()
+  name?: string;
+
+  @ApiPropertyOptional()
+  @IsBoolean()
+  @IsOptional()
+  isRequired?: boolean;
+
+  @ApiPropertyOptional()
+  @IsInt()
+  @Min(0)
+  @IsOptional()
+  minSelections?: number;
+
+  @ApiPropertyOptional()
+  @IsInt()
+  @Min(1)
+  @IsOptional()
+  maxSelections?: number;
+
+  @ApiPropertyOptional()
+  @IsInt()
+  @Min(0)
+  @IsOptional()
+  sortOrder?: number;
+}
+
+export class UpdateCatalogOptionDto {
+  @ApiPropertyOptional()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(128)
+  @IsOptional()
+  name?: string;
+
+  @ApiPropertyOptional({ description: "Additional price in integer kobo" })
+  @IsInt()
+  @Min(0)
+  @IsOptional()
+  priceDeltaKobo?: number;
+
+  @ApiPropertyOptional()
+  @IsBoolean()
+  @IsOptional()
+  isAvailable?: boolean;
 }
 
 export class CreateCatalogOptionDto {

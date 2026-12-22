@@ -1,198 +1,87 @@
 import { createElement } from "react";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { BuyerDemoProvider } from "@/features/buyer-state/buyer-demo-provider";
-import { VendorApplication } from "./vendor-application";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("next/navigation", () => ({
-  usePathname: () => "/vendor/apply",
-  useRouter: () => ({ push: vi.fn() }),
+vi.mock("next/navigation", () => ({ usePathname: () => "/vendor/apply", useRouter: () => ({ push: vi.fn() }) }));
+vi.mock("@/components/layout/buyer-page", () => ({
+  BuyerPage: ({ title, children }: { title: string; children: React.ReactNode }) => createElement("main", null, createElement("h1", null, title), children),
+}));
+vi.mock("@/lib/api/api-client", async (orig) => ({
+  ...(await orig<typeof import("@/lib/api/api-client")>()),
+  getStoredToken: () => "token",
+  getStoredUser: () => ({ id: "u1", phone: "+2348011112222", fullName: "Amina", email: "a@x.test", roles: [], activeRole: "BUYER" }),
+}));
+vi.mock("@/lib/api/campus.api", () => ({ campusApi: { listCampuses: vi.fn().mockResolvedValue([{ id: "c1", name: "ABU Samaru", code: "SAM", isActive: true }]) } }));
+vi.mock("@/lib/api/admin.api", () => ({ getServiceAvailability: vi.fn() }));
+vi.mock("@/lib/api/private-upload.api", () => ({ uploadPrivateFile: vi.fn().mockResolvedValue("vendor-docs/u1/abc") }));
+vi.mock("@/lib/api/vendor.api", () => ({ vendorApi: { createVendor: vi.fn(), setHours: vi.fn() } }));
+vi.mock("@/components/maps/location-picker", () => ({
+  LocationPicker: ({ onChange }: { onChange: (v: unknown) => void }) =>
+    createElement("button", { type: "button", onClick: () => onChange({ address: "Main Gate", landmark: "Main Gate kiosk", coordinates: { lat: 11.15, lng: 7.65 } }) }, "Pick location"),
 }));
 
+import { getServiceAvailability } from "@/lib/api/admin.api";
+import { vendorApi } from "@/lib/api/vendor.api";
+import { VendorApplication } from "./vendor-application";
+
+beforeEach(() => {
+  vi.mocked(getServiceAvailability).mockResolvedValue([{ serviceType: "COOKING_GAS", enabled: false }]);
+  vi.mocked(vendorApi.createVendor).mockReset();
+  vi.mocked(vendorApi.setHours).mockReset().mockResolvedValue([]);
+});
 afterEach(() => cleanup());
 
-function renderApplication() {
-  return render(
-    createElement(BuyerDemoProvider, null, createElement(VendorApplication)),
-  );
+const renderApplication = () => render(createElement(VendorApplication));
+
+async function fillBusiness(user: ReturnType<typeof userEvent.setup>) {
+  await user.selectOptions(screen.getByLabelText("Business type"), "Shawarma & quick bites");
+  await user.type(screen.getByLabelText("Business name"), "Samaru Quick Bites");
+  await user.click(screen.getByRole("button", { name: "Continue" }));
+  await user.click(screen.getByLabelText("Quick Bites"));
+  await user.click(screen.getByRole("button", { name: "Continue" }));
+  await user.selectOptions(await screen.findByLabelText("Campus"), "c1");
+  await user.click(screen.getByRole("button", { name: "Pick location" }));
+  await user.type(screen.getByLabelText("Short business description"), "Fresh quick bites.");
+  await user.click(screen.getByRole("button", { name: "Continue" }));
 }
 
 describe("vendor application", () => {
-  it("requires core business details before continuing", async () => {
+  it("requires core business details and uses the profile phone", async () => {
     const user = userEvent.setup();
     renderApplication();
-
+    expect(await screen.findByDisplayValue("+2348011112222")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Continue" }));
     expect(screen.getByRole("alert")).toHaveTextContent(/business type/i);
   });
 
-  it("uses a day and time picker for operating hours", async () => {
-    const user = userEvent.setup();
+  it("offers no pharmacy or laundry, and hides gas unless the server enables it", async () => {
     renderApplication();
-
-    await user.selectOptions(screen.getByLabelText("Business type"), "Bakery");
-    await user.type(screen.getByLabelText("Business name"), "Campus Bakery");
-    await user.type(screen.getByLabelText("Owner or contact name"), "Amina");
-    await user.type(screen.getByLabelText("Phone number"), "08000000000");
-    await user.type(
-      screen.getByLabelText("Business email"),
-      "hello@example.com",
-    );
-    await user.click(screen.getByRole("button", { name: "Continue" }));
-    await user.click(screen.getByLabelText("Bread & Bakery"));
-    await user.click(screen.getByRole("button", { name: "Continue" }));
-
-    await user.click(
-      screen.getByRole("button", { name: "Edit operating hours" }),
-    );
-    expect(screen.getByRole("dialog")).toBeVisible();
-    expect(screen.getByLabelText("Sun")).not.toBeChecked();
-    await user.click(screen.getByLabelText("Sun"));
-    await user.selectOptions(screen.getByLabelText("Opens at"), "8:00 AM");
-    await user.click(
-      screen.getByRole("button", { name: "Save operating hours" }),
-    );
-
-    expect(screen.getByText("Daily · 8:00 AM–8:00 PM")).toBeVisible();
+    await screen.findByDisplayValue("+2348011112222");
+    const options = Array.from((screen.getByLabelText("Service type") as HTMLSelectElement).options).map((o) => o.value);
+    expect(options).toEqual(["food", "grocery"]);
   });
 
-  it("limits pharmacy applications to permitted catalogue areas", async () => {
+  it("requires consent, submits with the chosen campus/location and shows accurate success copy", async () => {
     const user = userEvent.setup();
+    vi.mocked(vendorApi.createVendor).mockResolvedValue({ id: "v1" } as never);
     renderApplication();
+    await fillBusiness(user);
+    await user.click(screen.getByRole("button", { name: "Submit application" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/Terms/);
+    await user.click(screen.getByRole("checkbox"));
+    await user.click(screen.getByRole("button", { name: "Submit application" }));
+    expect(await screen.findByRole("heading", { name: /awaiting review/i })).toBeVisible();
+    expect(vendorApi.createVendor).toHaveBeenCalledWith(expect.objectContaining({ campusId: "c1", latitude: 11.15, longitude: 7.65, phone: "+2348011112222", category: "FOOD_AND_DRINKS" }));
+  }, 30_000);
 
-    await user.selectOptions(screen.getByLabelText("Service type"), "pharmacy");
-    await user.selectOptions(
-      screen.getByLabelText("Business type"),
-      "Community pharmacy",
-    );
-    await user.type(screen.getByLabelText("Business name"), "WellCare");
-    await user.type(screen.getByLabelText("Owner or contact name"), "Amina");
-    await user.type(screen.getByLabelText("Phone number"), "08000000000");
-    await user.type(
-      screen.getByLabelText("Business email"),
-      "hello@example.com",
-    );
-    await user.click(screen.getByRole("button", { name: "Continue" }));
-
-    expect(
-      screen.getByText(/Prescription, restricted, and unclassified medicines/i),
-    ).toBeVisible();
-    expect(screen.getByLabelText("Permitted OTC")).toBeVisible();
-    expect(screen.queryByLabelText("Quick Bites")).not.toBeInTheDocument();
-  });
-
-  it("keeps gas applications review-gated", async () => {
+  it("shows the server error and stays on the form when submission fails", async () => {
     const user = userEvent.setup();
+    vi.mocked(vendorApi.createVendor).mockRejectedValue(new Error("boom"));
     renderApplication();
-
-    await user.selectOptions(screen.getByLabelText("Service type"), "gas");
-    await user.selectOptions(
-      screen.getByLabelText("Business type"),
-      "Gas station",
-    );
-    await user.type(screen.getByLabelText("Business name"), "SafeGas");
-    await user.type(screen.getByLabelText("Owner or contact name"), "Amina");
-    await user.type(screen.getByLabelText("Phone number"), "08000000000");
-    await user.type(
-      screen.getByLabelText("Business email"),
-      "hello@example.com",
-    );
-    await user.click(screen.getByRole("button", { name: "Continue" }));
-
-    expect(
-      screen.getByText(/never enables ordinary runner delivery/i),
-    ).toBeVisible();
-    expect(screen.getByLabelText("3 kg cylinder refill")).toBeVisible();
-  });
-
-  it("marks laundry as a later-phase interest path", async () => {
-    const user = userEvent.setup();
-    renderApplication();
-
-    await user.selectOptions(screen.getByLabelText("Service type"), "laundry");
-    await user.selectOptions(
-      screen.getByLabelText("Business type"),
-      "Laundry provider",
-    );
-    await user.type(screen.getByLabelText("Business name"), "Neat Laundry");
-    await user.type(screen.getByLabelText("Owner or contact name"), "Amina");
-    await user.type(screen.getByLabelText("Phone number"), "08000000000");
-    await user.type(
-      screen.getByLabelText("Business email"),
-      "hello@example.com",
-    );
-    await user.click(screen.getByRole("button", { name: "Continue" }));
-
-    expect(screen.getByText(/not publicly active/i)).toBeVisible();
-    expect(screen.getByLabelText("Wash & fold")).toBeVisible();
-  });
-
-  it("collects multiple food categories and ends as a simulated review-pending application", async () => {
-    const user = userEvent.setup();
-    renderApplication();
-
-    await user.selectOptions(
-      screen.getByLabelText("Business type"),
-      "Shawarma & quick bites",
-    );
-    await user.type(
-      screen.getByLabelText("Business name"),
-      "Samaru Quick Bites",
-    );
-    await user.type(
-      screen.getByLabelText("Owner or contact name"),
-      "Amina Yusuf",
-    );
-    await user.type(screen.getByLabelText("Phone number"), "08000000000");
-    await user.type(
-      screen.getByLabelText("Business email"),
-      "hello@example.com",
-    );
-    await user.click(screen.getByRole("button", { name: "Continue" }));
-
-    await user.click(screen.getByLabelText("Quick Bites"));
-    await user.click(screen.getByLabelText("Drinks"));
-    await user.click(screen.getByRole("button", { name: "Continue" }));
-
-    await user.type(
-      screen.getByLabelText("Pickup location"),
-      "Main Gate kiosk",
-    );
-    await user.type(
-      screen.getByLabelText("Short business description"),
-      "Fresh quick bites and cold drinks.",
-    );
-    await user.click(screen.getByRole("button", { name: "Continue" }));
-
-    await user.selectOptions(screen.getByLabelText("Bank"), "Kuda Bank");
-    await user.type(
-      screen.getByLabelText(/Account number/),
-      "0123456789",
-    );
-    await user.type(
-      screen.getByLabelText("Account holder name"),
-      "Samaru Quick Bites",
-    );
-    await user.click(screen.getByRole("button", { name: "Continue" }));
-
-    expect(screen.getByText("Quick Bites, Drinks")).toBeVisible();
-    expect(screen.getByText("Kuda Bank · •••• 6789")).toBeVisible();
-    await user.click(
-      screen.getByLabelText(/I can provide the required business evidence/i),
-    );
-    await user.click(
-      screen.getByRole("button", { name: /Mark application ready/i }),
-    );
-
-    expect(
-      screen.getByRole("heading", { name: /Application ready for review/i }),
-    ).toBeVisible();
-    expect(
-      screen.getByText(/no real application, document, approval/i),
-    ).toBeVisible();
-    expect(
-      screen.getByText(/cannot receive orders or access the Vendor Dashboard/i),
-    ).toBeVisible();
+    await fillBusiness(user);
+    await user.click(screen.getByRole("checkbox"));
+    await user.click(screen.getByRole("button", { name: "Submit application" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/not submitted/);
   }, 30_000);
 });

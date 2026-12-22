@@ -5,7 +5,7 @@ import { RunnerService } from "../src/modules/runners/runner.service";
 import { RunnerProfile, RunnerStatus, VehicleType } from "../src/modules/runners/entities/runner-profile.entity";
 import { RunnerPresence } from "../src/modules/runners/entities/runner-presence.entity";
 import { Campus } from "../src/modules/campus/entities/campus.entity";
-import { AccountRole, AccountRoleType } from "../src/modules/auth/entities/account-role.entity";
+import { AccountRole } from "../src/modules/auth/entities/account-role.entity";
 
 describe("RunnerService", () => {
   let service: RunnerService;

@@ -1,4 +1,4 @@
-import { IsEnum, IsNotEmpty, IsNumber, IsOptional, IsString, Matches } from "class-validator";
+import { IsEnum, IsLatitude, IsLongitude, IsNotEmpty, IsOptional, IsString, Matches } from "class-validator";
 import { Type } from "class-transformer";
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
 import { JobStatus } from "../entities/fulfillment-job.entity";
@@ -23,17 +23,15 @@ export class CheckCapacityDto {
   @IsNotEmpty()
   campusId!: string;
 
-  @ApiPropertyOptional({ example: 11.152, description: "Pickup location latitude" })
-  @IsOptional()
+  @ApiProperty({ example: 11.152, description: "Pickup location latitude" })
   @Type(() => Number)
-  @IsNumber()
-  latitude?: number;
+  @IsLatitude()
+  latitude!: number;
 
-  @ApiPropertyOptional({ example: 7.649, description: "Pickup location longitude" })
-  @IsOptional()
+  @ApiProperty({ example: 7.649, description: "Pickup location longitude" })
   @Type(() => Number)
-  @IsNumber()
-  longitude?: number;
+  @IsLongitude()
+  longitude!: number;
 
   @ApiPropertyOptional({ example: "FOOD_AND_DRINKS", description: "Service type" })
   @IsOptional()

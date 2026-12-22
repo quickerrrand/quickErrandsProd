@@ -1,6 +1,6 @@
-import { Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { Repository } from "typeorm";
+import { EntityManager, Repository } from "typeorm";
 import { Campus } from "./entities/campus.entity";
 import { ServiceZone } from "./entities/service-zone.entity";
 import { SavedLocation } from "./entities/saved-location.entity";
@@ -41,6 +41,11 @@ export const ABU_KONGO_LANDMARKS: Landmark[] = [
   { id: "kongo-gate", name: "Kongo Main Gate", category: "gate", latitude: 11.081234, longitude: 7.710123 },
 ];
 
+const CAMPUS_LANDMARKS: Record<string, Landmark[]> = {
+  ABU_SAMARU: ABU_SAMARU_LANDMARKS,
+  ABU_KONGO: ABU_KONGO_LANDMARKS,
+};
+
 @Injectable()
 export class CampusService {
   constructor(
@@ -60,10 +65,9 @@ export class CampusService {
   }
 
   async getLandmarks(campusCode: string): Promise<Landmark[]> {
-    if (campusCode === "ABU_KONGO") {
-      return ABU_KONGO_LANDMARKS;
-    }
-    return ABU_SAMARU_LANDMARKS;
+    const landmarks = CAMPUS_LANDMARKS[campusCode.toUpperCase()];
+    if (!landmarks) throw new NotFoundException("Campus not found");
+    return landmarks;
   }
 
   async locateCampus(latitude: number, longitude: number): Promise<Campus | null> {
@@ -98,30 +102,84 @@ export class CampusService {
       isDefault?: boolean;
     },
   ): Promise<SavedLocation> {
-    const campus = await this.campusRepo.findOne({ where: { id: data.campusId } });
-    if (!campus) {
+    return this.savedLocationRepo.manager.transaction(async (em) => {
+      await this.assertInsideActiveCampus(em, data.campusId, data.latitude, data.longitude);
+
+      const isDefault = data.isDefault === true;
+      if (isDefault) {
+        await em.update(SavedLocation, { accountId, isDefault: true }, { isDefault: false });
+      }
+
+      return em.save(
+        SavedLocation,
+        em.create(SavedLocation, {
+          accountId,
+          label: data.label.trim(),
+          campusId: data.campusId,
+          addressText: data.addressText.trim(),
+          location: { type: "Point", coordinates: [data.longitude, data.latitude] },
+          accessNotes: data.accessNotes?.trim(),
+          isDefault,
+        }),
+      );
+    });
+  }
+
+  /** The point must fall inside an active campus boundary (PostGIS), so dispatch never gets an off-campus drop-off. */
+  private async assertInsideActiveCampus(em: EntityManager, campusId: string, latitude: number, longitude: number): Promise<void> {
+    const rows: Array<{ inside: boolean; is_active: boolean }> = await em.query(
+      `SELECT is_active, ST_Contains(boundary, ST_SetSRID(ST_Point($2, $3), 4326)) AS inside
+         FROM campuses WHERE id = $1`,
+      [campusId, longitude, latitude],
+    );
+    if (rows.length === 0 || !rows[0].is_active) {
       throw new NotFoundException("Campus not found");
     }
+    if (!rows[0].inside) {
+      throw new BadRequestException("This location is outside the selected campus");
+    }
+  }
 
-    const point = {
-      type: "Point",
-      coordinates: [data.longitude, data.latitude],
-    };
-
-    const location = this.savedLocationRepo.create({
-      accountId,
-      label: data.label,
-      campusId: data.campusId,
-      addressText: data.addressText,
-      location: point,
-      accessNotes: data.accessNotes,
-      isDefault: data.isDefault || false,
+  async updateSavedLocation(
+    accountId: string,
+    locationId: string,
+    data: { label?: string; addressText?: string; accessNotes?: string; latitude?: number; longitude?: number },
+  ): Promise<SavedLocation> {
+    if ((data.latitude === undefined) !== (data.longitude === undefined)) {
+      throw new BadRequestException("latitude and longitude must be provided together");
+    }
+    return this.savedLocationRepo.manager.transaction(async (em) => {
+      const location = await em.findOne(SavedLocation, {
+        where: { id: locationId, accountId },
+        lock: { mode: "pessimistic_write" },
+      });
+      if (!location) throw new NotFoundException("Saved location not found");
+      if (data.latitude !== undefined && data.longitude !== undefined) {
+        await this.assertInsideActiveCampus(em, location.campusId, data.latitude, data.longitude);
+        location.location = { type: "Point", coordinates: [data.longitude, data.latitude] };
+      }
+      if (data.label !== undefined) location.label = data.label.trim();
+      if (data.addressText !== undefined) location.addressText = data.addressText.trim();
+      if (data.accessNotes !== undefined) location.accessNotes = data.accessNotes.trim();
+      return em.save(SavedLocation, location);
     });
+  }
 
-    return this.savedLocationRepo.save(location);
+  async setDefaultSavedLocation(accountId: string, locationId: string): Promise<SavedLocation> {
+    return this.savedLocationRepo.manager.transaction(async (em) => {
+      const location = await em.findOne(SavedLocation, {
+        where: { id: locationId, accountId },
+        lock: { mode: "pessimistic_write" },
+      });
+      if (!location) throw new NotFoundException("Saved location not found");
+      await em.update(SavedLocation, { accountId, isDefault: true }, { isDefault: false });
+      location.isDefault = true;
+      return em.save(SavedLocation, location);
+    });
   }
 
   async deleteSavedLocation(accountId: string, locationId: string): Promise<void> {
-    await this.savedLocationRepo.delete({ id: locationId, accountId });
+    const result = await this.savedLocationRepo.delete({ id: locationId, accountId });
+    if (!result.affected) throw new NotFoundException("Saved location not found");
   }
 }

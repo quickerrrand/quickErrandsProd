@@ -1,5 +1,6 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
+import * as webpush from "web-push";
 
 export interface PushNotificationPayload {
   title: string;
@@ -19,24 +20,40 @@ export interface PushSendResult {
   statusCode?: number;
   error?: string;
   expired?: boolean;
+  simulated?: boolean;
+}
+
+const PUSH_HOST_SUFFIXES = ["fcm.googleapis.com", "updates.push.services.mozilla.com", ".notify.windows.com", "web.push.apple.com"];
+
+/** Only real browser push services may be stored or called (prevents SSRF through subscription endpoints). */
+export function isAllowedPushEndpoint(endpoint: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:" || url.port !== "" || url.username || url.password) return false;
+  const host = url.hostname.toLowerCase();
+  return PUSH_HOST_SUFFIXES.some((allowed) =>
+    allowed.startsWith(".") ? host.endsWith(allowed) && host.length > allowed.length : host === allowed,
+  );
 }
 
 @Injectable()
 export class WebPushService {
   private readonly logger = new Logger(WebPushService.name);
-  private readonly vapidPublicKey: string;
-  private readonly vapidPrivateKey: string;
-  private readonly vapidSubject: string;
+  private readonly vapid?: { subject: string; publicKey: string; privateKey: string };
 
   constructor(private readonly configService: ConfigService) {
-    this.vapidPublicKey = this.configService.get<string>("VAPID_PUBLIC_KEY") || "";
-    this.vapidPrivateKey = this.configService.get<string>("VAPID_PRIVATE_KEY") || "";
-    this.vapidSubject = this.configService.get<string>("VAPID_SUBJECT") || "mailto:ops@quickerrand.ng";
+    const publicKey = this.configService.get<string>("VAPID_PUBLIC_KEY");
+    const privateKey = this.configService.get<string>("VAPID_PRIVATE_KEY");
+    const subject = this.configService.get<string>("VAPID_SUBJECT") || "mailto:ops@quickerrand.ng";
+    // validateConfig makes the keys mandatory in production; elsewhere sends are simulated without them.
+    if (publicKey && privateKey) this.vapid = { subject, publicKey, privateKey };
   }
 
-  /**
-   * Dispatches a push notification to a browser push subscription.
-   */
+  /** Encrypts (aes128gcm) and sends a VAPID-signed push message. */
   async sendNotification(
     subscription: { endpoint: string; p256dhKey: string; authSecret: string },
     payload: PushNotificationPayload,
@@ -46,8 +63,11 @@ export class WebPushService {
     if (!endpoint || !p256dhKey || !authSecret) {
       return { endpoint, success: false, error: "Invalid subscription keys" };
     }
+    if (!isAllowedPushEndpoint(endpoint)) {
+      return { endpoint, success: false, error: "Push endpoint host is not allowed", expired: true };
+    }
 
-    const stringifiedPayload = JSON.stringify({
+    const body = JSON.stringify({
       notification: {
         title: payload.title,
         body: payload.body,
@@ -61,45 +81,27 @@ export class WebPushService {
       },
     });
 
-    // In local development or testing mode, simulate push delivery safely
-    if (
-      process.env.NODE_ENV !== "production" ||
-      !this.vapidPublicKey ||
-      this.vapidPublicKey.startsWith("BEl62iUY")
-    ) {
-      this.logger.debug(
-        `[WebPush Dev/Simulated] Delivered push to ${endpoint.slice(0, 30)}...: "${payload.title}" - "${payload.body}"`,
-      );
-      return { endpoint, success: true, statusCode: 201 };
+    if (!this.vapid || process.env.NODE_ENV === "test") {
+      // Never log the body: it can carry PINs or personal details.
+      this.logger.debug(`[WebPush simulated] tag=${payload.tag ?? "-"}`);
+      return { endpoint, success: true, statusCode: 201, simulated: true };
     }
 
     try {
-      // In production with live VAPID keys, transmit HTTP request to push service
-      const response = await fetch(endpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/octet-stream",
-          TTL: "3600",
-          Urgency: "high",
-        },
-        body: stringifiedPayload,
+      const res = await webpush.sendNotification({ endpoint, keys: { p256dh: p256dhKey, auth: authSecret } }, body, {
+        vapidDetails: this.vapid,
+        TTL: 3600,
+        urgency: "high",
+        timeout: 10_000,
       });
-
-      if (response.status === 201 || response.status === 200) {
-        return { endpoint, success: true, statusCode: response.status };
+      return { endpoint, success: true, statusCode: res.statusCode };
+    } catch (err) {
+      const statusCode = (err as { statusCode?: number }).statusCode;
+      if (statusCode === 404 || statusCode === 410) {
+        return { endpoint, success: false, statusCode, expired: true };
       }
-
-      if (response.status === 404 || response.status === 410) {
-        this.logger.warn(`Push subscription expired (status ${response.status}): ${endpoint.slice(0, 30)}...`);
-        return { endpoint, success: false, statusCode: response.status, expired: true };
-      }
-
-      const text = await response.text();
-      this.logger.error(`Push service responded with status ${response.status}: ${text}`);
-      return { endpoint, success: false, statusCode: response.status, error: text };
-    } catch (err: any) {
-      this.logger.error(`Error sending Web Push to endpoint: ${err.message}`);
-      return { endpoint, success: false, error: err.message };
+      this.logger.error(`Web Push send failed (status ${statusCode ?? "network"})`);
+      return { endpoint, success: false, statusCode, error: "Push delivery failed" };
     }
   }
 }

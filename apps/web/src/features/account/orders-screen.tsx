@@ -1,54 +1,35 @@
 "use client";
 
 import { Search, SlidersHorizontal } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
+import { useResource } from "@/hooks/use-resource";
 import { BuyerPage } from "@/components/layout/buyer-page";
+import { EmptyState, ErrorState, Skeleton } from "@/components/ui/async-states";
 import { Button } from "@/components/ui/button";
 import { SelectInput } from "@/components/ui/form-field";
 import { SegmentedTab, SegmentedTabs } from "@/components/ui/segmented-tabs";
 import { useBuyerDemo } from "@/features/buyer-state/buyer-demo-provider";
-import type { BuyerService, DemoOrder, OrderStatus } from "@/lib/buyer/types";
+import type { BuyerService, OrderStatus } from "@/lib/buyer/types";
 import { orderApi, mapBackendOrderToDemoOrder } from "@/lib/api/order.api";
+import { isDemoMode } from "@/lib/demo-mode";
 import { OrderCard } from "./order-card";
 
 type StatusFilter = "all" | OrderStatus;
 
+const loadMyOrders = async () => (await orderApi.listMyOrders()).map(mapBackendOrderToDemoOrder);
+
 export function OrdersScreen() {
   const { state } = useBuyerDemo();
-  const [liveOrders, setLiveOrders] = useState<DemoOrder[] | null>(null);
   const [status, setStatus] = useState<StatusFilter>("all");
   const [service, setService] = useState<"all" | BuyerService>("all");
   const [query, setQuery] = useState("");
   const [showFilters, setShowFilters] = useState(false);
 
-  const refreshLiveOrders = useCallback(async () => {
-    try {
-      const backendOrders = await orderApi.listMyOrders();
-      setLiveOrders(backendOrders.map(mapBackendOrderToDemoOrder));
-    } catch (err) {
-      console.warn("Failed to fetch live orders:", err);
-    }
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    async function fetchOrders() {
-      try {
-        const backendOrders = await orderApi.listMyOrders();
-        if (!cancelled) {
-          setLiveOrders(backendOrders.map(mapBackendOrderToDemoOrder));
-        }
-      } catch (err) {
-        console.warn("Failed to fetch live orders:", err);
-      }
-    }
-    fetchOrders();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const allOrders = liveOrders ?? state.orders;
+  const live = useResource(isDemoMode ? null : loadMyOrders);
+  const liveOrders = live.data ?? null;
+  const loadError = !!live.error;
+  const refreshLiveOrders = live.retry;
+  const allOrders = useMemo(() => (isDemoMode ? state.orders : (liveOrders ?? [])), [liveOrders, state.orders]);
   const orders = useMemo(() => {
     const term = query.trim().toLowerCase();
     return allOrders.filter(
@@ -110,7 +91,7 @@ export function OrdersScreen() {
             onClick={() => setShowFilters((visible) => !visible)}
             aria-expanded={showFilters}
           >
-            <SlidersHorizontal className="size-4" /> Filters
+            <SlidersHorizontal className="size-4" aria-hidden="true" /> Filters
           </Button>
           <label
             className={`${showFilters ? "flex" : "hidden"} items-center gap-2 text-sm text-text-muted lg:flex`}
@@ -130,7 +111,6 @@ export function OrdersScreen() {
               <option value="package">Send Package</option>
               <option value="errand">Custom Errand</option>
               <option value="gas">Gas Refill</option>
-              <option value="pharmacy">Pharmacy &amp; Wellness</option>
             </SelectInput>
           </label>
         </div>
@@ -141,7 +121,7 @@ export function OrdersScreen() {
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Search orders"
-            className="min-h-11 w-full rounded-xl border border-border bg-surface pl-10 pr-3 text-sm outline-none placeholder:text-text-muted focus:border-action"
+            className="min-h-11 w-full rounded-xl border border-border bg-surface pl-10 pr-3 text-sm outline-none placeholder:text-text-muted focus:border-action focus-visible:ring-2 focus-visible:ring-focus"
           />
         </label>
       </section>
@@ -158,7 +138,21 @@ export function OrdersScreen() {
           </button>
         )}
       </div>
-      {orders.length ? (
+      {loadError ? (
+        <div className="mt-4">
+          <ErrorState title="We couldn’t load your orders" retry={refreshLiveOrders} />
+        </div>
+      ) : !isDemoMode && !liveOrders ? (
+        <div className="mt-4 space-y-3" role="status" aria-label="Loading orders">
+          {Array.from({ length: 3 }, (_, index) => (
+            <Skeleton key={index} className="h-24 w-full" />
+          ))}
+        </div>
+      ) : !allOrders.length ? (
+        <div className="mt-6">
+          <EmptyState title="No orders yet" description="Your orders and requests will appear here once you place one." />
+        </div>
+      ) : orders.length ? (
         <div className="mt-4 space-y-4 lg:mt-3 lg:space-y-3">
           {orders.map((order) => (
             <OrderCard key={order.id} order={order} onOrderChanged={refreshLiveOrders} />

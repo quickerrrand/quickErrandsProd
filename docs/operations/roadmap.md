@@ -1,6 +1,6 @@
 # Development Roadmap & Implementation Quality Gates
 
-**Status:** Approved backend implementation roadmap. Work progresses through strictly verified vertical slices following **mandatory TDD (RED → GREEN → REFACTOR)**. Live payment processing and live settlements are deferred; the complete non-financial backend is prioritized.
+**Status:** Implementation roadmap. Phases 1–8 have all been started and are **partially** complete; none is fully signed off against its quality gate. For what is actually built see [STATUS.md](../STATUS.md); for what blocks real users and money see [launch gates](launch-gates.md). A Paystack integration was built ahead of the original "payments deferred" plan; it is untested in production (see [ADR-0006](../adr/ADR-0006-payment-capture-and-refunds.md)). Runner payouts are not built ([ADR-0007](../adr/ADR-0007-runner-payouts.md)).
 
 ---
 
@@ -20,12 +20,12 @@ flowchart TD
 
 ---
 
-### Phase 0: Architecture & Planning Documentation (Current)
+### Phase 0: Architecture & Planning Documentation
 * **Scope:** Master architecture baseline, physical database schema with PostGIS, endpoint contracts, security standards, testing strategy, decisions log, and roadmap updates.
 * **Acceptance Criteria & Quality Gate:**
   - All architecture documents reviewed and approved.
   - Zero code created before blueprint approval.
-  - Technology stack locked in: NestJS, PostgreSQL 16 + PostGIS 3, Redis 7 + BullMQ, Docker Compose, Cloudflare R2.
+  - Technology stack locked in: NestJS, PostgreSQL 16 + PostGIS 3, Redis 7 + BullMQ, Docker Compose, Cloudflare R2 (private files) + ImageKit (public images).
   - Payment deferral boundaries clearly documented.
 
 ---
@@ -40,7 +40,7 @@ flowchart TD
 ---
 
 ### Phase 2: Identity, Authentication & Campus Geofencing
-* **Scope:** Multi-role accounts (Buyer, Runner, Vendor Owner/Staff, Super Admin); Argon2id password hashing; JWT access & refresh token rotation; `@Roles()` decorator and `RolesGuard`; ABU Samaru and Kongo campus polygon boundaries and landmarks in PostGIS; saved delivery locations with point geometry.
+* **Scope:** Multi-role accounts (Buyer, Runner, Vendor Owner/Staff, Super Admin); Argon2id password hashing; JWT access & refresh token rotation; `@Roles()` decorator and `RolesGuard`; ABU Samaru campus polygon boundaries (Kongo is roadmap only) and landmarks in PostGIS; saved delivery locations with point geometry.
 * **Acceptance Criteria & Quality Gate:**
   - 100% test coverage for registration, login, token refresh, and logout.
   - PostGIS spatial query tests verifying landmark containment within ABU campus polygons.
@@ -72,7 +72,7 @@ flowchart TD
   - Order state machine prevents illegal transitions (e.g., cannot jump from `SUBMITTED` directly to `DELIVERED`).
   - Pricing calculation verified by unit tests down to the single Kobo.
   - `POST /api/v1/orders/:id/simulate-payment` works in `development` and `test`, and is strictly rejected with `403 Forbidden` in `production`.
-  - No real payment credentials or gateways invoked.
+  - Simulation is enabled only when `ENABLE_PAYMENT_SIMULATION=true` outside production. (A real Paystack adapter now exists; see ADR-0006.)
 
 ---
 
@@ -100,3 +100,10 @@ flowchart TD
   - All existing frontend workflows in `apps/web` pass without regressions.
   - Complete vertical slice tested: Buyer places order $\rightarrow$ Vendor accepts $\rightarrow$ Dispatch offers to runner $\rightarrow$ Runner claims & navigates on map $\rightarrow$ PIN handover $\rightarrow$ Order completed.
   - Security review passes: OWASP Top 10 checklist, zero secrets in git, strict CORS, rate limiting active.
+
+---
+
+### Later (not scheduled)
+* Runner payouts per [ADR-0007](../adr/ADR-0007-runner-payouts.md) (after owner approval).
+* Second campus (ABU Kongo) after the Samaru pilot meets its success criteria.
+* Cooking Gas activation only after every gas item in [launch gates](launch-gates.md) is closed. Laundry later. Pharmacy out of scope.

@@ -5,10 +5,7 @@ import {
   DispatchOffer,
   OfferStatus,
 } from "../../dispatch/entities/dispatch-offer.entity";
-import {
-  FulfillmentJob,
-  JobStatus,
-} from "../../dispatch/entities/fulfillment-job.entity";
+import { FulfillmentJob } from "../../dispatch/entities/fulfillment-job.entity";
 
 @Injectable()
 export class DispatchSweeperService {
@@ -33,6 +30,7 @@ export class DispatchSweeperService {
         status: OfferStatus.OFFERED,
         expiresAt: LessThan(now),
       },
+      take: 200,
     });
 
     if (expiredOffers.length === 0) {

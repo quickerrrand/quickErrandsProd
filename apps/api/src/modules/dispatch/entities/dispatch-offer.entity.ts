@@ -5,6 +5,7 @@ import {
   CreateDateColumn,
   ManyToOne,
   JoinColumn,
+  Unique,
 } from "typeorm";
 import { FulfillmentJob } from "./fulfillment-job.entity";
 import { RunnerProfile } from "../../runners/entities/runner-profile.entity";
@@ -17,6 +18,7 @@ export enum OfferStatus {
 }
 
 @Entity("dispatch_offers")
+@Unique("uq_dispatch_offers_job_runner", ["jobId", "runnerId"])
 export class DispatchOffer {
   @PrimaryGeneratedColumn("uuid")
   id!: string;
@@ -29,6 +31,9 @@ export class DispatchOffer {
 
   @Column({ type: "varchar", length: 32, default: OfferStatus.OFFERED })
   status!: OfferStatus;
+
+  @Column({ type: "int", default: 1 })
+  wave!: number;
 
   @Column({ name: "expires_at", type: "timestamptz" })
   expiresAt!: Date;

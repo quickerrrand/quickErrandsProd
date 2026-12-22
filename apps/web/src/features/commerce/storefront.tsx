@@ -14,14 +14,21 @@ import {
 } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { BuyerPage } from "@/components/layout/buyer-page";
 import { Button, ButtonLink } from "@/components/ui/button";
 import { useBuyerDemo } from "@/features/buyer-state/buyer-demo-provider";
 import { formatNaira } from "@/lib/buyer/format";
 import { routes } from "@/lib/routes";
-import type { Product, Vendor } from "./catalog";
-import { vendorApi, mapBackendItemToProduct } from "@/lib/api/vendor.api";
+import type { Product, ProductOption, Vendor } from "./catalog";
+import {
+  groupRuleText,
+  optionKey,
+  productOptionGroups,
+  selectedOptions,
+  validateOptionSelection,
+  type ProductOptionGroup,
+} from "./option-groups";
 
 export function Storefront({
   vendor: initialVendor,
@@ -30,48 +37,14 @@ export function Storefront({
   vendor: Vendor;
   origin?: string;
 }) {
-  const [vendor, setVendor] = useState<Vendor>(initialVendor);
-
-  useEffect(() => {
-    setVendor(initialVendor);
-  }, [initialVendor]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const vendorLookupId =
-      initialVendor.id === "mamat" || initialVendor.slug === "mama-iya-delicacies" || initialVendor.slug === "mamat-kitchen"
-        ? "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b01"
-        : initialVendor.id === "samaru" || initialVendor.slug === "samaru-fresh-mart" || initialVendor.slug === "samaru-provisions"
-          ? "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7b02"
-          : initialVendor.id;
-
-    async function fetchLiveCatalog() {
-      try {
-        const liveCatalog = await vendorApi.getVendorCatalog(vendorLookupId);
-        if (!cancelled && liveCatalog && liveCatalog.length > 0) {
-          const liveProducts = liveCatalog.map(mapBackendItemToProduct);
-          setVendor((prev) => ({
-            ...prev,
-            products: liveProducts,
-          }));
-        }
-      } catch (err) {
-        console.warn("Client live catalog fetch notice:", err);
-      }
-    }
-
-    fetchLiveCatalog();
-    return () => {
-      cancelled = true;
-    };
-  }, [initialVendor.id, initialVendor.slug]);
+  const vendor = initialVendor;
 
   const { state, addCartItem, setCartQuantity, cartSubtotalMinor, cartCount } =
     useBuyerDemo();
   const dialog = useRef<HTMLDialogElement>(null);
   const [selected, setSelected] = useState<Product | null>(null);
-  const [selectedVariant, setSelectedVariant] = useState("");
-  const [selectedAddOns, setSelectedAddOns] = useState<string[]>([]);
+  const [picks, setPicks] = useState<Record<string, string[]>>({});
+  const [showErrors, setShowErrors] = useState(false);
   const [notice, setNotice] = useState("");
   const isKitchen = vendor.kind === "food";
   const inquiryLabel = isKitchen ? "Ask Kitchen" : "Ask Store";
@@ -85,26 +58,29 @@ export function Storefront({
   const ownCart = state.cart.filter((item) => item.vendorId === vendor.id);
   const openProduct = (product: Product) => {
     setSelected(product);
-    setSelectedVariant("");
-    setSelectedAddOns([]);
+    setPicks({});
+    setShowErrors(false);
     dialog.current?.showModal();
   };
-  const add = (product: Product, choices: string[] = []) => {
-    const allOptions = [
-      ...(product.variants ?? []),
-      ...(product.addOns ?? product.options ?? []),
-    ];
-    const matchedOptions = allOptions.filter((option) =>
-      choices.includes(option.name),
-    );
+  const add = (product: Product, matchedOptions: ProductOption[] = []) => {
+    const choices = matchedOptions.map((option) => option.name);
     const optionTotal =
       matchedOptions.reduce((total, option) => total + option.priceMinor, 0) ?? 0;
     const optionsDetails = matchedOptions.map((opt) => ({
       name: opt.name,
       priceDeltaKobo: opt.priceMinor,
     }));
+    const otherVendor = state.cart.find((item) => item.vendorId !== vendor.id);
+    if (
+      otherVendor &&
+      !window.confirm(
+        `Replace your cart? Your cart has items from ${otherVendor.vendorName}. Adding this item will remove them.`,
+      )
+    ) {
+      return;
+    }
     addCartItem({
-      id: `${product.id}-${choices.join("-") || "standard"}`,
+      id: `${product.id}-${matchedOptions.map(optionKey).sort().join("-") || "standard"}`,
       productId: product.id,
       vendorId: vendor.id,
       vendorName: vendor.name,
@@ -113,12 +89,32 @@ export function Storefront({
       unitPriceMinor: product.priceMinor + optionTotal,
       quantity: 1,
       options: choices,
+      optionIds: matchedOptions.flatMap((option) => (option.id ? [option.id] : [])),
       optionsDetails,
+      service: vendor.kind === "food" ? "food" : "grocery",
     });
     setNotice(`${product.name} added to cart.`);
     dialog.current?.close();
-    setSelectedVariant("");
-    setSelectedAddOns([]);
+    setPicks({});
+  };
+  const groups = selected ? productOptionGroups(selected) : [];
+  const groupErrors = validateOptionSelection(groups, picks);
+  const picked = selectedOptions(groups, picks);
+  const toggleOption = (group: ProductOptionGroup, key: string, checked: boolean) =>
+    setPicks((current) => {
+      const existing = current[group.id] ?? [];
+      const next = group.max === 1 ? (checked ? [key] : []) : checked ? [...existing, key] : existing.filter((k) => k !== key);
+      return { ...current, [group.id]: next };
+    });
+  const confirmAdd = () => {
+    if (!selected) return;
+    if (Object.keys(groupErrors).length) {
+      setShowErrors(true);
+      const firstInvalid = groups.find((group) => groupErrors[group.id]);
+      if (firstInvalid) document.getElementById(`option-group-${firstInvalid.id}`)?.focus();
+      return;
+    }
+    add(selected, picked);
   };
   return (
     <BuyerPage
@@ -143,15 +139,17 @@ export function Storefront({
         {notice}
       </p>
       <section className="grid gap-3 lg:grid-cols-[minmax(0,1.45fr)_minmax(300px,.7fr)]">
-        <div className="relative h-40 overflow-hidden rounded-2xl border border-border bg-surface sm:h-52 lg:h-full lg:min-h-64">
-          <Image
-            src={vendor.image}
-            alt={`${vendor.name} cover`}
-            fill
-            className="object-cover"
-            sizes="(min-width: 1024px) 65vw, 100vw"
-            priority
-          />
+        <div className="relative h-40 overflow-hidden rounded-2xl border border-border bg-surface-subtle sm:h-52 lg:h-full lg:min-h-64">
+          {vendor.image && (
+            <Image
+              src={vendor.image}
+              alt={`${vendor.name} storefront`}
+              fill
+              className="object-cover"
+              sizes="(min-width: 1024px) 65vw, 100vw"
+              priority
+            />
+          )}
         </div>
         <div className="rounded-2xl border border-border bg-surface p-4 sm:p-5">
           <p className="text-[11px] font-semibold tracking-[0.1em] text-action uppercase sm:text-xs">
@@ -164,14 +162,19 @@ export function Storefront({
               <span className="size-2 rounded-full bg-current" />
               {vendor.status}
             </span>
-            <span className="flex items-center gap-1 text-text">
-              <Star className="size-4 fill-star text-star" />
-              {vendor.rating}
-            </span>
-            <span className="flex items-center gap-1.5 text-text-muted">
-              <Clock3 className="size-4" />
-              {vendor.eta}
-            </span>
+            {vendor.rating ? (
+              <span className="flex items-center gap-1 text-text">
+                <Star className="size-4 fill-star text-star" aria-hidden="true" />
+                <span className="sr-only">Rating </span>
+                {vendor.rating}
+              </span>
+            ) : null}
+            {(vendor.hoursToday ?? vendor.eta) && (
+              <span className="flex items-center gap-1.5 text-text-muted">
+                <Clock3 className="size-4" aria-hidden="true" />
+                {vendor.hoursToday ?? vendor.eta}
+              </span>
+            )}
           </div>
           <div className="mt-4 grid grid-cols-2 gap-3 border-t border-border pt-4 text-[13px] text-text-muted sm:text-sm">
             <span className="flex items-center gap-2">
@@ -180,7 +183,7 @@ export function Storefront({
             </span>
             <span className="flex items-center gap-2 border-l border-border pl-3">
               <Truck className="size-4 text-text" />
-              Delivery {formatNaira(vendor.deliveryMinor)}
+              {vendor.deliveryMinor ? `Delivery ${formatNaira(vendor.deliveryMinor)}` : "Delivery fee at checkout"}
             </span>
           </div>
           <p className="mt-4 flex items-start gap-2 text-xs leading-5 text-text-muted sm:text-[13px]">
@@ -255,14 +258,16 @@ export function Storefront({
                           key={product.id}
                           className="flex min-h-28 overflow-hidden rounded-xl border border-border bg-surface sm:min-h-36 sm:rounded-2xl"
                         >
-                          <div className="relative w-24 shrink-0 sm:w-36">
-                            <Image
-                              src={product.image}
-                              alt={product.name}
-                              fill
-                              className="object-cover"
-                              sizes="144px"
-                            />
+                          <div className="relative w-24 shrink-0 bg-surface-subtle sm:w-36">
+                            {product.image && (
+                              <Image
+                                src={product.image}
+                                alt={`Photo of ${product.name}`}
+                                fill
+                                className="object-cover"
+                                sizes="144px"
+                              />
+                            )}
                           </div>
                           <div className="flex min-w-0 flex-1 flex-col p-3 sm:p-4">
                             <h3 className="text-sm font-medium sm:text-base sm:font-semibold">
@@ -278,17 +283,14 @@ export function Storefront({
                               <Button
                                 className="min-h-9 px-3 text-[13px] sm:text-sm"
                                 onClick={() =>
-                                  (product.variants?.length ?? 0) +
-                                    (product.addOns?.length ??
-                                      product.options?.length ??
-                                      0) >
-                                  0
+                                  productOptionGroups(product).length > 0
                                     ? openProduct(product)
                                     : add(product)
                                 }
-                                disabled={vendor.status === "Closed"}
+                                disabled={vendor.status === "Closed" || product.available === false}
+                                aria-label={`Add ${product.name}`}
                               >
-                                Add
+                                {product.available === false ? "Sold out" : "Add"}
                               </Button>
                             </div>
                           </div>
@@ -352,116 +354,69 @@ export function Storefront({
             </div>
             <button
               aria-label="Close customization"
-              className="rounded-full p-2 hover:bg-surface-subtle"
+              className="rounded-full p-2 hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
-              <X className="size-5" />
+              <X className="size-5" aria-hidden="true" />
             </button>
           </div>
           <div className="p-4 sm:p-5">
-            {selected?.variants?.length ? (
-              <fieldset>
-                <legend className="font-medium">
-                  Choose a size or serving
-                </legend>
-                <div className="mt-3 space-y-2">
-                  {selected.variants.map((option) => (
-                    <label
-                      key={option.name}
-                      className="flex cursor-pointer items-center justify-between rounded-xl border border-border p-3 sm:p-4"
-                    >
-                      <span>
-                        <span className="text-sm font-medium">
-                          {option.name}
-                        </span>
-                        <span className="ml-2 text-sm text-text-muted">
-                          {option.priceMinor
-                            ? `+${formatNaira(option.priceMinor)}`
-                            : "Included"}
-                        </span>
-                      </span>
-                      <input
-                        type="radio"
-                        name="variant"
-                        required
-                        checked={selectedVariant === option.name}
-                        onChange={() => setSelectedVariant(option.name)}
-                        className="size-5 accent-action"
-                      />
-                    </label>
-                  ))}
-                </div>
-              </fieldset>
-            ) : null}
-            {(() => {
-              const rawAddOns = selected?.addOns ?? selected?.options ?? [];
-              const uniqueAddOns = Array.from(
-                new Map(rawAddOns.map((opt) => [opt.name, opt])).values(),
-              );
-              if (!uniqueAddOns.length) return null;
+            {groups.map((group, index) => {
+              const chosen = picks[group.id] ?? [];
+              const error = showErrors ? groupErrors[group.id] : undefined;
+              const errorId = `option-group-${group.id}-error`;
               return (
-                <fieldset className={selected?.variants?.length ? "mt-5" : ""}>
-                  <legend className="font-medium">Choose optional add-ons</legend>
+                <fieldset
+                  key={group.id}
+                  id={`option-group-${group.id}`}
+                  tabIndex={-1}
+                  aria-describedby={error ? errorId : undefined}
+                  aria-invalid={error ? true : undefined}
+                  className={index > 0 ? "mt-5" : ""}
+                >
+                  <legend className="font-medium">
+                    {group.name}{" "}
+                    <span className="text-xs font-normal text-text-muted">{groupRuleText(group)}</span>
+                  </legend>
+                  {group.options.length === 0 && (
+                    <p className="mt-2 text-sm text-text-muted">No options are available right now, so this item can’t be ordered.</p>
+                  )}
                   <div className="mt-3 space-y-2">
-                    {uniqueAddOns.map((option) => (
-                      <label
-                        key={option.name}
-                        className="flex cursor-pointer items-center justify-between rounded-xl border border-border p-3 sm:p-4"
-                      >
-                        <span>
-                          <span className="text-sm font-medium">
-                            {option.name}
+                    {group.options.map((option) => {
+                      const key = optionKey(option);
+                      const checked = chosen.includes(key);
+                      return (
+                        <label
+                          key={key}
+                          className="flex cursor-pointer items-center justify-between rounded-xl border border-border p-3 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-focus sm:p-4"
+                        >
+                          <span>
+                            <span className="text-sm font-medium">{option.name}</span>
+                            <span className="ml-2 text-sm text-text-muted">
+                              {option.priceMinor ? `+${formatNaira(option.priceMinor)}` : "Included"}
+                            </span>
                           </span>
-                          <span className="ml-2 text-sm text-text-muted">
-                            +{formatNaira(option.priceMinor)}
-                          </span>
-                        </span>
-                        <input
-                          type="checkbox"
-                          checked={selectedAddOns.includes(option.name)}
-                          onChange={(event) =>
-                            setSelectedAddOns((current) =>
-                              event.target.checked
-                                ? [...current, option.name]
-                                : current.filter(
-                                    (name) => name !== option.name,
-                                  ),
-                            )
-                          }
-                          className="size-5 accent-action"
-                        />
-                      </label>
-                    ))}
+                          <input
+                            type={group.max === 1 ? "radio" : "checkbox"}
+                            name={`group-${group.id}`}
+                            checked={checked}
+                            disabled={!checked && group.max > 1 && chosen.length >= group.max}
+                            onChange={(event) => toggleOption(group, key, event.target.checked)}
+                            className="size-5 accent-action"
+                          />
+                        </label>
+                      );
+                    })}
                   </div>
+                  {error && (
+                    <p id={errorId} role="alert" className="mt-2 text-sm text-danger">
+                      {error}
+                    </p>
+                  )}
                 </fieldset>
               );
-            })()}
-            <Button
-              type="button"
-              className="mt-5 w-full"
-              disabled={Boolean(selected?.variants?.length && !selectedVariant)}
-              onClick={() =>
-                selected &&
-                add(
-                  selected,
-                  [selectedVariant, ...selectedAddOns].filter(Boolean),
-                )
-              }
-            >
-              Add to cart ·{" "}
-              {selected &&
-                formatNaira(
-                  selected.priceMinor +
-                    ([
-                      ...(selected.variants ?? []),
-                      ...(selected.addOns ?? selected.options ?? []),
-                    ]
-                      .filter((item) =>
-                        [selectedVariant, ...selectedAddOns].includes(
-                          item.name,
-                        ),
-                      )
-                      .reduce((sum, item) => sum + item.priceMinor, 0) ?? 0),
-                )}
+            })}
+            <Button type="button" className="mt-5 w-full" onClick={confirmAdd}>
+              Add to cart · {selected && formatNaira(selected.priceMinor + picked.reduce((sum, option) => sum + option.priceMinor, 0))}
             </Button>
           </div>
         </form>
@@ -525,10 +480,11 @@ function CartSummary({
               </div>
             ))}
           </div>
-          <div className="flex justify-between py-4 text-sm font-semibold">
-            <span>Subtotal</span>
+          <div className="flex justify-between pt-4 text-sm font-semibold">
+            <span>Items (catalog prices)</span>
             <span>{formatNaira(subtotal)}</span>
           </div>
+          <p className="pb-4 pt-1 text-xs text-text-muted">Delivery, fees and total are confirmed in your cart.</p>
           <ButtonLink href={routes.cart} className="w-full">
             View cart
           </ButtonLink>

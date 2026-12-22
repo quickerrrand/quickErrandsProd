@@ -14,8 +14,9 @@ export class SupportTicket {
   @PrimaryGeneratedColumn("uuid")
   id!: string;
 
-  @Column({ name: "creator_id", type: "uuid" })
-  creatorId!: string;
+  // Nullable: tickets outlive a removed account (FK ON DELETE SET NULL).
+  @Column({ name: "creator_id", type: "uuid", nullable: true })
+  creatorId!: string | null;
 
   @Column({ name: "order_id", type: "uuid", nullable: true })
   orderId?: string;

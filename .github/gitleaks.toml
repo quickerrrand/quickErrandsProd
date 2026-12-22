@@ -1,0 +1,18 @@
+# Secret-scan config for CI (.github/workflows/quality.yml).
+# Extends gitleaks' default rules; allowlist only known non-secret fixtures.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Test fixtures and build output"
+paths = [
+  '''(^|/)node_modules/''',
+  '''(^|/)dist/''',
+  '''(^|/)\.next/''',
+  '''pnpm-lock\.yaml$''',
+  '''(^|/)test/.*\.spec\.ts$''',
+  '''\.spec\.tsx?$''',
+]
+regexes = [
+  '''p256dhKey''',
+]

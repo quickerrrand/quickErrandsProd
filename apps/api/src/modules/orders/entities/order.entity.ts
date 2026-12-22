@@ -40,6 +40,17 @@ export enum CheckoutMode {
   MANUAL = "MANUAL",
 }
 
+const money = { to: (v: number) => v, from: (v: string | number) => Number(v) };
+const nullableMoney = {
+  to: (v: number | null | undefined) => v,
+  from: (v: string | number | null) => (v === null || v === undefined ? null : Number(v)),
+};
+
+export enum FulfillmentMode {
+  DELIVERY = "DELIVERY",
+  PICKUP = "PICKUP",
+}
+
 @Entity("orders")
 export class Order {
   @PrimaryGeneratedColumn("uuid")
@@ -171,8 +182,70 @@ export class Order {
   @Column({ type: "varchar", length: 3, default: "NGN" })
   currency!: string;
 
+  @Column({ name: "vat_kobo", type: "bigint", default: 0, transformer: money })
+  vatKobo!: number;
+
+  @Column({ name: "urgency_fee_kobo", type: "bigint", default: 0, transformer: money })
+  urgencyFeeKobo!: number;
+
+  @Column({ name: "is_urgent", type: "boolean", default: false })
+  isUrgent!: boolean;
+
+  /** Custom errands only: buyer-declared, capped ESTIMATE of item cost (not a vendor price). */
+  @Column({ name: "estimated_item_cost_kobo", type: "bigint", nullable: true, transformer: nullableMoney })
+  estimatedItemCostKobo?: number | null;
+
+  /** Pricing-policy snapshot read by the ledger; never recomputed from the live policy. */
+  @Column({ name: "pricing_policy_id", type: "uuid", nullable: true })
+  pricingPolicyId?: string | null;
+
+  @Column({ name: "vendor_commission_bps", type: "int", nullable: true })
+  vendorCommissionBps?: number | null;
+
+  @Column({ name: "platform_delivery_share_bps", type: "int", nullable: true })
+  platformDeliveryShareBps?: number | null;
+
+  @Column({ name: "vat_bps", type: "int", nullable: true })
+  vatBps?: number | null;
+
+  @Column({ name: "quote_id", type: "uuid", nullable: true })
+  quoteId?: string | null;
+
+  @Column({ name: "idempotency_key", type: "varchar", length: 64, nullable: true })
+  idempotencyKey?: string | null;
+
+  @Column({ name: "scheduled_timezone", type: "varchar", length: 64, nullable: true })
+  scheduledTimezone?: string | null;
+
+  /** Buyer handover notes; shown to the assigned runner only after acceptance. */
+  @Column({ type: "text", nullable: true })
+  notes?: string | null;
+
+  /** Send Package: who receives the parcel. Phone (E.164) is shown only to the assigned runner after acceptance. */
+  @Column({ name: "recipient_name", type: "varchar", length: 120, nullable: true })
+  recipientName?: string | null;
+
+  @Column({ name: "recipient_phone", type: "varchar", length: 20, nullable: true })
+  recipientPhone?: string | null;
+
+  @Column({ name: "revision_reason", type: "text", nullable: true })
+  revisionReason?: string | null;
+
   @Column({ name: "cancel_reason", type: "text", nullable: true })
   cancelReason?: string;
+
+  @Column({ name: "cancel_reason_code", type: "varchar", length: 64, nullable: true })
+  cancelReasonCode?: string | null;
+
+  /** PICKUP orders: buyer shows a PIN to the vendor. Only the nonce (for display) and hash are stored. */
+  @Column({ name: "handover_pin_nonce", type: "varchar", length: 64, nullable: true, select: false })
+  handoverPinNonce?: string | null;
+
+  @Column({ name: "handover_pin_hash", type: "varchar", length: 128, nullable: true, select: false })
+  handoverPinHash?: string | null;
+
+  @Column({ name: "handover_pin_attempts", type: "int", default: 0 })
+  handoverPinAttempts!: number;
 
   @VersionColumn()
   version!: number;
@@ -197,16 +270,4 @@ export class Order {
   @UpdateDateColumn({ name: "updated_at" })
   updatedAt!: Date;
 
-  runner?: {
-    id: string;
-    name: string;
-    vehicle?: string;
-    phone?: string;
-    status?: string;
-    eta?: string;
-    rating?: number;
-  } | null;
-
-  pickupPin?: string;
-  deliveryPin?: string;
 }

@@ -1,3 +1,4 @@
+import { isDemoMode } from "@/lib/demo-mode";
 import type { BuyerDemoState } from "./types";
 
 export const initialBuyerDemoState: BuyerDemoState = {
@@ -420,3 +421,25 @@ export const initialBuyerDemoState: BuyerDemoState = {
     },
   },
 };
+
+/** Production starting point: no fixture orders, chats, wallet history or identity. */
+export const emptyBuyerState: BuyerDemoState = {
+  ...initialBuyerDemoState,
+  isSignedIn: false,
+  cart: [],
+  orders: [],
+  walletActivities: [],
+  conversations: [],
+  profile: {
+    firstName: "",
+    lastName: "",
+    email: "",
+    phone: "",
+    campus: "",
+    avatar: "",
+    places: [],
+    notificationsEnabled: true,
+  },
+};
+
+export const initialBuyerState: BuyerDemoState = isDemoMode ? initialBuyerDemoState : emptyBuyerState;

@@ -1,252 +1,80 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import {
-  BadRequestException,
-  ConflictException,
-  ForbiddenException,
-  NotFoundException,
-} from "@nestjs/common";
-import { Repository, DataSource } from "typeorm";
+import { BadGatewayException, BadRequestException, NotFoundException } from "@nestjs/common";
 import { PaymentsService } from "../src/modules/payments/payments.service";
-import { PaystackService } from "../src/modules/payments/paystack.service";
-import { Order, OrderStatus, CheckoutMode } from "../src/modules/orders/entities/order.entity";
-import { PaymentIntent, PaymentStatus } from "../src/modules/orders/entities/payment-intent.entity";
-import { Account } from "../src/modules/auth/entities/account.entity";
-import {
-  InventoryReservation,
-  ReservationStatus,
-} from "../src/modules/orders/entities/inventory-reservation.entity";
-import { CatalogItem } from "../src/modules/catalog/entities/catalog-item.entity";
-import { LedgerService } from "../src/modules/ledger/ledger.service";
-import { DispatchService } from "../src/modules/dispatch/dispatch.service";
+import { PaymentAttemptStatus } from "../src/modules/payments/entities/payment-attempt.entity";
+import { CALLBACK_PATH_PATTERN } from "../src/modules/payments/dto/payment.dto";
 
-describe("PaymentsService", () => {
+/** Fast unit checks for trust boundaries; DB behaviour lives in payments-ledger.integration.spec.ts. */
+describe("PaymentsService trust boundaries", () => {
+  let paystack: Record<string, ReturnType<typeof vi.fn>>;
+  let attemptRepo: Record<string, ReturnType<typeof vi.fn>>;
+  let orderRepo: Record<string, ReturnType<typeof vi.fn>>;
+  let dataSource: { transaction: ReturnType<typeof vi.fn>; manager: { query: ReturnType<typeof vi.fn> } };
   let service: PaymentsService;
-  let orderRepo: Partial<Repository<Order>>;
-  let paymentRepo: Partial<Repository<PaymentIntent>>;
-  let accountRepo: Partial<Repository<Account>>;
-  let reservationRepo: Partial<Repository<InventoryReservation>>;
-  let catalogRepo: Partial<Repository<CatalogItem>>;
-  let paystackService: Partial<PaystackService>;
-  let ledgerService: Partial<LedgerService>;
-  let dispatchService: Partial<DispatchService>;
-  let dataSource: Partial<DataSource>;
-
-  const mockBuyerId = "buyer-uuid-111";
-  const mockOrderId = "order-uuid-222";
-
-  const sampleOrder: Partial<Order> = {
-    id: mockOrderId,
-    orderNumber: "QE-261101-1001",
-    buyerId: mockBuyerId,
-    status: OrderStatus.AWAITING_PAYMENT,
-    checkoutMode: CheckoutMode.MANUAL,
-    totalKobo: 350000,
-    subtotalKobo: 250000,
-    deliveryFeeKobo: 70000,
-    serviceFeeKobo: 25000,
-    packagingFeeKobo: 5000,
-    tipKobo: 0,
-    currency: "NGN",
-    vendorId: "vendor-uuid-333",
-    fulfillmentMode: "DELIVERY",
-  };
-
-  const sampleBuyer: Partial<Account> = {
-    id: mockBuyerId,
-    email: "student@abu.edu.ng",
-    fullName: "Amina Yusuf",
-  };
 
   beforeEach(() => {
-    orderRepo = {
-      findOne: vi.fn().mockResolvedValue({ ...sampleOrder }),
-      save: vi.fn().mockImplementation(async (entity) => entity),
-    };
-
-    paymentRepo = {
-      findOne: vi.fn().mockResolvedValue(null),
-      create: vi.fn().mockImplementation((dto) => ({ ...dto, id: "pi-uuid" })),
-      save: vi.fn().mockImplementation(async (entity) => entity),
-    };
-
-    accountRepo = {
-      findOne: vi.fn().mockResolvedValue({ ...sampleBuyer }),
-    };
-
-    reservationRepo = {
-      find: vi.fn().mockResolvedValue([]),
-      save: vi.fn().mockImplementation(async (entity) => entity),
-    };
-
-    catalogRepo = {
-      findOne: vi.fn().mockResolvedValue(null),
-      save: vi.fn().mockImplementation(async (entity) => entity),
-    };
-
-    paystackService = {
-      initializeTransaction: vi.fn().mockResolvedValue({
-        authorizationUrl: "https://checkout.paystack.com/auth-123",
-        accessCode: "access-123",
-        reference: "QE-261101-1001-9999",
-      }),
-      verifyTransaction: vi.fn().mockResolvedValue({
-        status: "success",
-        amountKobo: 350000,
-        currency: "NGN",
-        reference: "QE-261101-1001-9999",
-        metadata: { orderId: mockOrderId },
-      }),
+    paystack = {
       verifyWebhookSignature: vi.fn().mockReturnValue(true),
+      verifyTransaction: vi.fn(),
     };
-
-    ledgerService = {
-      recordOrderPayment: vi.fn().mockResolvedValue({ id: "journal-tx-1" } as any),
-    };
-
-    dispatchService = {
-      initiateDispatch: vi.fn().mockResolvedValue({ id: "dispatch-job-1" } as any),
-    };
-
-    dataSource = {
-      transaction: vi.fn().mockImplementation(async (callback) => {
-        const mockEm = {
-          findOne: vi.fn().mockImplementation((entityClass, query) => {
-            if (entityClass === PaymentIntent) return null;
-            if (entityClass === CatalogItem) return null;
-            return null;
-          }),
-          create: vi.fn().mockImplementation((entityClass, dto) => dto),
-          save: vi.fn().mockImplementation(async (entityClassOrEntity, maybeEntity) => {
-            return maybeEntity || entityClassOrEntity;
-          }),
-          find: vi.fn().mockResolvedValue([]),
-        };
-        return callback(mockEm as any);
-      }),
-    };
-
+    attemptRepo = { findOne: vi.fn().mockResolvedValue(null), update: vi.fn() };
+    orderRepo = { findOne: vi.fn() };
+    dataSource = { transaction: vi.fn(), manager: { query: vi.fn().mockResolvedValue([{ id: "r1" }]) } };
     service = new PaymentsService(
-      orderRepo as Repository<Order>,
-      paymentRepo as Repository<PaymentIntent>,
-      accountRepo as Repository<Account>,
-      reservationRepo as Repository<InventoryReservation>,
-      catalogRepo as Repository<CatalogItem>,
-      paystackService as PaystackService,
-      ledgerService as LedgerService,
-      dispatchService as DispatchService,
-      dataSource as DataSource,
+      orderRepo as any,
+      attemptRepo as any,
+      {} as any,
+      {} as any,
+      paystack as any,
+      {} as any,
+      {} as any,
+      { get: () => "https://app.quickerrand.ng" } as any,
+      dataSource as any,
     );
   });
 
-  describe("initializeOrderPayment", () => {
-    it("successfully creates payment intent and initializes transaction with Paystack", async () => {
-      const result = await service.initializeOrderPayment(mockBuyerId, mockOrderId, {
-        callbackUrl: "http://localhost:3000/orders/detail",
-      });
-
-      expect(result.authorizationUrl).toBe("https://checkout.paystack.com/auth-123");
-      expect(result.amountKobo).toBe(350000);
-      expect(result.currency).toBe("NGN");
-      expect(paymentRepo.save).toHaveBeenCalled();
-      expect(paystackService.initializeTransaction).toHaveBeenCalledWith(
-        expect.objectContaining({
-          email: "student@abu.edu.ng",
-          amountKobo: 350000,
-        }),
-      );
-    });
-
-    it("throws ForbiddenException when actor is not the order buyer", async () => {
-      await expect(
-        service.initializeOrderPayment("wrong-actor-id", mockOrderId, {}),
-      ).rejects.toThrow(ForbiddenException);
-    });
-
-    it("throws ConflictException when order is already paid", async () => {
-      vi.mocked(orderRepo.findOne!).mockResolvedValue({
-        ...sampleOrder,
-        status: OrderStatus.CONFIRMED,
-      } as Order);
-
-      await expect(
-        service.initializeOrderPayment(mockBuyerId, mockOrderId, {}),
-      ).rejects.toThrow(ConflictException);
-    });
+  it("rejects webhooks with an invalid signature", async () => {
+    paystack.verifyWebhookSignature.mockReturnValue(false);
+    await expect(service.handleWebhook("raw", "bad", { event: "charge.success" })).rejects.toThrow(BadRequestException);
+    expect(paystack.verifyTransaction).not.toHaveBeenCalled();
   });
 
-  describe("settleOrderPayment", () => {
-    it("atomically confirms order and posts balanced ledger entries on valid payment", async () => {
-      const result = await service.settleOrderPayment("QE-261101-1001-9999");
-
-      expect(result.alreadySettled).toBe(false);
-      expect(result.order.status).toBe(OrderStatus.CONFIRMED);
-      expect(ledgerService.recordOrderPayment).toHaveBeenCalledWith(
-        expect.objectContaining({
-          orderId: mockOrderId,
-          totalKobo: 350000,
-          vendorId: "vendor-uuid-333",
-        }),
-      );
-    });
-
-    it("is idempotent: returns alreadySettled=true when payment was previously confirmed", async () => {
-      vi.mocked(orderRepo.findOne!).mockResolvedValue({
-        ...sampleOrder,
-        status: OrderStatus.CONFIRMED,
-        paymentIntent: {
-          id: "pi-1",
-          status: PaymentStatus.PAID,
-          providerReference: "QE-261101-1001-9999",
-        } as PaymentIntent,
-      } as Order);
-
-      const result = await service.settleOrderPayment("QE-261101-1001-9999");
-
-      expect(result.alreadySettled).toBe(true);
-      expect(ledgerService.recordOrderPayment).not.toHaveBeenCalled();
-    });
-
-    it("throws BadRequestException when amount paid does not match order total", async () => {
-      vi.mocked(paystackService.verifyTransaction!).mockResolvedValue({
-        status: "success",
-        amountKobo: 100000, // 1,000 NGN instead of 3,500 NGN
-        currency: "NGN",
-        reference: "QE-261101-1001-9999",
-      });
-
-      await expect(service.settleOrderPayment("QE-261101-1001-9999")).rejects.toThrow(
-        BadRequestException,
-      );
-      expect(ledgerService.recordOrderPayment).not.toHaveBeenCalled();
-    });
+  it("re-verifies with Paystack and ignores webhook payload amounts", async () => {
+    paystack.verifyTransaction.mockResolvedValue({ status: "success", amountKobo: 5, currency: "NGN", reference: "QE-x" });
+    dataSource.transaction.mockRejectedValue(new NotFoundException("unknown"));
+    await expect(
+      service.handleWebhook("raw", "sig", { event: "charge.success", data: { reference: "QE-x", amount: 999999 } }),
+    ).resolves.toEqual({ received: true });
+    expect(paystack.verifyTransaction).toHaveBeenCalledWith("QE-x");
+    // The unmatched capture becomes a reconciliation item instead of only a log line.
+    expect(dataSource.manager.query.mock.calls[0][1].slice(0, 2)).toEqual(["CAPTURE_UNMATCHED", "QE-x"]);
   });
 
-  describe("handleWebhook", () => {
-    it("rejects webhook with invalid signature with BadRequestException", async () => {
-      vi.mocked(paystackService.verifyWebhookSignature!).mockReturnValue(false);
+  it("refuses a verification response for a different reference", async () => {
+    paystack.verifyTransaction.mockResolvedValue({ status: "success", amountKobo: 5, currency: "NGN", reference: "QE-other" });
+    await expect(service.settleOrderPayment("QE-x")).rejects.toThrow(BadGatewayException);
+    expect(dataSource.transaction).not.toHaveBeenCalled();
+  });
 
-      await expect(
-        service.handleWebhook("raw-body", "invalid-sig", { event: "charge.success" }),
-      ).rejects.toThrow(BadRequestException);
-    });
+  it("marks an initialized attempt FAILED when Paystack reports failure", async () => {
+    attemptRepo.findOne.mockResolvedValue({ reference: "QE-x", orderId: "o1", status: PaymentAttemptStatus.INITIALIZED });
+    paystack.verifyTransaction.mockResolvedValue({ status: "failed", amountKobo: 5, currency: "NGN", reference: "QE-x" });
+    const result = await service.settleOrderPayment("QE-x");
+    expect(result.attempt.status).toBe(PaymentAttemptStatus.FAILED);
+    expect(dataSource.transaction).not.toHaveBeenCalled();
+  });
 
-    it("settles payment on verified charge.success webhook event", async () => {
-      vi.mocked(paystackService.verifyWebhookSignature!).mockReturnValue(true);
+  it("hides other buyers' payments on redirect verification", async () => {
+    attemptRepo.findOne.mockResolvedValue({ reference: "QE-x", orderId: "o1" });
+    orderRepo.findOne.mockResolvedValue({ id: "o1", buyerId: "someone-else" });
+    await expect(service.verifyForBuyer("me", "QE-x")).rejects.toThrow(NotFoundException);
+    expect(paystack.verifyTransaction).not.toHaveBeenCalled();
+  });
 
-      const payload = {
-        event: "charge.success",
-        data: {
-          reference: "QE-261101-1001-9999",
-          amount: 350000,
-          currency: "NGN",
-          paid_at: "2026-11-23T15:45:00.000Z",
-          metadata: { orderId: mockOrderId },
-        },
-      };
-
-      const result = await service.handleWebhook("raw-body", "valid-sig", payload);
-      expect(result.received).toBe(true);
-      expect(ledgerService.recordOrderPayment).toHaveBeenCalled();
-    });
+  it("allowlists callback paths", () => {
+    expect(CALLBACK_PATH_PATTERN.test("/orders/abc-123")).toBe(true);
+    expect(CALLBACK_PATH_PATTERN.test("//evil.example/orders")).toBe(false);
+    expect(CALLBACK_PATH_PATTERN.test("/orders/../admin")).toBe(false);
+    expect(CALLBACK_PATH_PATTERN.test("/admin")).toBe(false);
   });
 });

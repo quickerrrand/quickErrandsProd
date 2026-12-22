@@ -1,4 +1,4 @@
-import React, { type ReactNode } from "react";
+import React from "react";
 import { type LucideIcon, TrendingUp, TrendingDown } from "lucide-react";
 
 interface AdminStatsCardProps {

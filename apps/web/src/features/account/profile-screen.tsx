@@ -1,1202 +1,790 @@
 "use client";
 
-import Image from "next/image";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
-  AlertCircle,
-  Bell,
-  Building2,
-  Camera,
+  Bike,
   ChevronRight,
   ClipboardList,
-  Clock3,
-  CreditCard,
-  Bike,
-  Fuel,
-  House,
+  Copy,
+  Download,
+  FileText,
+  LifeBuoy,
   LockKeyhole,
   LogOut,
   MapPin,
   MessageCircle,
   Pencil,
   Plus,
-  ShieldCheck,
-  UserRound,
+  Star,
+  Trash2,
   WalletCards,
   X,
 } from "lucide-react";
-import {
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type ChangeEvent,
-  type FormEvent,
-  type ReactNode,
-} from "react";
-import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { BuyerPage } from "@/components/layout/buyer-page";
+import { ErrorState, Skeleton } from "@/components/ui/async-states";
 import { Button, ButtonLink } from "@/components/ui/button";
-import { FormField, SelectInput, TextArea, TextInput } from "@/components/ui/form-field";
-import { useBuyerDemo } from "@/features/buyer-state/buyer-demo-provider";
+import { FormField, SelectInput, TextInput } from "@/components/ui/form-field";
+import { LocationPicker } from "@/components/maps/location-picker";
 import { useSession } from "@/features/session/session-provider";
-import {
-  authApi,
-  campusApi,
-  getStoredToken,
-  runnerApi,
-  toPrivateRunnerSubmissionRef,
-} from "@/lib/api";
-import { formatNaira } from "@/lib/buyer/format";
+import { useCampus } from "@/hooks/use-campus";
+import { useSavedAddresses } from "@/hooks/use-saved-addresses";
+import { authApi } from "@/lib/api/auth.api";
+import { campusApi, type SavedAddressDto } from "@/lib/api/campus.api";
+import { apiErrorMessage } from "@/lib/api/error-message";
+import { runnerApi, type OnboardRunnerInputDto } from "@/lib/api/runner.api";
+import { uploadsApi } from "@/lib/api/uploads.api";
+import type { LocationDetails } from "@/lib/location/types";
+import { isNigerianMobile } from "@/lib/phone";
 import { routes } from "@/lib/routes";
-import { imageKitApi } from "@/lib/api/imagekit.api";
-import type { RunnerApplication, RunnerService, SavedPlace } from "@/lib/buyer/types";
 
-type Panel =
-  | "payment"
-  | "privacy"
-  | "account"
-  | "help"
-  | "support"
-  | "safety"
-  | "feedback"
-  | "runner"
-  | "issue";
+type Panel = "address" | "privacy" | "runner" | "phone" | "email" | null;
+type Notice = { tone: "success" | "danger"; text: string } | null;
 
 export function ProfileScreen() {
   const router = useRouter();
-  const {
-    state,
-    dispatch,
-    addPlace,
-    updatePlace,
-    removePlace,
-    setDefaultPlace,
-  } = useBuyerDemo();
-  const { user: sessionUser } = useSession();
-  const profile = sessionUser
-    ? {
-        ...state.profile,
-        firstName: sessionUser.fullName.split(" ")[0] || "User",
-        lastName: sessionUser.fullName.split(" ").slice(1).join(" "),
-        email: sessionUser.email,
-        phone: sessionUser.phone,
-      }
-    : state.profile;
-  const [editing, setEditing] = useState(false);
-  const [addingPlace, setAddingPlace] = useState(false);
-  const [editingPlace, setEditingPlace] = useState<SavedPlace | null>(null);
-  const [panel, setPanel] = useState<Panel | null>(null);
-  const [notice, setNotice] = useState("");
-  const [isLoggingOut, setIsLoggingOut] = useState(false);
-  const avatarInputRef = useRef<HTMLInputElement>(null);
+  const { user, refresh } = useSession();
+  const { campus } = useCampus();
+  const { addresses, error: addressError, reload } = useSavedAddresses(Boolean(user));
+  const [panel, setPanel] = useState<Panel>(null);
+  const [notice, setNotice] = useState<Notice>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [editing, setEditing] = useState<SavedAddressDto | null>(null);
+  const [editingName, setEditingName] = useState(false);
+  const isRunner = user?.roles.includes("RUNNER") ?? false;
 
-  useEffect(() => {
-    if (sessionUser) {
-      campusApi
-        .listSavedAddresses()
-        .then((remotePlaces) => {
-          if (remotePlaces && remotePlaces.length > 0) {
-            remotePlaces.forEach((rp: any) => {
-              if (!profile.places.some((p) => p.id === rp.id || p.label === rp.label)) {
-                addPlace({
-                  id: rp.id,
-                  label: rp.label,
-                  address: rp.addressText,
-                  landmark: rp.landmark || "",
-                  instructions: rp.deliveryInstructions || rp.accessNotes || "",
-                  isDefault: rp.isDefault,
-                });
-              }
-            });
-          }
-        })
-        .catch(() => {});
-    }
-  }, [sessionUser?.id]);
-
-  async function handleLogout() {
-    if (isLoggingOut) return;
-    setIsLoggingOut(true);
+  async function removeAddress(id: string, label: string) {
+    setBusyId(id);
     try {
-      await authApi.logout();
-    } catch (err) {
-      console.warn("Logout request failed, cleaning local session:", err);
+      await campusApi.deleteSavedAddress(id);
+      reload();
+      setNotice({ tone: "success", text: `${label} removed from saved places.` });
+    } catch (caught) {
+      setNotice({ tone: "danger", text: apiErrorMessage(caught, {}, `We couldn’t remove ${label}. Please try again.`) });
     } finally {
-      dispatch({ type: "SIGN_OUT" });
-      if (typeof window !== "undefined") {
-        window.localStorage.removeItem("quickerrand-buyer-demo-v1");
-      }
-      setIsLoggingOut(false);
-      router.push(routes.login);
+      setBusyId(null);
     }
   }
-  const completedOrders = state.orders.filter(
-    (order) => order.status === "completed",
-  ).length;
-  const activeOrders = state.orders.filter(
-    (order) => order.status === "active" || order.status === "scheduled",
-  ).length;
-  const refundRecords = state.walletActivities.filter(
-    (activity) => activity.kind === "refund",
-  ).length;
 
-  async function changeAvatar(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    if (!file.type.startsWith("image/")) {
-      setNotice("Please choose a valid image file.");
-      event.target.value = "";
-      return;
-    }
-    if (file.size > 1_500_000) {
-      setNotice("Please choose a profile image smaller than 1.5 MB.");
-      event.target.value = "";
-      return;
-    }
+  async function makeDefault(id: string, label: string) {
+    setBusyId(id);
     try {
-      setNotice("Uploading profile photo...");
-      const uploadRes = await imageKitApi.upload(file, { folder: "/quickerrand/avatars" });
-      dispatch({ type: "UPDATE_PROFILE", profile: { avatar: uploadRes.url } });
-      setNotice("Profile photo updated.");
-    } catch {
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result !== "string") return;
-        dispatch({ type: "UPDATE_PROFILE", profile: { avatar: reader.result } });
-        setNotice("Profile photo updated.");
-      };
-      reader.onerror = () => setNotice("The selected image could not be loaded.");
-      reader.readAsDataURL(file);
+      await campusApi.setDefaultSavedAddress(id);
+      reload();
+      setNotice({ tone: "success", text: `${label} is now your default place.` });
+    } catch (caught) {
+      setNotice({ tone: "danger", text: apiErrorMessage(caught, {}, `We couldn’t make ${label} your default. Please try again.`) });
+    } finally {
+      setBusyId(null);
     }
-    event.target.value = "";
   }
 
-  function saveProfile(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    dispatch({
-      type: "UPDATE_PROFILE",
-      profile: {
-        firstName: String(data.get("firstName")),
-        lastName: String(data.get("lastName")),
-        email: String(data.get("email")),
-        phone: String(data.get("phone")),
-      },
-    });
-    setEditing(false);
-    setNotice("Your profile details have been updated.");
-  }
-  async function savePlace(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    const place = {
-      label: String(data.get("label")),
-      address: String(data.get("address")),
-      landmark: String(data.get("landmark")),
-      instructions: String(data.get("instructions")),
-    };
-    if (editingPlace) {
-      updatePlace({ ...editingPlace, ...place });
-      setEditingPlace(null);
-      setNotice("Saved place updated.");
-    } else {
-      let createdId: string | undefined;
-      const token = getStoredToken();
-      if (token && process.env.NODE_ENV !== "test") {
-        try {
-          const res = await campusApi.createSavedAddress({
-            label: place.label,
-            campusId: "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7d01",
-            addressText: place.address,
-            latitude: 11.152,
-            longitude: 7.649,
-            accessNotes: [place.landmark, place.instructions].filter(Boolean).join(" · "),
-            isDefault: profile.places.length === 0,
-          });
-          createdId = res.id;
-        } catch (err) {
-          console.warn("Backend saved address creation notice:", err);
-        }
-      }
-      addPlace({ ...place, id: createdId, isDefault: profile.places.length === 0 });
-      setAddingPlace(false);
-      setNotice("Saved place added.");
-    }
+  async function logout() {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    // authApi.logout clears the session even if the request fails; the buyer provider wipes local data on sign-out.
+    await authApi.logout().catch(() => undefined);
+    router.push(routes.login);
   }
 
   return (
-    <BuyerPage
-      eyebrow="Account"
-      title="Profile"
-      description="Manage your personal details, places, preferences and account settings."
-    >
+    <BuyerPage eyebrow="Account" title="Profile" description="Your details, saved places, privacy controls and account settings.">
       {notice && (
         <div
-          className="mb-5 flex items-center justify-between gap-4 rounded-xl border border-success/20 bg-success-soft px-4 py-3 text-sm text-success"
-          role="status"
+          role={notice.tone === "danger" ? "alert" : "status"}
+          className={`mb-5 flex items-center justify-between gap-4 rounded-xl px-4 py-3 text-sm ${notice.tone === "danger" ? "bg-danger-soft text-danger" : "bg-success-soft text-success"}`}
         >
-          <span>{notice}</span>
-          <button
-            className="rounded p-1 hover:bg-surface"
-            onClick={() => setNotice("")}
-            aria-label="Dismiss message"
-          >
-            <X className="size-4" />
+          <span>{notice.text}</span>
+          <button type="button" className="rounded p-1 hover:bg-surface" onClick={() => setNotice(null)} aria-label="Dismiss message">
+            <X className="size-4" aria-hidden="true" />
           </button>
         </div>
       )}
       <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.6fr)_minmax(330px,.95fr)]">
         <div className="space-y-5">
-          <section className="rounded-card border border-border bg-surface p-5 sm:p-6">
-            <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
-              <div className="relative shrink-0">
-                <Image
-                  className="size-22 rounded-full object-cover ring-4 ring-surface-brand-soft"
-                  src={profile.avatar}
-                  width={88}
-                  height={88}
-                  alt={`${profile.firstName} ${profile.lastName}`}
-                  unoptimized={profile.avatar.startsWith("data:")}
-                />
-                <input
-                  ref={avatarInputRef}
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  className="sr-only"
-                  onChange={changeAvatar}
-                />
-                <button
-                  type="button"
-                  className="absolute -bottom-1 -right-1 grid size-11 place-items-center rounded-full border-2 border-surface bg-surface-brand-soft text-action hover:bg-surface-subtle"
-                  onClick={() => avatarInputRef.current?.click()}
-                  aria-label="Change profile photo"
-                  title="Change profile photo"
-                >
-                  <Camera className="size-4" />
-                </button>
-              </div>
-              <div className="min-w-0 flex-1">
-                <h2 className="text-xl font-semibold tracking-[-0.01em]">
-                  {profile.firstName} {profile.lastName}
-                </h2>
-                <div className="mt-2 space-y-1.5 text-sm text-text-muted">
-                  <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <span>{profile.email}</span>
-                  </p>
-                  <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <span>{profile.phone}</span>
-                  </p>
-                  <p className="flex items-center gap-1.5">
-                    <MapPin className="size-4" />
-                    {profile.campus}
-                  </p>
-                  <div className="flex flex-wrap gap-2 pt-1">
-                    <span className="rounded-full bg-surface-brand-soft px-2.5 py-1 text-xs font-medium text-action">
-                      Buyer
-                    </span>
-                    <span className="rounded-full bg-surface-subtle px-2.5 py-1 text-xs font-medium text-text-muted">
-                      {state.isSignedIn ? "Demo account" : "Guest access"}
-                    </span>
+          <section className="rounded-card border border-border bg-surface p-5 sm:p-6" aria-label="Your details">
+            {user ? (
+              <>
+                {editingName ? (
+                  <NameForm
+                    initial={user.fullName}
+                    cancel={() => setEditingName(false)}
+                    saved={async () => {
+                      await refresh();
+                      setEditingName(false);
+                      setNotice({ tone: "success", text: "Name updated." });
+                    }}
+                  />
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-xl font-semibold">{user.fullName}</h2>
+                    <button
+                      type="button"
+                      className="grid min-h-11 min-w-11 place-items-center rounded-lg text-action hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                      onClick={() => setEditingName(true)}
+                      aria-label="Edit name"
+                    >
+                      <Pencil className="size-4" aria-hidden="true" />
+                    </button>
                   </div>
-                </div>
-              </div>
-              <Button
-                variant="secondary"
-                className="shrink-0"
-                onClick={() => setEditing(true)}
-              >
-                <Pencil className="size-4" />
-                Edit profile
-              </Button>
-            </div>
+                )}
+                <dl className="mt-2 grid gap-1 text-sm text-text-muted">
+                  <div className="flex flex-wrap items-center gap-x-2">
+                    <dt className="sr-only">Email</dt>
+                    <dd>{user.email}</dd>
+                    <dd>
+                      <button type="button" className="min-h-11 rounded-lg px-2 text-action underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus" onClick={() => setPanel("email")}>
+                        Change email
+                      </button>
+                    </dd>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-2">
+                    <dt className="sr-only">Phone</dt>
+                    <dd>
+                      {user.phone} · {(user.phoneVerified ?? Boolean(user.phoneVerifiedAt)) ? <span className="text-success">Verified</span> : <span className="text-warning">Not verified</span>}
+                    </dd>
+                    <dd>
+                      <button type="button" className="min-h-11 rounded-lg px-2 text-action underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus" onClick={() => setPanel("phone")}>
+                        Change phone
+                      </button>
+                    </dd>
+                  </div>
+                  {campus && (
+                    <div className="flex items-center gap-1.5"><dt className="sr-only">Campus</dt><MapPin className="size-4" aria-hidden="true" /><dd>{campus.name}</dd></div>
+                  )}
+                </dl>
+              </>
+            ) : (
+              <Skeleton className="h-16 w-2/3" />
+            )}
           </section>
 
-          <section
-            className="grid grid-cols-3 divide-x divide-border overflow-hidden rounded-card border border-border bg-surface"
-            aria-label="Buyer activity summary"
-          >
-            {[
-              [
-                "Completed",
-                completedOrders,
-                <ClipboardList key="completed" className="size-4" />,
-              ],
-              [
-                "Active",
-                activeOrders,
-                <Clock3 key="active" className="size-4" />,
-              ],
-              [
-                "Refunds",
-                refundRecords,
-                <WalletCards key="refunds" className="size-4" />,
-              ],
-            ].map(([label, value, icon]) => (
-              <div
-                key={String(label)}
-                className="min-w-0 px-2 py-4 text-center sm:px-4"
-              >
-                <span
-                  className="mx-auto grid size-8 place-items-center rounded-lg bg-surface-brand-soft text-action"
-                  aria-hidden="true"
-                >
-                  {icon}
-                </span>
-                <strong className="mt-2 block text-lg font-medium tabular-nums">
-                  {value}
-                </strong>
-                <span className="block truncate text-xs text-text-muted">
-                  {label}
-                </span>
-              </div>
-            ))}
-          </section>
-
-          <section className="rounded-card border border-border bg-surface p-5 sm:p-6">
+          <section className="rounded-card border border-border bg-surface p-5 sm:p-6" aria-labelledby="places-title">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
               <div>
-                <h2 className="font-semibold">Saved places</h2>
-                <p className="mt-1 text-sm text-text-muted">
-                  Use a familiar location at checkout for faster ordering.
-                </p>
+                <h2 id="places-title" className="font-semibold">Saved places</h2>
+                <p className="mt-1 text-sm text-text-muted">Pick one at checkout for faster ordering.</p>
               </div>
-              <Button className="shrink-0" onClick={() => setAddingPlace(true)}>
-                <Plus className="size-4" />
-                Add location
+              <Button className="shrink-0" onClick={() => setPanel("address")}>
+                <Plus className="size-4" aria-hidden="true" /> Add place
               </Button>
             </div>
-            <div className="mt-5 divide-y divide-border overflow-hidden rounded-xl border border-border">
-              {profile.places.map((place) => (
-                <article
-                  key={place.id}
-                  className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center"
-                >
-                  <span className="grid size-10 shrink-0 place-items-center rounded-full bg-surface-brand-soft text-action">
-                    {place.label.toLowerCase().includes("department") ? (
-                      <Building2 className="size-5" />
-                    ) : (
-                      <House className="size-5" />
-                    )}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="text-sm font-medium">{place.label}</h3>
-                      {place.isDefault && (
-                        <span className="rounded-full bg-success-soft px-2 py-0.5 text-xs font-medium text-success">
-                          Default
-                        </span>
-                      )}
-                    </div>
-                    <p className="mt-1 text-sm text-text-muted">
-                      {place.address}
-                    </p>
-                    {(place.landmark || place.instructions) && (
-                      <p className="mt-1 text-xs leading-5 text-text-muted">
-                        {[place.landmark, place.instructions]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </p>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap gap-2 sm:justify-end">
-                    <button
-                      className="min-h-11 rounded-lg px-2.5 text-xs font-medium text-action hover:bg-surface-brand-soft disabled:text-text-muted"
-                      onClick={() => setDefaultPlace(place.id)}
-                      disabled={place.isDefault}
-                    >
-                      Set default
-                    </button>
-                    <button
-                      className="min-h-11 rounded-lg border border-border px-3 text-sm hover:bg-surface-subtle"
-                      onClick={() => setEditingPlace(place)}
-                    >
-                      Edit
-                    </button>
-                    {profile.places.length > 1 && (
-                      <button
-                        className="min-h-11 rounded-lg px-2 text-sm text-danger hover:bg-danger-soft disabled:cursor-not-allowed disabled:text-text-muted disabled:hover:bg-transparent"
-                        disabled={place.isDefault}
-                        title={
-                          place.isDefault
-                            ? "Set another location as default before deleting this one"
-                            : `Delete ${place.label}`
-                        }
-                        onClick={() => {
-                          const token = getStoredToken();
-                          if (token && place.id.includes("-") && process.env.NODE_ENV !== "test") {
-                            campusApi.deleteSavedAddress(place.id).catch(() => {});
-                          }
-                          removePlace(place.id);
-                          setNotice(
-                            `${place.label} removed from saved places.`,
-                          );
-                        }}
-                      >
-                        Delete
-                      </button>
-                    )}
-                  </div>
-                </article>
-              ))}
-            </div>
-          </section>
-
-          <section className="rounded-card border border-border bg-surface p-5 sm:p-6">
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex items-center gap-3">
-                <span className="grid size-11 place-items-center rounded-full bg-surface-brand-soft text-action">
-                  <UserRound className="size-5" />
-                </span>
-                <div>
-                  <h2 className="font-semibold">Earn as a Runner</h2>
-                  <p className="mt-1 text-sm text-text-muted">
-                    Complete errands around campus and earn money.
-                  </p>
-                </div>
-              </div>
-              {profile.isRunner || profile.email === "runner@quickerrand.app" ? (
-                <ButtonLink variant="secondary" href={routes.runner.dashboard}>
-                  Switch to Runner <ChevronRight className="size-4" />
-                </ButtonLink>
-              ) : profile.runnerApplication?.status === "submitted" || profile.runnerApplication?.status === "under_review" ? (
-                <div className="rounded-xl bg-warning-soft px-3 py-2 text-right text-xs text-text-muted">
-                  <p className="font-medium text-text">{profile.runnerApplication.status === "submitted" ? "Application submitted" : "Application under review"}</p>
-                  <p className="mt-0.5">We will notify you after verification.</p>
-                </div>
-              ) : profile.runnerApplication?.status === "changes_requested" || profile.runnerApplication?.status === "rejected" ? (
-                <Button variant="secondary" onClick={() => setPanel("runner")}>
-                  {profile.runnerApplication.status === "changes_requested" ? "Update application" : "Apply again"} <ChevronRight className="size-4" />
-                </Button>
+            <div className="mt-5">
+              {addressError ? (
+                <ErrorState title="We couldn’t load your saved places" retry={reload} />
+              ) : !addresses ? (
+                <Skeleton className="h-14 w-full" />
+              ) : addresses.length === 0 ? (
+                <p className="text-sm text-text-muted">No saved places yet.</p>
               ) : (
-                <Button variant="secondary" onClick={() => setPanel("runner")}>
-                  Become a Runner <ChevronRight className="size-4" />
-                </Button>
+                <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border">
+                  {addresses.map((address) => (
+                    <li key={address.id} className="flex items-center gap-3 p-4">
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-medium">
+                          {address.label}
+                          {address.isDefault && <span className="ml-2 rounded-full bg-success-soft px-2 py-0.5 text-xs text-success">Default</span>}
+                        </p>
+                        <p className="mt-1 text-sm text-text-muted">{[address.landmark, address.addressText].filter(Boolean).join(" · ")}</p>
+                      </div>
+                      {!address.isDefault && (
+                        <Button variant="secondary" disabled={busyId === address.id} onClick={() => void makeDefault(address.id, address.label)} aria-label={`Make ${address.label} default`}>
+                          <Star className="size-4" aria-hidden="true" /> Make default
+                        </Button>
+                      )}
+                      <button
+                        type="button"
+                        className="grid min-h-11 min-w-11 place-items-center rounded-lg text-action hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
+                        disabled={busyId === address.id}
+                        onClick={() => setEditing(address)}
+                        aria-label={`Edit ${address.label}`}
+                      >
+                        <Pencil className="size-4" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className="grid min-h-11 min-w-11 place-items-center rounded-lg text-danger hover:bg-danger-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
+                        disabled={busyId === address.id}
+                        onClick={() => void removeAddress(address.id, address.label)}
+                        aria-label={`Delete ${address.label}`}
+                      >
+                        <Trash2 className="size-4" aria-hidden="true" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
               )}
             </div>
           </section>
 
-          <section className="rounded-card border border-border bg-surface p-5 sm:p-6">
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex items-center gap-3">
-                <span className="grid size-11 place-items-center rounded-full bg-surface-brand-soft text-action">
-                  <Building2 className="size-5" />
-                </span>
-                <div>
-                  <h2 className="font-semibold">Grow as a Vendor</h2>
-                  <p className="mt-1 text-sm text-text-muted">
-                    Apply to sell food, drinks, snacks, bakery items and more.
-                  </p>
-                </div>
-              </div>
-              <ButtonLink variant="secondary" href={routes.vendor.apply}>
-                Become a Vendor <ChevronRight className="size-4" />
-              </ButtonLink>
+          <section className="flex flex-col gap-4 rounded-card border border-border bg-surface p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6">
+            <div>
+              <h2 className="font-semibold">Earn as a runner</h2>
+              <p className="mt-1 text-sm text-text-muted">Complete errands around campus once your application is approved.</p>
             </div>
+            {isRunner ? (
+              <ButtonLink variant="secondary" href={routes.runner.dashboard}>Switch to runner <ChevronRight className="size-4" aria-hidden="true" /></ButtonLink>
+            ) : (
+              <Button variant="secondary" onClick={() => setPanel("runner")}>Apply to be a runner <ChevronRight className="size-4" aria-hidden="true" /></Button>
+            )}
           </section>
 
-          <section className="rounded-card border border-border bg-surface p-5 sm:p-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="font-semibold">Recent activity</h2>
-                <p className="mt-1 text-sm text-text-muted">
-                  Your latest orders and errand requests.
-                </p>
-              </div>
-              <Link
-                href={routes.orders}
-                className="text-sm font-medium text-action hover:underline"
-              >
-                View all
-              </Link>
+          <section className="flex flex-col gap-4 rounded-card border border-border bg-surface p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6">
+            <div>
+              <h2 className="font-semibold">Grow as a vendor</h2>
+              <p className="mt-1 text-sm text-text-muted">Apply to sell food, groceries and more on campus.</p>
             </div>
-            <div className="mt-4 divide-y divide-border">
-              {state.orders.slice(0, 3).map((order) => (
-                <Link
-                  key={order.id}
-                  href={routes.order(order.id)}
-                  className="flex items-center gap-3 py-3 first:pt-0 hover:bg-surface-subtle"
-                >
-                  <span className="grid size-9 place-items-center rounded-lg bg-surface-brand-soft text-action">
-                    <WalletCards className="size-4" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium">
-                      {order.title}
-                    </span>
-                    <span className="mt-0.5 block text-xs text-text-muted">
-                      {order.id} ·{" "}
-                      {new Intl.DateTimeFormat("en-NG", {
-                        day: "numeric",
-                        month: "short",
-                      }).format(new Date(order.placedAt))}
-                    </span>
-                  </span>
-                  <span className="hidden text-xs text-text-muted sm:inline">
-                    {formatNaira(order.totalMinor)}
-                  </span>
-                  <StatusLabel status={order.status} />
-                  <ChevronRight className="size-4 text-text-muted" />
-                </Link>
-              ))}
-            </div>
+            <ButtonLink variant="secondary" href={routes.vendor.apply}>Become a vendor <ChevronRight className="size-4" aria-hidden="true" /></ButtonLink>
           </section>
         </div>
 
         <div className="space-y-5">
           <SettingsGroup title="Account">
-            <div className="flex min-h-17 flex-col gap-2 px-5 py-3 sm:flex-row sm:items-center">
-              <span className="flex min-w-0 flex-1 items-center gap-3">
-                <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-surface-brand-soft text-action">
-                  <MapPin className="size-5" />
-                </span>
-                <span>
-                  <span className="block text-sm font-medium">
-                    Campus location
-                  </span>
-                  <span className="mt-0.5 block text-xs text-text-muted">
-                    Select your current service area
-                  </span>
-                </span>
-              </span>
-              <label className="sr-only" htmlFor="profile-campus">
-                Campus location
-              </label>
-              <select
-                id="profile-campus"
-                value={profile.campus}
-                onChange={(event) => {
-                  dispatch({
-                    type: "UPDATE_PROFILE",
-                    profile: { campus: event.target.value },
-                  });
-                  setNotice("Campus service area updated.");
-                }}
-                className="min-h-11 rounded-xl border border-border bg-surface px-3 text-sm"
-              >
-                <option value="ABU Samaru, Zaria">ABU Samaru, Zaria</option>
-                <option value="Outside service zone (preview)">
-                  Outside service zone (preview)
-                </option>
-              </select>
-            </div>
-            <SettingsRow
-              icon={<UserRound className="size-5" />}
-              title="Personal information"
-              description="Name, phone number, email and campus"
-              onClick={() => setEditing(true)}
-            />
-            <SettingsRow
-              icon={<Bell className="size-5" />}
-              title="Notifications"
-              description={
-                profile.notificationsEnabled
-                  ? "Order updates, messages and promotions are on"
-                  : "Notifications are paused"
-              }
-              pressed={profile.notificationsEnabled}
-              onClick={() => {
-                dispatch({
-                  type: "UPDATE_PROFILE",
-                  profile: {
-                    notificationsEnabled: !profile.notificationsEnabled,
-                  },
-                });
-                setNotice(
-                  `Notifications turned ${profile.notificationsEnabled ? "off" : "on"}.`,
-                );
-              }}
-            />
-            <SettingsRow
-              icon={<LockKeyhole className="size-5" />}
-              title="Privacy & security"
-              description="Password, connected accounts and data"
-              onClick={() => setPanel("privacy")}
-            />
-            <SettingsRow
-              icon={<ShieldCheck className="size-5" />}
-              title="Account details"
-              description="View and manage your account"
-              onClick={() => setPanel("account")}
-            />
+            <SettingsRow icon={<LockKeyhole className="size-5" />} title="Privacy & security" description="Download your data or delete your account" onClick={() => setPanel("privacy")} />
+            <SettingsLink icon={<ClipboardList className="size-5" />} title="Orders" description="Current and past requests" href={routes.orders} />
+            <SettingsLink icon={<WalletCards className="size-5" />} title="Wallet" description="Payments and refund history" href={routes.wallet} />
           </SettingsGroup>
-          <SettingsGroup title="Activity & payments">
-            <SettingsLink
-              icon={<ClipboardList className="size-5" />}
-              title="Orders"
-              description="Track current and past requests"
-              href={routes.orders}
-            />
-            <SettingsLink
-              icon={<WalletCards className="size-5" />}
-              title="Wallet"
-              description="Refund history and payment activity"
-              href={routes.wallet}
-            />
-            <SettingsRow
-              icon={<CreditCard className="size-5" />}
-              title="Payment preferences"
-              description="Manage your payment methods"
-              onClick={() => setPanel("payment")}
-            />
-          </SettingsGroup>
-          <SettingsGroup
-            title="Help & support"
-            subtitle="Assistance, safety & incident reporting"
-          >
-            <SettingsLink
-              icon={<MessageCircle className="size-5" />}
-              iconContainerClassName="grid size-10 shrink-0 place-items-center rounded-xl bg-[#edf7ef] text-[#168347]"
-              title="Messages"
-              description="Buyer & vendor conversations"
-              href={routes.messages}
-            />
-            <SettingsRow
-              icon={<AlertCircle className="size-5" />}
-              iconContainerClassName="grid size-10 shrink-0 place-items-center rounded-xl bg-[#fef2f2] text-[#dc2626]"
-              title="Report an Issue"
-              description="Safety, payment or delivery problem"
-              onClick={() => setPanel("issue")}
-            />
+          <SettingsGroup title="Help & legal">
+            <SettingsLink icon={<MessageCircle className="size-5" />} title="Messages" description="Order and store conversations" href={routes.messages} />
+            <SettingsLink icon={<LifeBuoy className="size-5" />} title="Report an issue" description="Safety, payment or delivery problem" href={`${routes.messages}?conversation=support`} />
+            <SettingsLink icon={<FileText className="size-5" />} title="Terms of Service" description="Draft, pending legal review" href={routes.terms} />
+            <SettingsLink icon={<FileText className="size-5" />} title="Privacy Policy" description="Draft, pending legal review" href={routes.privacy} />
           </SettingsGroup>
           <button
             type="button"
-            disabled={isLoggingOut}
-            className="flex min-h-14 w-full items-center gap-3 rounded-card border border-border bg-surface px-5 text-left text-danger hover:bg-danger-soft disabled:opacity-50"
-            onClick={handleLogout}
+            disabled={loggingOut}
+            className="flex min-h-14 w-full items-center gap-3 rounded-card border border-border bg-surface px-5 text-left text-danger hover:bg-danger-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
+            onClick={() => void logout()}
           >
-            <LogOut className="size-5" />
-            <span>
-              <span className="block text-sm font-medium">
-                {isLoggingOut ? "Logging out..." : "Log out"}
-              </span>
-              <span className="mt-0.5 block text-xs text-text-muted">
-                Sign out of your account
-              </span>
-            </span>
-            <ChevronRight className="ml-auto size-4" />
+            <LogOut className="size-5" aria-hidden="true" />
+            <span className="text-sm font-medium">{loggingOut ? "Logging out…" : "Log out"}</span>
           </button>
         </div>
       </div>
-      {editing && (
-        <ProfileDialog title="Edit profile" close={() => setEditing(false)}>
-          <form className="grid gap-4" onSubmit={saveProfile}>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <FormField label="First name">
-                <TextInput
-                  name="firstName"
-                  defaultValue={profile.firstName}
-                  required
-                />
-              </FormField>
-              <FormField label="Last name">
-                <TextInput
-                  name="lastName"
-                  defaultValue={profile.lastName}
-                  required
-                />
-              </FormField>
-            </div>
-            <FormField label="Phone number">
-              <TextInput
-                name="phone"
-                type="tel"
-                defaultValue={profile.phone}
-                required
-              />
-            </FormField>
-            <FormField label="Email address">
-              <TextInput
-                name="email"
-                type="email"
-                defaultValue={profile.email}
-                required
-              />
-            </FormField>
-            <DialogActions
-              close={() => setEditing(false)}
-              label="Save changes"
-            />
-          </form>
-        </ProfileDialog>
-      )}
-      {(addingPlace || editingPlace) && (
-        <ProfileDialog
-          title={editingPlace ? "Edit saved place" : "Add saved place"}
-          close={() => {
-            setAddingPlace(false);
-            setEditingPlace(null);
-          }}
-        >
-          <form className="grid gap-4" onSubmit={savePlace}>
-            <FormField label="Label">
-              <TextInput
-                name="label"
-                defaultValue={editingPlace?.label}
-                placeholder="e.g. Hostel"
-                required
-              />
-            </FormField>
-            <FormField label="Address">
-              <TextInput
-                name="address"
-                defaultValue={editingPlace?.address}
-                placeholder="Campus location and building"
-                required
-              />
-            </FormField>
-            <FormField label="Landmark">
-              <TextInput
-                name="landmark"
-                defaultValue={editingPlace?.landmark}
-                placeholder="e.g. Near main gate"
-              />
-            </FormField>
-            <FormField label="Delivery instructions">
-              <TextArea
-                name="instructions"
-                defaultValue={editingPlace?.instructions}
-                placeholder="e.g. Call when you arrive"
-              />
-            </FormField>
-            <DialogActions
-              close={() => {
-                setAddingPlace(false);
-                setEditingPlace(null);
-              }}
-              label={editingPlace ? "Save place" : "Add place"}
-            />
-          </form>
-        </ProfileDialog>
-      )}
-      {panel === "issue" && (
-        <ProfileDialog title="Report an Issue" close={() => setPanel(null)}>
-          <form
-            className="grid gap-4"
-            onSubmit={(e) => {
-              e.preventDefault();
-              setPanel(null);
-              setNotice(
-                "Your issue report has been submitted to QuickErrand operations. Support will follow up via Messages.",
-              );
-            }}
-          >
-            <p className="text-sm leading-relaxed text-text-muted">
-              Safety, custody, payment, or delivery problems are handled with
-              priority by campus operations.
-            </p>
 
-            <FormField label="Issue category">
-              <select
-                name="category"
-                className="min-h-11 rounded-xl border border-border bg-surface px-3 text-sm outline-none focus:border-action"
-                defaultValue="Safety, payment or delivery problem"
-              >
-                <option value="Safety, payment or delivery problem">
-                  Safety, payment or delivery problem
-                </option>
-                <option value="Safety or Harassment Incident">
-                  Safety or Harassment Incident
-                </option>
-                <option value="Payment or Refund Problem">
-                  Payment or Refund Problem
-                </option>
-                <option value="Late or Missing Delivery">
-                  Late or Missing Delivery
-                </option>
-                <option value="Wrong Item or Damaged Order">
-                  Wrong Item or Damaged Order
-                </option>
-                <option value="Vendor Delay or Handover Problem">
-                  Vendor Delay or Handover Problem
-                </option>
-                <option value="Other Concern">Other Concern</option>
-              </select>
-            </FormField>
-
-            <FormField label="Related order ID (optional)">
-              <TextInput name="orderId" placeholder="e.g. QE-24021" />
-            </FormField>
-
-            <FormField label="Explain what happened">
-              <TextArea
-                name="description"
-                placeholder="Describe the incident clearly so campus operations can intervene..."
-                required
-              />
-            </FormField>
-
-            <div className="mt-2 flex justify-end gap-2">
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={() => setPanel(null)}
-              >
-                Cancel
-              </Button>
-              <Button type="submit">Submit report</Button>
-            </div>
-          </form>
-        </ProfileDialog>
-      )}
-      {panel === "runner" && (
-        <RunnerApplicationDialog
-          profile={profile}
+      {panel === "address" && (
+        <AddressDialog
           close={() => setPanel(null)}
-          submit={async (application) => {
-            dispatch({
-              type: "SUBMIT_RUNNER_APPLICATION",
-              application,
-              submittedAt: new Date().toISOString(),
-            });
+          isFirst={(addresses?.length ?? 0) === 0}
+          campusId={campus?.id}
+          saved={(label) => {
             setPanel(null);
-            try {
-              let vehicleType: "WALKER" | "BICYCLE" | "MOTORCYCLE" | "CAR" = "WALKER";
-              if (application.transport === "Bicycle") vehicleType = "BICYCLE";
-              else if (application.transport === "Motorcycle") vehicleType = "MOTORCYCLE";
-              else if (application.transport === "Car") vehicleType = "CAR";
-
-              await runnerApi.onboardRunner({
-                campusId: "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7d01",
-                vehicleType,
-                // Onboarding receives exactly one private identity reference;
-                // previews and source document data never leave this UI payload.
-                studentIdUrl: toPrivateRunnerSubmissionRef(
-                  application.identityDocument.fileName,
-                ),
-              });
-              setNotice("Runner application submitted to Super Admin operations for review.");
-            } catch (err: any) {
-              console.warn("Live runner onboarding warning:", err);
-              setNotice(err?.message || "Runner application submission warning.");
-            }
+            reload();
+            setNotice({ tone: "success", text: `${label} saved.` });
           }}
         />
       )}
-      {panel && panel !== "issue" && panel !== "runner" && (
-        <InfoDialog
-          panel={panel}
+      {editing && (
+        <EditAddressDialog
+          address={editing}
+          close={() => setEditing(null)}
+          saved={(label) => {
+            setEditing(null);
+            reload();
+            setNotice({ tone: "success", text: `${label} updated.` });
+          }}
+        />
+      )}
+      {panel === "phone" && (
+        <PhoneChangeDialog
+          currentPhone={user?.phone ?? ""}
           close={() => setPanel(null)}
+          changed={async () => {
+            setPanel(null);
+            await refresh();
+            setNotice({ tone: "success", text: "Phone number changed. Other devices were signed out." });
+          }}
+        />
+      )}
+      {panel === "email" && (
+        <EmailChangeDialog
+          close={() => setPanel(null)}
+          changed={async () => {
+            setPanel(null);
+            await refresh();
+            setNotice({ tone: "success", text: "Email confirmed. Receipts will go to your new address." });
+          }}
+        />
+      )}
+      {panel === "privacy" && <PrivacyDialog close={() => setPanel(null)} onDeleted={() => router.push(routes.welcome)} />}
+      {panel === "runner" && (
+        <RunnerApplicationDialog
+          campusId={campus?.id}
+          close={() => setPanel(null)}
+          submitted={() => {
+            setPanel(null);
+            setNotice({ tone: "success", text: "Application submitted. We’ll notify you after review. You can’t take jobs until you’re approved." });
+          }}
         />
       )}
     </BuyerPage>
   );
 }
 
-function StatusLabel({ status }: { status: string }) {
-  const labels: Record<string, string> = {
-    active: "On the way",
-    scheduled: "Scheduled",
-    completed: "Completed",
-    cancelled: "Cancelled",
-  };
+function AddressDialog({ close, saved, isFirst, campusId }: { close: () => void; saved: (label: string) => void; isFirst: boolean; campusId?: string }) {
+  const [label, setLabel] = useState("");
+  const [location, setLocation] = useState<LocationDetails>({ address: "" });
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (saving) return;
+    if (!label.trim()) return setError("Give this place a label, such as Hostel.");
+    // Coordinates come only from the picker; we never invent a location.
+    if (!location.coordinates) return setError("Pick the location from the campus list or map.");
+    setSaving(true);
+    setError("");
+    try {
+      await campusApi.createSavedAddress({
+        label: label.trim(),
+        campusId,
+        addressText: location.address,
+        landmark: location.landmark,
+        deliveryInstructions: location.instructions,
+        latitude: location.coordinates.lat,
+        longitude: location.coordinates.lng,
+        isDefault: isFirst,
+      });
+      saved(label.trim());
+    } catch (caught) {
+      setError(apiErrorMessage(caught, {}, "We couldn’t save this place. Please try again."));
+      setSaving(false);
+    }
+  }
+
   return (
-    <span className="shrink-0 rounded-full bg-surface-subtle px-2 py-1 text-[11px] text-text-muted">
-      {labels[status] ?? status}
-    </span>
-  );
-}
-function SettingsGroup({
-  title,
-  subtitle,
-  children,
-}: {
-  title: string;
-  subtitle?: string;
-  children: ReactNode;
-}) {
-  return (
-    <section className="overflow-hidden rounded-card border border-border bg-surface">
-      <div className="px-5 pb-3 pt-5">
-        <h2 className="font-semibold text-text">{title}</h2>
-        {subtitle && (
-          <p className="mt-0.5 text-xs text-text-muted">{subtitle}</p>
-        )}
-      </div>
-      <div className="divide-y divide-border border-t border-border">
-        {children}
-      </div>
-    </section>
-  );
-}
-function SettingsRow({
-  icon,
-  title,
-  description,
-  onClick,
-  pressed,
-  iconContainerClassName,
-}: {
-  icon: ReactNode;
-  title: string;
-  description: string;
-  onClick: () => void;
-  pressed?: boolean;
-  iconContainerClassName?: string;
-}) {
-  return (
-    <button
-      className="flex min-h-17 w-full items-center gap-3 px-5 py-3 text-left hover:bg-surface-subtle"
-      onClick={onClick}
-      aria-pressed={pressed}
-    >
-      <span
-        className={
-          iconContainerClassName ??
-          "grid size-10 shrink-0 place-items-center rounded-xl bg-surface-brand-soft text-action"
-        }
-      >
-        {icon}
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="block text-sm font-medium">{title}</span>
-        <span className="mt-0.5 block truncate text-xs text-text-muted">
-          {description}
-        </span>
-      </span>
-      <ChevronRight className="size-4 shrink-0 text-text-muted" />
-    </button>
+    <Dialog title="Add saved place" close={close}>
+      <form className="grid gap-4" onSubmit={submit} noValidate>
+        <FormField label="Label">
+          <TextInput value={label} maxLength={40} onChange={(event) => setLabel(event.target.value)} placeholder="e.g. Hostel" required />
+        </FormField>
+        <LocationPicker label="Location" value={location} onChange={setLocation} required />
+        {error && <p role="alert" className="rounded-xl bg-danger-soft p-3 text-sm text-danger">{error}</p>}
+        <DialogActions close={close} label={saving ? "Saving…" : "Save place"} disabled={saving} />
+      </form>
+    </Dialog>
   );
 }
 
-function SettingsLink({
-  icon,
-  title,
-  description,
-  href,
-  iconContainerClassName,
-}: {
-  icon: ReactNode;
-  title: string;
-  description: string;
-  href: string;
-  iconContainerClassName?: string;
-}) {
-  return (
-    <Link
-      href={href}
-      className="flex min-h-17 w-full items-center gap-3 px-5 py-3 text-left hover:bg-surface-subtle"
-    >
-      <span
-        className={
-          iconContainerClassName ??
-          "grid size-10 shrink-0 place-items-center rounded-xl bg-surface-brand-soft text-action"
-        }
-      >
-        {icon}
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="block text-sm font-medium">{title}</span>
-        <span className="mt-0.5 block text-xs text-text-muted sm:truncate">
-          {description}
-        </span>
-      </span>
-      <ChevronRight className="size-4 shrink-0 text-text-muted" />
-    </Link>
-  );
-}
-function DialogActions({ close, label }: { close: () => void; label: string }) {
-  return (
-    <div className="mt-2 flex justify-end gap-2">
-      <Button type="button" variant="secondary" onClick={close}>
-        Cancel
-      </Button>
-      <Button>{label}</Button>
-    </div>
-  );
-}
-function ProfileDialog({
-  title,
-  close,
-  children,
-}: {
-  title: string;
-  close: () => void;
-  children: ReactNode;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
-  const id = useId();
-  useEffect(() => {
-    const dialog = ref.current;
-    if (dialog && !dialog.open) {
-      if (typeof dialog.showModal === "function") {
-        dialog.showModal();
-      } else {
-        dialog.setAttribute("open", "true");
-      }
+function NameForm({ initial, cancel, saved }: { initial: string; cancel: () => void; saved: () => Promise<void> }) {
+  const [name, setName] = useState(initial);
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (saving) return;
+    if (!name.trim()) return setError("Enter your full name.");
+    setSaving(true);
+    setError("");
+    try {
+      await authApi.updateProfile(name.trim());
+      await saved();
+    } catch (caught) {
+      setError(apiErrorMessage(caught, {}, "We couldn’t update your name. Please try again."));
+      setSaving(false);
     }
+  }
+
+  return (
+    <form className="grid gap-3" onSubmit={submit} noValidate>
+      <FormField label="Full name" error={error || undefined}>
+        <TextInput value={name} maxLength={120} autoComplete="name" onChange={(event) => setName(event.target.value)} required />
+      </FormField>
+      <div className="flex gap-2">
+        <Button type="button" variant="secondary" onClick={cancel}>Cancel</Button>
+        <Button type="submit" disabled={saving} aria-busy={saving}>{saving ? "Saving…" : "Save name"}</Button>
+      </div>
+    </form>
+  );
+}
+
+function EditAddressDialog({ address, close, saved }: { address: SavedAddressDto; close: () => void; saved: (label: string) => void }) {
+  const original = { lat: Number(address.latitude), lng: Number(address.longitude) };
+  const [label, setLabel] = useState(address.label);
+  const [addressText, setAddressText] = useState(address.addressText);
+  const [accessNotes, setAccessNotes] = useState(address.accessNotes ?? "");
+  const [location, setLocation] = useState<LocationDetails>({
+    address: address.addressText,
+    landmark: address.landmark,
+    coordinates: Number.isFinite(original.lat) && Number.isFinite(original.lng) ? original : undefined,
+  });
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (saving) return;
+    if (!label.trim()) return setError("Give this place a label, such as Hostel.");
+    if (!addressText.trim()) return setError("Add the address or room details.");
+    const moved = location.coordinates && (location.coordinates.lat !== original.lat || location.coordinates.lng !== original.lng);
+    setSaving(true);
+    setError("");
+    try {
+      await campusApi.updateSavedAddress(address.id, {
+        label: label.trim(),
+        addressText: addressText.trim(),
+        accessNotes: accessNotes.trim(),
+        // Coordinates come only from the picker and are sent only when the pin moved.
+        ...(moved && location.coordinates ? { latitude: location.coordinates.lat, longitude: location.coordinates.lng } : {}),
+      });
+      saved(label.trim());
+    } catch (caught) {
+      setError(apiErrorMessage(caught, {}, "We couldn’t update this place. Please try again."));
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Dialog title={`Edit ${address.label}`} close={close}>
+      <form className="grid gap-4" onSubmit={submit} noValidate>
+        <FormField label="Label">
+          <TextInput value={label} maxLength={40} onChange={(event) => setLabel(event.target.value)} required />
+        </FormField>
+        <FormField label="Address">
+          <TextInput value={addressText} maxLength={500} onChange={(event) => setAddressText(event.target.value)} required />
+        </FormField>
+        <FormField label="Access notes" hint="Gate, floor or anything a runner needs to find you.">
+          <TextInput value={accessNotes} maxLength={500} onChange={(event) => setAccessNotes(event.target.value)} />
+        </FormField>
+        <LocationPicker label="Pin on map" value={location} onChange={setLocation} />
+        {error && <p role="alert" className="rounded-xl bg-danger-soft p-3 text-sm text-danger">{error}</p>}
+        <DialogActions close={close} label={saving ? "Saving…" : "Save changes"} disabled={saving} />
+      </form>
+    </Dialog>
+  );
+}
+
+function PhoneChangeDialog({ currentPhone, close, changed }: { currentPhone: string; close: () => void; changed: () => Promise<void> }) {
+  const [step, setStep] = useState<"number" | "code">("number");
+  const [newPhone, setNewPhone] = useState("");
+  const [code, setCode] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function sendCode(event?: FormEvent) {
+    event?.preventDefault();
+    if (busy) return;
+    if (!isNigerianMobile(newPhone)) return setError("Enter a Nigerian mobile number, such as 0803 123 4567.");
+    if (newPhone.replace(/\D/g, "").slice(-10) === currentPhone.replace(/\D/g, "").slice(-10)) return setError("That is already your phone number.");
+    setBusy(true);
+    setError("");
+    try {
+      await authApi.requestPhoneChangeOtp(newPhone.trim());
+      setStep("code");
+    } catch (caught) {
+      setError(apiErrorMessage(caught, { 409: "That phone number is already used by another account.", 429: "Too many attempts. Wait a few minutes and try again." }, "We couldn’t send a code to that number."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function verify(event: FormEvent) {
+    event.preventDefault();
+    if (busy) return;
+    if (!/^\d{6}$/.test(code)) return setError("Enter the 6-digit code we sent by SMS.");
+    if (!password) return setError("Enter your current password.");
+    setBusy(true);
+    setError("");
+    try {
+      await authApi.verifyPhoneChange(newPhone.trim(), code, password);
+      await changed();
+    } catch (caught) {
+      setError(apiErrorMessage(caught, { 400: "That code is wrong or has expired.", 401: "Your password is incorrect.", 409: "That phone number is already used by another account.", 429: "Too many attempts. Wait a few minutes and try again." }));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog title="Change phone number" close={close}>
+      {step === "number" ? (
+        <form className="grid gap-4" onSubmit={sendCode} noValidate>
+          <p className="text-sm text-text-muted">We’ll text a code to the new number to confirm it’s yours.</p>
+          <FormField label="New phone number" error={error || undefined}>
+            <TextInput type="tel" inputMode="tel" autoComplete="tel" value={newPhone} maxLength={20} onChange={(event) => setNewPhone(event.target.value)} required />
+          </FormField>
+          <DialogActions close={close} label={busy ? "Sending…" : "Send code"} disabled={busy} />
+        </form>
+      ) : (
+        <form className="grid gap-4" onSubmit={verify} noValidate>
+          <p role="status" className="text-sm text-text-muted">We sent a 6-digit code to {newPhone}. It expires in 10 minutes.</p>
+          <FormField label="Code">
+            <TextInput inputMode="numeric" autoComplete="one-time-code" value={code} maxLength={6} onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))} required />
+          </FormField>
+          <FormField label="Current password" hint="Changing your number signs you out on other devices.">
+            <TextInput type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required />
+          </FormField>
+          {error && <p role="alert" className="rounded-xl bg-danger-soft p-3 text-sm text-danger">{error}</p>}
+          <button type="button" className="justify-self-start text-sm text-action underline" disabled={busy} onClick={() => void sendCode()}>Send a new code</button>
+          <DialogActions close={close} label={busy ? "Confirming…" : "Change number"} disabled={busy} />
+        </form>
+      )}
+    </Dialog>
+  );
+}
+
+function EmailChangeDialog({ close, changed }: { close: () => void; changed: () => Promise<void> }) {
+  const [step, setStep] = useState<"email" | "code">("email");
+  const [email, setEmail] = useState("");
+  const [code, setCode] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function sendCode(event?: FormEvent) {
+    event?.preventDefault();
+    if (busy) return;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return setError("Enter a valid email address.");
+    setBusy(true);
+    setError("");
+    try {
+      await authApi.requestEmailChange(email.trim());
+      setStep("code");
+    } catch (caught) {
+      setError(apiErrorMessage(caught, { 409: "That email is already used by another account.", 429: "Too many attempts. Wait a few minutes and try again." }, "We couldn’t send a code to that email."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function verify(event: FormEvent) {
+    event.preventDefault();
+    if (busy) return;
+    if (!/^\d{6}$/.test(code)) return setError("Enter the 6-digit code from the email.");
+    setBusy(true);
+    setError("");
+    try {
+      await authApi.verifyEmail(code);
+      await changed();
+    } catch (caught) {
+      setError(apiErrorMessage(caught, { 400: "That code is wrong or has expired.", 409: "That email is already used by another account.", 429: "Too many attempts. Wait a few minutes and try again." }));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog title="Change email" close={close}>
+      {step === "email" ? (
+        <form className="grid gap-4" onSubmit={sendCode} noValidate>
+          <p className="text-sm text-text-muted">We’ll email a code to confirm the new address. Your current email stays until you confirm.</p>
+          <FormField label="New email" error={error || undefined}>
+            <TextInput type="email" autoComplete="email" value={email} maxLength={255} onChange={(event) => setEmail(event.target.value)} required />
+          </FormField>
+          <DialogActions close={close} label={busy ? "Sending…" : "Send code"} disabled={busy} />
+        </form>
+      ) : (
+        <form className="grid gap-4" onSubmit={verify} noValidate>
+          <p role="status" className="text-sm text-text-muted">We sent a 6-digit code to {email}. It expires in 10 minutes.</p>
+          <FormField label="Code" error={error || undefined}>
+            <TextInput inputMode="numeric" autoComplete="one-time-code" value={code} maxLength={6} onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))} required />
+          </FormField>
+          <button type="button" className="justify-self-start text-sm text-action underline" disabled={busy} onClick={() => void sendCode()}>Send a new code</button>
+          <DialogActions close={close} label={busy ? "Confirming…" : "Confirm email"} disabled={busy} />
+        </form>
+      )}
+    </Dialog>
+  );
+}
+
+function PrivacyDialog({ close, onDeleted }: { close: () => void; onDeleted: () => void }) {
+  const [exported, setExported] = useState("");
+  const [exportError, setExportError] = useState("");
+  const [copied, setCopied] = useState(false);
+  const [password, setPassword] = useState("");
+  const [deleteError, setDeleteError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function exportData() {
+    setExportError("");
+    try {
+      setExported(JSON.stringify(await authApi.exportMyData(), null, 2));
+    } catch (caught) {
+      setExportError(apiErrorMessage(caught, {}, "We couldn’t prepare your data. Please try again."));
+    }
+  }
+
+  async function deleteAccount(event: FormEvent) {
+    event.preventDefault();
+    if (busy || !password) return;
+    if (!window.confirm("Delete your account? This can’t be undone. Order and payment records are kept as the law requires.")) return;
+    setBusy(true);
+    setDeleteError("");
+    try {
+      await authApi.deleteAccount(password);
+      onDeleted();
+    } catch (caught) {
+      setDeleteError(apiErrorMessage(caught, { 401: "That password is incorrect.", 403: "That password is incorrect." }));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog title="Privacy & security" close={close}>
+      <section className="grid gap-2">
+        <h3 className="text-sm font-medium">Your data</h3>
+        <p className="text-sm text-text-muted">Get a copy of the personal data QuickErrand holds about you.</p>
+        <Button type="button" variant="secondary" onClick={() => void exportData()}>
+          <Download className="size-4" aria-hidden="true" /> Export my data
+        </Button>
+        {exportError && <p role="alert" className="text-sm text-danger">{exportError}</p>}
+        {exported && (
+          <>
+            <label htmlFor="data-export" className="sr-only">Exported data</label>
+            <textarea id="data-export" readOnly value={exported} className="h-40 rounded-xl border border-border bg-surface-subtle p-2 font-mono text-xs" />
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => void navigator.clipboard.writeText(exported).then(() => setCopied(true), () => setCopied(false))}
+            >
+              <Copy className="size-4" aria-hidden="true" /> {copied ? "Copied" : "Copy"}
+            </Button>
+          </>
+        )}
+      </section>
+      <form className="mt-6 grid gap-3 border-t border-border pt-4" onSubmit={deleteAccount}>
+        <h3 className="text-sm font-medium text-danger">Delete account</h3>
+        <p className="text-sm text-text-muted">
+          We remove your personal details and sign you out everywhere. Order and payment records are kept for legal and accounting reasons. See the{" "}
+          <Link className="text-action underline" href={routes.privacy}>Privacy Policy</Link>.
+        </p>
+        <FormField label="Confirm with your password" error={deleteError || undefined}>
+          <TextInput type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required />
+        </FormField>
+        <Button type="submit" className="bg-danger hover:bg-danger" disabled={busy || !password}>{busy ? "Deleting…" : "Delete my account"}</Button>
+      </form>
+    </Dialog>
+  );
+}
+
+const VEHICLES: Array<{ value: OnboardRunnerInputDto["vehicleType"]; label: string }> = [
+  { value: "WALKER", label: "On foot" },
+  { value: "BICYCLE", label: "Bicycle" },
+  { value: "MOTORCYCLE", label: "Motorcycle" },
+  { value: "CAR", label: "Car" },
+];
+const ID_TYPES = ["image/jpeg", "image/png", "image/webp", "application/pdf"];
+const MAX_ID_BYTES = 5_000_000;
+
+function RunnerApplicationDialog({ close, submitted, campusId }: { close: () => void; submitted: () => void; campusId?: string }) {
+  const [vehicleType, setVehicleType] = useState<OnboardRunnerInputDto["vehicleType"]>("WALKER");
+  const [idFile, setIdFile] = useState<File | null>(null);
+  const [confirmed, setConfirmed] = useState(false);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (busy) return;
+    if (!campusId) return setError("We couldn’t load your campus. Please try again.");
+    if (!idFile) return setError("Add a clear photo of your student ID card.");
+    if (!ID_TYPES.includes(idFile.type) || idFile.size > MAX_ID_BYTES) return setError("Use a JPG, PNG, WebP or PDF under 5 MB.");
+    if (!confirmed) return setError("Confirm you are 18 or older and accept the runner terms.");
+    setBusy(true);
+    setError("");
+    try {
+      // The ID goes straight to private storage; only its key is sent with the application.
+      const key = await uploadsApi.upload(idFile, "RUNNER_IDENTITY");
+      await runnerApi.onboardRunner({ campusId, vehicleType, studentIdUrl: key });
+      submitted();
+    } catch (caught) {
+      setError(apiErrorMessage(caught, { 409: "You already have a runner application." }, "We couldn’t submit your application. Please try again."));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog title="Apply to be a runner" close={close}>
+      <form className="grid gap-4" onSubmit={submit} noValidate>
+        <FormField label="How you’ll get around">
+          <SelectInput value={vehicleType} onChange={(event) => setVehicleType(event.target.value as OnboardRunnerInputDto["vehicleType"])}>
+            {VEHICLES.map((vehicle) => <option key={vehicle.value} value={vehicle.value}>{vehicle.label}</option>)}
+          </SelectInput>
+        </FormField>
+        <FormField label="Student ID card" hint="Stored privately and only seen by the verification team.">
+          <input
+            type="file"
+            accept={ID_TYPES.join(",")}
+            className="text-sm file:mr-3 file:rounded-lg file:border-0 file:bg-surface-brand-soft file:px-3 file:py-2 file:text-action"
+            onChange={(event) => setIdFile(event.target.files?.[0] ?? null)}
+          />
+        </FormField>
+        <label className="flex items-start gap-3 text-sm">
+          <input type="checkbox" className="mt-1 size-4 accent-action" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
+          <span>
+            I am 18 or older and accept the <Link className="text-action underline" href={routes.terms}>runner terms</Link>. I understand I can’t take jobs until approved.
+          </span>
+        </label>
+        {error && <p role="alert" className="rounded-xl bg-danger-soft p-3 text-sm text-danger">{error}</p>}
+        <DialogActions close={close} label={busy ? "Submitting…" : "Submit application"} disabled={busy} icon={<Bike className="size-4" aria-hidden="true" />} />
+      </form>
+    </Dialog>
+  );
+}
+
+function Dialog({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
+  const panel = useRef<HTMLDivElement>(null);
+  // Focus the first field on open and give focus back to the opener on close.
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    panel.current?.querySelector<HTMLElement>("input, select, textarea, button:not([aria-label='Close'])")?.focus();
+    return () => opener?.focus?.();
   }, []);
   return (
-    <dialog
-      ref={ref}
-      aria-labelledby={id}
-      onCancel={close}
-      onClose={close}
-      className="m-auto max-h-[calc(100dvh-2rem)] w-[min(34rem,calc(100vw-2rem))] overflow-y-auto rounded-2xl border border-border bg-surface p-0 text-text shadow-card backdrop:bg-text/30"
-    >
-      <section className="p-5">
-        <div className="mb-5 flex items-center justify-between">
-          <h2 id={id} className="text-lg font-semibold">
-            {title}
-          </h2>
-          <button
-            className="rounded-lg p-2 text-text-muted hover:bg-surface-subtle"
-            onClick={close}
-            aria-label="Close dialog"
-          >
-            <X className="size-5" />
+    <div className="fixed inset-0 z-50 grid place-items-end bg-text/40 sm:place-items-center sm:p-4" onKeyDown={(event) => event.key === "Escape" && close()}>
+      <div ref={panel} role="dialog" aria-modal="true" aria-labelledby="profile-dialog-title" className="max-h-[90vh] w-full overflow-y-auto rounded-t-card bg-surface p-5 sm:max-w-lg sm:rounded-card">
+        <div className="mb-4 flex items-center justify-between gap-3">
+          <h2 id="profile-dialog-title" className="text-lg font-semibold">{title}</h2>
+          <button type="button" className="rounded-lg p-2 hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus" onClick={close} aria-label="Close">
+            <X className="size-4" aria-hidden="true" />
           </button>
         </div>
         {children}
-      </section>
-    </dialog>
-  );
-}
-
-function RunnerApplicationDialog({
-  profile,
-  close,
-  submit,
-}: {
-  profile: { firstName: string; lastName: string; email: string; phone: string; campus: string; runnerApplication?: RunnerApplication };
-  close: () => void;
-  submit: (application: Omit<RunnerApplication, "status" | "submittedAt">) => void;
-}) {
-  const application = profile.runnerApplication;
-  const [step, setStep] = useState(0);
-  const [error, setError] = useState("");
-  const [studentId, setStudentId] = useState(application?.studentId ?? "");
-  const [transport, setTransport] = useState<RunnerApplication["transport"]>(application?.transport ?? "On foot");
-  const [servicesSelected, setServicesSelected] = useState<RunnerService[]>(application?.services ?? []);
-  const [zones, setZones] = useState<string[]>(application?.zones ?? []);
-  const [profilePhoto, setProfilePhoto] = useState(application?.profilePhoto ?? "");
-  const [identityType, setIdentityType] = useState<RunnerApplication["identityDocument"]["type"]>(application?.identityDocument.type ?? "Student ID Card");
-  const [identityDocument, setIdentityDocument] = useState(application?.identityDocument ?? null);
-  const [transportDocument, setTransportDocument] = useState(application?.transportDocument ?? null);
-  const [gasOptIn, setGasOptIn] = useState(application?.gasOptIn ?? false);
-  const [ageConfirmed, setAgeConfirmed] = useState(application?.ageConfirmed ?? false);
-  const [safetyAcknowledged, setSafetyAcknowledged] = useState(application?.safetyAcknowledged ?? false);
-  const [termsAccepted, setTermsAccepted] = useState(application?.termsAccepted ?? false);
-  const services: Array<{ value: RunnerService; label: string }> = [
-    { value: "food", label: "Food delivery" },
-    { value: "grocery", label: "Groceries & shops" },
-    { value: "package", label: "Send package" },
-    { value: "errand", label: "Custom errands" },
-  ];
-  const operatingZones = ["Main Campus & Faculties", "Hostels & Residential Halls", "Samaru North Gate & Ribadu Area", "Kashim Ibrahim Library Complex"];
-  const vehicleDocumentRequired = transport === "Motorcycle" || transport === "Car";
-  const steps = ["Personal information", "Work preferences", "Verification & safety", "Review & submit"];
-  function toggle<T>(value: T, values: T[], setValues: (next: T[]) => void) { setValues(values.includes(value) ? values.filter((item) => item !== value) : [...values, value]); }
-  async function readFile(file: File | undefined, target: "photo" | "identity" | "transport") {
-    if (!file) return;
-    if (!file.type.startsWith("image/") || file.size > 2_000_000) { setError("Use a clear image smaller than 2 MB."); return; }
-    const folder = target === "photo" ? "/quickerrand/avatars" : "/quickerrand/kyc";
-    try {
-      const uploadRes = await imageKitApi.upload(file, { folder });
-      const preview = uploadRes.url;
-      if (target === "photo") setProfilePhoto(preview);
-      if (target === "identity") setIdentityDocument({ type: identityType, fileName: file.name, preview });
-      if (target === "transport") setTransportDocument({ fileName: file.name, preview });
-    } catch {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const preview = String(reader.result);
-        if (target === "photo") setProfilePhoto(preview);
-        if (target === "identity") setIdentityDocument({ type: identityType, fileName: file.name, preview });
-        if (target === "transport") setTransportDocument({ fileName: file.name, preview });
-      };
-      reader.readAsDataURL(file);
-    }
-  }
-  function validate(currentStep: number) {
-    if (currentStep === 0 && (!studentId.trim() || !profilePhoto)) return "Add your student ID and a profile photo.";
-    if (currentStep === 1 && (!servicesSelected.length || !zones.length || (vehicleDocumentRequired && !transportDocument))) return vehicleDocumentRequired ? "Choose services and zones, then upload the required transport document." : "Choose at least one service and operating zone.";
-    if (currentStep === 2 && (!identityDocument || !ageConfirmed || !termsAccepted || (gasOptIn && !safetyAcknowledged))) return "Add one identity document and complete the required eligibility acknowledgements.";
-    return "";
-  }
-  function next() { const issue = validate(step); if (issue) { setError(issue); return; } setError(""); setStep((current) => Math.min(3, current + 1)); }
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const issue = validate(0) || validate(1) || validate(2);
-    if (issue || !identityDocument) { setError(issue || "Add your identity document."); return; }
-    submit({ studentId: studentId.trim(), transport, services: servicesSelected, gasOptIn, safetyAcknowledged, ageConfirmed, termsAccepted, zones, profilePhoto, identityDocument: { ...identityDocument, type: identityType }, ...(transportDocument ? { transportDocument } : {}) });
-  }
-  return <ProfileDialog title="Become a Runner" close={close}>
-    <div className="flex gap-1 overflow-x-auto pb-1">{steps.map((label, index) => <button key={label} type="button" onClick={() => index < step && setStep(index)} className={`min-h-8 shrink-0 rounded-lg px-2 text-xs ${index === step ? "bg-surface-brand-soft text-action" : index < step ? "text-text-muted" : "text-text-muted/60"}`}>{index + 1}. {label}</button>)}</div>
-    {application?.reviewNote && <p className="mt-3 rounded-xl border border-warning/20 bg-warning-soft p-3 text-xs leading-5 text-text-muted"><strong className="text-text">Reviewer note:</strong> {application.reviewNote}</p>}
-    <form className="mt-4 grid gap-4" onSubmit={handleSubmit}>
-      {step === 0 && <><p className="text-sm leading-6 text-text-muted">Your verified buyer details are reused for this application.</p><div className="rounded-xl border border-border bg-surface-subtle p-3 text-sm"><p className="font-medium">{profile.firstName} {profile.lastName}</p><p className="mt-1 text-xs text-text-muted">{profile.phone} · {profile.campus}</p></div><FormField label="Student ID"><TextInput value={studentId} onChange={(event) => setStudentId(event.target.value)} placeholder="e.g. ABU/SCI/2024/0123" required /></FormField><UploadField label="Profile picture" value={profilePhoto} fileName={profilePhoto ? "Profile photo selected" : "No image selected"} onFile={(file) => readFile(file, "photo")} onRemove={() => setProfilePhoto("")} /></>}
-      {step === 1 && <><FormField label="Transport"><SelectInput value={transport} onChange={(event) => setTransport(event.target.value as RunnerApplication["transport"])}><option>On foot</option><option>Bicycle</option><option>Motorcycle</option><option>Car</option></SelectInput></FormField><fieldset><legend className="text-sm font-medium">Services you can handle</legend><div className="mt-2 grid gap-2 sm:grid-cols-2">{services.map((service) => <label key={service.value} className="flex min-h-10 items-center gap-2 rounded-lg border border-border px-3 text-sm"><input type="checkbox" checked={servicesSelected.includes(service.value)} onChange={() => toggle(service.value, servicesSelected, setServicesSelected)} className="size-4 accent-action" />{service.label}</label>)}</div></fieldset><fieldset><legend className="text-sm font-medium">Preferred operating zones</legend><div className="mt-2 grid gap-2">{operatingZones.map((zone) => <label key={zone} className="flex min-h-10 items-center gap-2 rounded-lg border border-border px-3 text-sm"><input type="checkbox" checked={zones.includes(zone)} onChange={() => toggle(zone, zones, setZones)} className="size-4 accent-action" />{zone}</label>)}</div></fieldset>{vehicleDocumentRequired && <UploadField label="Transport document" hint="Vehicle registration, rider permit, or other applicable evidence." value={transportDocument?.preview ?? ""} fileName={transportDocument?.fileName ?? "No document selected"} onFile={(file) => readFile(file, "transport")} onRemove={() => setTransportDocument(null)} />}</>}
-      {step === 2 && <><FormField label="Identity document type"><SelectInput value={identityType} onChange={(event) => { const nextType = event.target.value as RunnerApplication["identityDocument"]["type"]; setIdentityType(nextType); setIdentityDocument(null); }}><option>Student ID Card</option><option>National ID</option></SelectInput></FormField><UploadField label={`Clear ${identityType} image`} hint="Only one identity document is required. It is private and available only to authorised operations reviewers." value={identityDocument?.preview ?? ""} fileName={identityDocument?.fileName ?? "No document selected"} onFile={(file) => readFile(file, "identity")} onRemove={() => setIdentityDocument(null)} /><label className="flex gap-2 text-xs leading-5"><input type="checkbox" checked={ageConfirmed} onChange={(event) => setAgeConfirmed(event.target.checked)} className="mt-0.5 size-4 accent-action" />I confirm I am at least 18 years old.</label><section className="rounded-xl border border-warning/20 bg-warning-soft p-3"><div className="flex gap-2"><Fuel className="mt-0.5 size-4 shrink-0 text-warning" /><div><p className="text-sm font-medium">Gas-refill qualification</p><p className="mt-1 text-xs leading-5 text-text-muted">Optional and never enabled by default. It requires separate specialist verification.</p></div></div><label className="mt-3 flex gap-2 text-xs leading-5"><input type="checkbox" checked={gasOptIn} onChange={(event) => setGasOptIn(event.target.checked)} className="mt-0.5 size-4 accent-action" />I want to be considered for gas-refill work.</label>{gasOptIn && <label className="mt-2 flex gap-2 text-xs leading-5"><input type="checkbox" checked={safetyAcknowledged} onChange={(event) => setSafetyAcknowledged(event.target.checked)} className="mt-0.5 size-4 accent-action" />I understand extra safety training and specialist approval are required.</label>}</section><label className="flex gap-2 text-xs leading-5"><input type="checkbox" checked={termsAccepted} onChange={(event) => setTermsAccepted(event.target.checked)} className="mt-0.5 size-4 accent-action" />I agree to the Runner Terms, safety rules, and verification checks.</label></>}
-      {step === 3 && <section className="grid gap-3 rounded-xl border border-border bg-surface-subtle p-3 text-sm"><p className="font-medium">Review your application</p><ReviewLine label="Applicant" value={`${profile.firstName} ${profile.lastName} · ${profile.phone}`} /><ReviewLine label="Student ID" value={studentId} /><ReviewLine label="Transport" value={transport} /><ReviewLine label="Services" value={servicesSelected.map((item) => services.find((service) => service.value === item)?.label).join(", ")} /><ReviewLine label="Zones" value={zones.join(", ")} /><ReviewLine label="Identity" value={identityDocument?.fileName ?? "Missing"} /><ReviewLine label="Gas refill" value={gasOptIn ? "Requested — separate specialist review" : "Not requested"} /><p className="border-t border-border pt-3 text-xs leading-5 text-text-muted">Your identity document is private and available only to authorised operations reviewers. Its private storage reference is never displayed or linked here.</p></section>}
-      {error && <p role="alert" className="rounded-xl border border-danger/20 bg-danger-soft p-3 text-xs text-danger">{error}</p>}
-      <div className="flex justify-between gap-2"><Button type="button" variant="secondary" onClick={step === 0 ? close : () => { setError(""); setStep((current) => current - 1); }}>{step === 0 ? "Cancel" : "Back"}</Button>{step < 3 ? <Button type="button" onClick={next}>Continue</Button> : <Button><Bike className="size-4" />Submit application</Button>}</div>
-    </form>
-  </ProfileDialog>;
-}
-
-function UploadField({ label, hint, value, fileName, onFile, onRemove }: { label: string; hint?: string; value: string; fileName: string; onFile: (file?: File) => void; onRemove: () => void }) {
-  return <FormField label={label} hint={hint}><div className="flex flex-wrap items-center gap-3 rounded-xl border border-border p-3"><span className="grid size-12 place-items-center overflow-hidden rounded-lg bg-surface-brand-soft text-action">{value ? <Image src={value} alt="Selected document preview" width={48} height={48} unoptimized className="size-12 object-cover" /> : <Camera className="size-5" />}</span><div className="min-w-0 flex-1"><p className="truncate text-xs text-text-muted">{fileName}</p><p className="mt-1 text-[11px] text-text-muted">Image files only · max 2 MB</p></div><label className="cursor-pointer rounded-lg border border-border px-3 py-2 text-xs font-medium hover:bg-surface-subtle">{value ? "Replace" : "Upload"}<input className="sr-only" type="file" accept="image/*" onChange={(event) => onFile(event.target.files?.[0])} /></label>{value && <button type="button" className="text-xs text-danger" onClick={onRemove}>Remove</button>}</div></FormField>;
-}
-
-function ReviewLine({ label, value }: { label: string; value: string }) { return <div className="grid gap-1 sm:grid-cols-[9rem_1fr]"><span className="text-xs text-text-muted">{label}</span><span className="text-sm">{value || "Missing"}</span></div>; }
-
-function InfoDialog({
-  panel,
-  close,
-}: {
-  panel: Exclude<Panel, "issue">;
-  close: () => void;
-}) {
-  const copy: Record<
-    Exclude<Panel, "issue">,
-    { title: string; body: string }
-  > = {
-    payment: {
-      title: "Payment preferences",
-      body: "Payment methods will be securely managed here when payment integration is enabled.",
-    },
-    privacy: {
-      title: "Privacy & security",
-      body: "Password, connected-account and data controls will be available here.",
-    },
-    account: {
-      title: "Account details",
-      body: "Your verified customer account details are managed by QuickErrand.",
-    },
-    help: {
-      title: "Help centre",
-      body: "Browse answers about orders, payments, deliveries and account help.",
-    },
-    support: {
-      title: "Contact support",
-      body: "A support conversation can be started from Messages. Our team will respond there.",
-    },
-    safety: {
-      title: "Safety & reporting",
-      body: "For an unsafe experience or issue, contact support with the related order details.",
-    },
-    feedback: {
-      title: "Share feedback",
-      body: "Thank you for helping make QuickErrand better. Feedback is recorded for the product team.",
-    },
-    runner: {
-      title: "Become a Runner",
-      body: "Start your application to complete approved errands around campus. Verification is required before you can accept jobs.",
-    },
-  };
-  const item = copy[panel];
-  return (
-    <ProfileDialog title={item.title} close={close}>
-      <p className="text-sm leading-6 text-text-muted">{item.body}</p>
-      <div className="mt-6 flex justify-end gap-2">
-        <Button variant="secondary" onClick={close}>
-          Close
-        </Button>
-        {panel === "support" && (
-          <ButtonLink href={`${routes.messages}?conversation=support&newTicket=1`}>Contact support</ButtonLink>
-        )}
       </div>
-    </ProfileDialog>
+    </div>
   );
+}
+
+function DialogActions({ close, label, disabled, icon }: { close: () => void; label: string; disabled?: boolean; icon?: ReactNode }) {
+  return (
+    <div className="flex justify-end gap-2">
+      <Button type="button" variant="secondary" onClick={close}>Cancel</Button>
+      <Button type="submit" disabled={disabled} aria-busy={disabled}>{icon}{label}</Button>
+    </div>
+  );
+}
+
+function SettingsGroup({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="overflow-hidden rounded-card border border-border bg-surface" aria-label={title}>
+      <h2 className="px-5 pt-4 text-sm font-semibold">{title}</h2>
+      <div className="mt-2 divide-y divide-border">{children}</div>
+    </section>
+  );
+}
+
+const rowClass =
+  "flex min-h-16 w-full items-center gap-3 px-5 py-3 text-left hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus";
+
+function RowBody({ icon, title, description }: { icon: ReactNode; title: string; description: string }) {
+  return (
+    <>
+      <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-surface-brand-soft text-action" aria-hidden="true">{icon}</span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm font-medium">{title}</span>
+        <span className="mt-0.5 block text-xs text-text-muted">{description}</span>
+      </span>
+      <ChevronRight className="size-4 text-text-muted" aria-hidden="true" />
+    </>
+  );
+}
+
+function SettingsRow({ onClick, ...body }: { icon: ReactNode; title: string; description: string; onClick: () => void }) {
+  return <button type="button" className={rowClass} onClick={onClick}><RowBody {...body} /></button>;
+}
+
+function SettingsLink({ href, ...body }: { icon: ReactNode; title: string; description: string; href: string }) {
+  return <Link className={rowClass} href={href}><RowBody {...body} /></Link>;
 }

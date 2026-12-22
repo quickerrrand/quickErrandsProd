@@ -8,6 +8,7 @@ import { OutboxMessage } from "../../common/outbox/entities/outbox-message.entit
 import { DispatchModule } from "../dispatch/dispatch.module";
 import { WebPushService } from "./services/web-push.service";
 import { SmsService } from "./services/sms.service";
+import { EmailService } from "./services/email.service";
 import { NotificationService } from "./notification.service";
 import { NotificationController } from "./notification.controller";
 
@@ -18,7 +19,7 @@ import { NotificationController } from "./notification.controller";
     DispatchModule,
   ],
   controllers: [NotificationController],
-  providers: [WebPushService, SmsService, NotificationService],
-  exports: [NotificationService, WebPushService, SmsService],
+  providers: [WebPushService, SmsService, EmailService, NotificationService],
+  exports: [NotificationService, WebPushService, SmsService, EmailService],
 })
 export class NotificationModule {}

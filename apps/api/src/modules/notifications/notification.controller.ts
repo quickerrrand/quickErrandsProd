@@ -10,11 +10,11 @@ import {
   UseGuards,
   HttpCode,
   HttpStatus,
+  ParseUUIDPipe,
 } from "@nestjs/common";
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from "@nestjs/swagger";
-import { NotificationService } from "./notification.service";
-import { ListNotificationsDto, SubscribePushDto, UnsubscribePushDto, SendNotificationDto } from "./dto/notification.dto";
-import { Notification } from "./entities/notification.entity";
+import { NotificationService, NotificationView } from "./notification.service";
+import { ListNotificationsDto, SubscribePushDto, UnsubscribePushDto } from "./dto/notification.dto";
 import { JwtAuthGuard } from "../../common/guards/jwt-auth.guard";
 import { CurrentUser } from "../../common/decorators/current-user.decorator";
 
@@ -54,7 +54,7 @@ export class NotificationController {
   async listNotifications(
     @CurrentUser("id") userId: string,
     @Query() query: ListNotificationsDto,
-  ): Promise<{ data: Notification[]; unreadCount: number }> {
+  ): Promise<{ data: NotificationView[]; unreadCount: number }> {
     return this.notificationService.listForUser(userId, query.limit);
   }
 
@@ -69,25 +69,8 @@ export class NotificationController {
   @ApiOperation({ summary: "Mark one of the authenticated user's notifications as read" })
   async markRead(
     @CurrentUser("id") userId: string,
-    @Param("id") notificationId: string,
-  ): Promise<Notification> {
+    @Param("id", ParseUUIDPipe) notificationId: string,
+  ): Promise<NotificationView> {
     return this.notificationService.markRead(userId, notificationId);
-  }
-
-  @Post("test-alert")
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: "Send a test notification alert to authenticated user" })
-  async sendTestAlert(
-    @CurrentUser("id") userId: string,
-    @Body() dto: Partial<SendNotificationDto>,
-  ): Promise<{ success: boolean }> {
-    await this.notificationService.sendOrderStatusAlert(
-      userId,
-      "TEST-001",
-      dto.title || "QuickErrand Test Alert",
-      dto.body || "This is a test notification verifying Web Push and WebSocket delivery.",
-      dto.data,
-    );
-    return { success: true };
   }
 }

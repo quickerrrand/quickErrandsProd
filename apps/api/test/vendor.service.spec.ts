@@ -1,11 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { BadRequestException, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ForbiddenException, NotFoundException } from "@nestjs/common";
 import { EntityManager, Repository } from "typeorm";
 import { VendorService } from "../src/modules/vendors/vendor.service";
 import { Vendor, VendorCategory } from "../src/modules/vendors/entities/vendor.entity";
 import { VendorHours } from "../src/modules/vendors/entities/vendor-hours.entity";
 import { Campus } from "../src/modules/campus/entities/campus.entity";
-import { AccountRole, AccountRoleType } from "../src/modules/auth/entities/account-role.entity";
+import { AccountRole } from "../src/modules/auth/entities/account-role.entity";
 
 describe("VendorService", () => {
   let service: VendorService;
@@ -22,6 +22,7 @@ describe("VendorService", () => {
       save: vi.fn(),
       create: vi.fn(),
     };
+    (vendorRepo as any).manager = { save: vi.fn() };
     hoursRepo = {
       find: vi.fn(),
       save: vi.fn(),
@@ -70,9 +71,12 @@ describe("VendorService", () => {
       longitude: 7.649,
       phone: "+2348011223344",
       description: "Traditional local dishes and snacks",
+      acceptedTermsVersion: "2026-12-01",
     });
 
     expect(result).toHaveProperty("id", "vendor-1");
+    expect(result).toMatchObject({ status: "PENDING", isOpen: false, isVerified: false });
+    expect((vendorRepo as any).manager.save).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ role: "OWNER" }));
     expect(result.slug).toMatch(/^mama-cass-canteen/);
     expect(roleRepo.save).toHaveBeenCalled();
   });
@@ -89,6 +93,7 @@ describe("VendorService", () => {
         latitude: 11.1,
         longitude: 7.6,
         phone: "+2348000000000",
+        acceptedTermsVersion: "2026-12-01",
       }),
     ).rejects.toThrow(NotFoundException);
   });
@@ -107,13 +112,13 @@ describe("VendorService", () => {
       },
     ];
 
-    // Sunday at 12:00
-    const sundayNoon = new Date("2026-11-01T12:00:00Z"); // Nov 1 2026 is Sunday
+    // Sunday at 12:00 Lagos (UTC+1)
+    const sundayNoon = new Date("2026-11-01T11:00:00Z"); // Nov 1 2026 is Sunday
     const isOpen = service.isVendorOpenAt(hours, sundayNoon);
     expect(isOpen).toBe(true);
 
-    // Sunday at 23:00
-    const sundayNight = new Date("2026-11-01T23:00:00Z");
+    // Sunday 20:30 Lagos is after close even though it is 19:30 UTC
+    const sundayNight = new Date("2026-11-01T19:30:00Z");
     const isClosedAtNight = service.isVendorOpenAt(hours, sundayNight);
     expect(isClosedAtNight).toBe(false);
   });
@@ -147,5 +152,25 @@ describe("VendorService", () => {
     expect(hoursManager.transaction).toHaveBeenCalledOnce();
     expect(hoursManager.delete).toHaveBeenCalledWith(VendorHours, { vendorId: "vendor-1" });
     expect(hoursManager.save).toHaveBeenCalled();
+  });
+
+  it("supports overnight ranges in Africa/Lagos", () => {
+    const hours: any[] = [{ dayOfWeek: 5, openTime: "18:00", closeTime: "02:00", isClosed: false }]; // Friday
+    expect(service.isVendorOpenAt(hours, new Date("2026-11-06T22:00:00Z"))).toBe(true); // Fri 23:00 Lagos
+    expect(service.isVendorOpenAt(hours, new Date("2026-11-07T00:30:00Z"))).toBe(true); // Sat 01:30 Lagos
+    expect(service.isVendorOpenAt(hours, new Date("2026-11-07T01:30:00Z"))).toBe(false); // Sat 02:30 Lagos
+  });
+
+  it("rejects vendor documents that are not the applicant's own uploads", async () => {
+    const dto: any = { campusId: "c", name: "X", category: VendorCategory.FOOD_AND_DRINKS, addressText: "a", latitude: 11, longitude: 7, phone: "+234", acceptedTermsVersion: "v1" };
+    await expect(service.createVendor("o", { ...dto, documents: [{ type: "CAC", key: "VENDOR_DOCUMENT/someone-else/x.pdf" }] })).rejects.toThrow(BadRequestException);
+  });
+
+  it("blocks pharmacy and (unless enabled) gas vendors, and opening before approval", async () => {
+    const dto: any = { campusId: "c", name: "X", addressText: "a", latitude: 11, longitude: 7, phone: "+234" };
+    await expect(service.createVendor("o", { ...dto, category: VendorCategory.PHARMACY })).rejects.toThrow(ForbiddenException);
+    await expect(service.createVendor("o", { ...dto, category: VendorCategory.COOKING_GAS })).rejects.toThrow(ForbiddenException);
+    (vendorRepo.findOne as any).mockResolvedValue({ id: "v", status: "PENDING" });
+    await expect(service.updateVendor("v", { isOpen: true })).rejects.toThrow(ForbiddenException);
   });
 });

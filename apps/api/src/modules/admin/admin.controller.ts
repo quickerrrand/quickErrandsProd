@@ -1,33 +1,44 @@
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Put, Query, Req, UseGuards } from "@nestjs/common";
+import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
+import type { Request } from "express";
+import { AdminService, AuditLogView, DashboardStats, RequestMeta } from "./admin.service";
 import {
-  Controller,
-  Get,
-  Patch,
-  Param,
-  Body,
-  Query,
-  UseGuards,
-} from "@nestjs/common";
-import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from "@nestjs/swagger";
-import { AdminService, DashboardStats } from "./admin.service";
-import { AuditLog } from "./entities/audit-log.entity";
-import { RunnerProfile, RunnerStatus } from "../runners/entities/runner-profile.entity";
-import { SetGasEligibilityDto, UpdateRunnerStatusDto } from "../runners/dto/runner.dto";
-import { Vendor } from "../vendors/entities/vendor.entity";
+  AdminUpdateRunnerStatusDto,
+  AuditLogQueryDto,
+  RunnerEligibilityDto,
+  UpdateUserStatusDto,
+  UpdateVendorStatusDto,
+  UserListQueryDto,
+} from "./dto/admin.dto";
+import { RunnerProfile } from "../runners/entities/runner-profile.entity";
+import { Vendor, VendorStatus } from "../vendors/entities/vendor.entity";
 import { JwtAuthGuard } from "../../common/guards/jwt-auth.guard";
 import { RolesGuard } from "../../common/guards/roles.guard";
 import { Roles } from "../../common/decorators/roles.decorator";
 import { CurrentUser } from "../../common/decorators/current-user.decorator";
 import { AccountRoleType } from "../auth/entities/account-role.entity";
-import { IsBoolean, IsNotEmpty, IsOptional, IsString } from "class-validator";
 
-export class VerifyVendorDto {
-  @IsBoolean()
-  @IsNotEmpty()
-  isVerified!: boolean;
+function meta(req: Request): RequestMeta {
+  return { ip: req.ip, userAgent: req.get("user-agent") };
+}
 
-  @IsString()
-  @IsOptional()
-  note?: string;
+/** Runner fields an admin list may show: identity document keys and account credentials stay server-side. */
+function publicRunner(runner: RunnerProfile) {
+  return {
+    id: runner.id,
+    accountId: runner.accountId,
+    campusId: runner.campusId,
+    vehicleType: runner.vehicleType,
+    status: runner.status,
+    isVerified: runner.isVerified,
+    eligibleServices: runner.eligibleServices ?? [],
+    isGasEligible: runner.isGasEligible,
+    gasEligibilityExpiresAt: runner.gasEligibilityExpiresAt ?? null,
+    hasStudentIdDocument: Boolean(runner.studentIdUrl),
+    hasNationalIdDocument: Boolean(runner.nationalIdUrl),
+    account: runner.account ? { id: runner.account.id, fullName: runner.account.fullName, phone: runner.account.phone } : undefined,
+    createdAt: runner.createdAt,
+  };
 }
 
 @ApiTags("Super Admin Operations")
@@ -39,80 +50,87 @@ export class AdminController {
   constructor(private readonly adminService: AdminService) {}
 
   @Get("stats")
-  @ApiOperation({ summary: "Get platform-wide dashboard analytics and GMV volume" })
+  @ApiOperation({ summary: "Platform dashboard metrics; GMV counts paid orders only" })
   @ApiResponse({ status: 200, description: "Platform metrics summary" })
-  async getDashboardStats(): Promise<DashboardStats> {
+  getDashboardStats(): Promise<DashboardStats> {
     return this.adminService.getDashboardStats();
   }
 
   @Get("audit-logs")
-  @ApiOperation({ summary: "Get immutable audit trail entries" })
-  async getAuditLogs(
-    @Query("page") page?: string,
-    @Query("limit") limit?: string,
-    @Query("resourceType") resourceType?: string,
-  ): Promise<{ data: AuditLog[]; total: number }> {
-    return this.adminService.getAuditLogs(
-      page ? parseInt(page, 10) : 1,
-      limit ? parseInt(limit, 10) : 20,
-      resourceType,
-    );
+  @ApiOperation({ summary: "Append-only audit trail (limit 1..100)" })
+  getAuditLogs(@Query() query: AuditLogQueryDto): Promise<{ data: AuditLogView[]; total: number }> {
+    return this.adminService.getAuditLogs(query.page, query.limit, query.resourceType);
+  }
+
+  @Get("users")
+  @ApiOperation({ summary: "Search accounts" })
+  listUsers(@Query() query: UserListQueryDto) {
+    return this.adminService.listUsers(query.search, query.page, query.limit);
+  }
+
+  @Patch("users/:id/status")
+  @ApiOperation({ summary: "Suspend or reactivate an account (suspension revokes all sessions)" })
+  setUserStatus(
+    @CurrentUser("id") adminId: string,
+    @Param("id", ParseUUIDPipe) accountId: string,
+    @Body() dto: UpdateUserStatusDto,
+    @Req() req: Request,
+  ) {
+    return this.adminService.setUserStatus(adminId, accountId, dto.status, dto, meta(req));
   }
 
   @Get("pending/runners")
   @ApiOperation({ summary: "List runner onboarding applications pending review" })
-  async listPendingRunners(): Promise<RunnerProfile[]> {
-    const runners = await this.adminService.listPendingRunners();
-    return runners.map((runner) => this.publicRunner(runner)) as RunnerProfile[];
+  async listPendingRunners() {
+    return (await this.adminService.listPendingRunners()).map(publicRunner);
   }
 
   @Patch("runners/:id/status")
-  @ApiOperation({ summary: "Approve, reject, or suspend a runner profile" })
+  @ApiOperation({ summary: "Approve, reject, suspend or reinstate a runner (state machine enforced)" })
   async updateRunnerStatus(
     @CurrentUser("id") adminId: string,
-    @Param("id") runnerId: string,
-    @Body() dto: UpdateRunnerStatusDto,
-  ): Promise<RunnerProfile> {
-    return this.publicRunner(await this.adminService.setRunnerStatus(adminId, runnerId, dto.status as RunnerStatus, dto.reason)) as RunnerProfile;
+    @Param("id", ParseUUIDPipe) runnerId: string,
+    @Body() dto: AdminUpdateRunnerStatusDto,
+    @Req() req: Request,
+  ) {
+    return publicRunner(await this.adminService.setRunnerStatus(adminId, runnerId, dto.status, dto, meta(req)));
   }
 
-  @Patch("runners/:id/gas-eligibility")
-  @ApiOperation({ summary: "Explicitly grant or revoke Cooking Gas Refill safety eligibility" })
-  async setRunnerGasEligibility(
+  @Put("runners/:id/eligibility")
+  @ApiOperation({ summary: "Set per-service eligibility; Cooking Gas needs evidence, expiry and explicit grant" })
+  async setRunnerEligibility(
     @CurrentUser("id") adminId: string,
-    @Param("id") runnerId: string,
-    @Body() dto: SetGasEligibilityDto,
-  ): Promise<RunnerProfile> {
-    return this.publicRunner(await this.adminService.setRunnerGasEligibility(adminId, runnerId, dto.isEligible, dto.reason)) as RunnerProfile;
+    @Param("id", ParseUUIDPipe) runnerId: string,
+    @Body() dto: RunnerEligibilityDto,
+    @Req() req: Request,
+  ) {
+    return publicRunner(await this.adminService.setRunnerEligibility(adminId, runnerId, dto, meta(req)));
   }
 
   @Get("runners/:id/identity-document")
-  @ApiOperation({ summary: "Create a short-lived download URL for a runner identity document" })
-  async getRunnerIdentityDocument(
+  @ApiOperation({ summary: "Short-lived (5 min) signed URLs for the runner's student and national ID documents" })
+  getRunnerIdentityDocument(
     @CurrentUser("id") adminId: string,
-    @Param("id") runnerId: string,
-  ): Promise<{ downloadUrl: string; expiresInSeconds: number }> {
-    return this.adminService.getRunnerIdentityDocumentDownload(adminId, runnerId);
+    @Param("id", ParseUUIDPipe) runnerId: string,
+    @Req() req: Request,
+  ) {
+    return this.adminService.getRunnerIdentityDocumentDownload(adminId, runnerId, meta(req));
   }
 
   @Get("pending/vendors")
   @ApiOperation({ summary: "List vendor store profiles pending verification" })
-  async listPendingVendors(): Promise<Vendor[]> {
+  listPendingVendors(): Promise<Vendor[]> {
     return this.adminService.listPendingVendors();
   }
 
-  @Patch("vendors/:id/verify")
-  @ApiOperation({ summary: "Super Admin verify or reject vendor store profile" })
-  async verifyVendor(
+  @Patch("vendors/:id/status")
+  @ApiOperation({ summary: "Approve, reject, suspend or reinstate a vendor (state machine enforced)" })
+  setVendorStatus(
     @CurrentUser("id") adminId: string,
-    @Param("id") vendorId: string,
-    @Body() dto: VerifyVendorDto,
+    @Param("id", ParseUUIDPipe) vendorId: string,
+    @Body() dto: UpdateVendorStatusDto,
+    @Req() req: Request,
   ): Promise<Vendor> {
-    return this.adminService.verifyVendor(adminId, vendorId, dto.isVerified, dto.note);
-  }
-
-  private publicRunner(runner: RunnerProfile): Omit<RunnerProfile, "studentIdUrl" | "nationalIdUrl"> {
-    const { studentIdUrl: _studentIdUrl, nationalIdUrl: _nationalIdUrl, ...publicRunner } = runner;
-    return publicRunner;
+    return this.adminService.setVendorStatus(adminId, vendorId, dto.status as VendorStatus, dto, meta(req));
   }
 }

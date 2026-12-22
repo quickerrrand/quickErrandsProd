@@ -27,6 +27,7 @@ export interface SavedAddressDto {
   addressText: string;
   landmark?: string;
   deliveryInstructions?: string;
+  accessNotes?: string | null;
   latitude: number;
   longitude: number;
   isDefault: boolean;
@@ -42,6 +43,15 @@ export interface CreateAddressDto {
   latitude: number;
   longitude: number;
   isDefault?: boolean;
+}
+
+export interface UpdateAddressDto {
+  label?: string;
+  addressText?: string;
+  accessNotes?: string;
+  /** Send latitude and longitude together. */
+  latitude?: number;
+  longitude?: number;
 }
 
 export const campusApi = {
@@ -72,6 +82,18 @@ export const campusApi = {
       method: "POST",
       body: JSON.stringify({ ...dto, campusId, accessNotes }),
     });
+  },
+
+  /** Coordinates must stay inside the address's campus; the server rejects anything outside. */
+  async updateSavedAddress(id: string, dto: UpdateAddressDto): Promise<SavedAddressDto> {
+    return apiClient<SavedAddressDto>(`/users/me/addresses/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(dto),
+    });
+  },
+
+  async setDefaultSavedAddress(id: string): Promise<SavedAddressDto> {
+    return apiClient<SavedAddressDto>(`/users/me/addresses/${encodeURIComponent(id)}/default`, { method: "POST" });
   },
 
   async deleteSavedAddress(id: string): Promise<void> {

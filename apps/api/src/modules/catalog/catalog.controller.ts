@@ -10,6 +10,7 @@ import {
   UseGuards,
   HttpCode,
   HttpStatus,
+  ParseUUIDPipe,
 } from "@nestjs/common";
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from "@nestjs/swagger";
 import { CatalogService } from "./catalog.service";
@@ -21,9 +22,12 @@ import {
   UpdateCatalogItemDto,
   CreateCatalogOptionGroupDto,
   CreateCatalogOptionDto,
+  UpdateCatalogOptionGroupDto,
+  UpdateCatalogOptionDto,
 } from "./dto/catalog.dto";
 import { JwtAuthGuard } from "../../common/guards/jwt-auth.guard";
 import { VendorMembershipGuard } from "../../common/guards/vendor-membership.guard";
+import { VendorRole } from "../../common/vendor-membership/vendor-membership";
 import { Public } from "../../common/decorators/roles.decorator";
 
 @ApiTags("Catalog & Store Menu")
@@ -44,6 +48,7 @@ export class CatalogController {
 
   @Post("items")
   @UseGuards(JwtAuthGuard, VendorMembershipGuard)
+  @VendorRole("MANAGER")
   @ApiBearerAuth()
   @ApiOperation({ summary: "Add a new item to vendor catalog" })
   @ApiResponse({ status: 201, description: "Item added successfully" })
@@ -56,6 +61,7 @@ export class CatalogController {
 
   @Patch("items/:itemId")
   @UseGuards(JwtAuthGuard, VendorMembershipGuard)
+  @VendorRole("MANAGER")
   @ApiBearerAuth()
   @ApiOperation({ summary: "Update a catalog item (price in kobo, availability, etc.)" })
   async updateItem(
@@ -68,6 +74,7 @@ export class CatalogController {
 
   @Delete("items/:itemId")
   @UseGuards(JwtAuthGuard, VendorMembershipGuard)
+  @VendorRole("MANAGER")
   @ApiBearerAuth()
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: "Delete a catalog item" })
@@ -80,6 +87,7 @@ export class CatalogController {
 
   @Post("items/:itemId/option-groups")
   @UseGuards(JwtAuthGuard, VendorMembershipGuard)
+  @VendorRole("MANAGER")
   @ApiBearerAuth()
   @ApiOperation({ summary: "Add an option group (e.g. Protein, Toppings) to a catalog item" })
   async addOptionGroup(
@@ -92,6 +100,7 @@ export class CatalogController {
 
   @Post("option-groups/:groupId/options")
   @UseGuards(JwtAuthGuard, VendorMembershipGuard)
+  @VendorRole("MANAGER")
   @ApiBearerAuth()
   @ApiOperation({ summary: "Add a choice option to an option group" })
   async addOption(
@@ -100,5 +109,51 @@ export class CatalogController {
     @Body() dto: CreateCatalogOptionDto,
   ): Promise<CatalogOption> {
     return this.catalogService.addOption(vendorId, groupId, dto);
+  }
+
+  @Patch("option-groups/:groupId")
+  @UseGuards(JwtAuthGuard, VendorMembershipGuard)
+  @VendorRole("MANAGER")
+  @ApiBearerAuth()
+  @ApiOperation({ summary: "Edit an option group's name, rules (isRequired, min/max choices) and sort order" })
+  async updateOptionGroup(
+    @Param("vendorId") vendorId: string,
+    @Param("groupId", ParseUUIDPipe) groupId: string,
+    @Body() dto: UpdateCatalogOptionGroupDto,
+  ): Promise<CatalogOptionGroup> {
+    return this.catalogService.updateOptionGroup(vendorId, groupId, dto);
+  }
+
+  @Delete("option-groups/:groupId")
+  @UseGuards(JwtAuthGuard, VendorMembershipGuard)
+  @VendorRole("MANAGER")
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: "Delete an option group and its choices" })
+  async deleteOptionGroup(@Param("vendorId") vendorId: string, @Param("groupId", ParseUUIDPipe) groupId: string): Promise<void> {
+    return this.catalogService.deleteOptionGroup(vendorId, groupId);
+  }
+
+  @Patch("options/:optionId")
+  @UseGuards(JwtAuthGuard, VendorMembershipGuard)
+  @VendorRole("MANAGER")
+  @ApiBearerAuth()
+  @ApiOperation({ summary: "Edit a choice (name, price delta in kobo, availability)" })
+  async updateOption(
+    @Param("vendorId") vendorId: string,
+    @Param("optionId", ParseUUIDPipe) optionId: string,
+    @Body() dto: UpdateCatalogOptionDto,
+  ): Promise<CatalogOption> {
+    return this.catalogService.updateOption(vendorId, optionId, dto);
+  }
+
+  @Delete("options/:optionId")
+  @UseGuards(JwtAuthGuard, VendorMembershipGuard)
+  @VendorRole("MANAGER")
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: "Delete a choice" })
+  async deleteOption(@Param("vendorId") vendorId: string, @Param("optionId", ParseUUIDPipe) optionId: string): Promise<void> {
+    return this.catalogService.deleteOption(vendorId, optionId);
   }
 }

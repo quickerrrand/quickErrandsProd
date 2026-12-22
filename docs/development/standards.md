@@ -1,6 +1,6 @@
 # Development Standards
 
-These are proposed standards for future implementation, not a description of code currently present. See [architecture](../architecture/architecture-baseline.md), [security](../SECURITY.md), and [testing strategy](../TESTING_STRATEGY.md).
+These standards apply to all code in `apps/api` and `apps/web`. They describe the target; for what is actually built see [STATUS.md](../STATUS.md). See [architecture](../architecture/architecture-baseline.md), [security](../SECURITY.md), and [testing strategy](../TESTING_STRATEGY.md).
 
 ## Code and module boundaries
 
@@ -8,7 +8,7 @@ These are proposed standards for future implementation, not a description of cod
 - Keep business rules in domain services/workflows, not UI components/controllers. Service-specific workflows remain distinct; shared operations use explicit interfaces.
 - Validate untrusted inputs at every boundary. Price, permissions, service eligibility, status transitions, payment evidence, assignment ownership, and payout values are server-controlled.
 - Keep components small, cohesive, named for their responsibility; prefer clear verb phrases and explicit state names over clever abstractions. Avoid oversized files, hidden side effects, duplicated business logic, and `any` without a documented reason.
-- Web styling uses the chosen shared token system and styled-components convention; no inline business styling drift or copied external brand assets. Keep buyer/vendor/runner/admin surface behavior consistent where appropriate.
+- Web styling uses Tailwind CSS with the shared semantic tokens in the [design system](../design/design-system.md) (ADR-0005); no inline business styling drift or copied external brand assets. Keep buyer/vendor/runner/admin surface behavior consistent where appropriate.
 - Do not claim code exists based on planning docs. Update docs when behavior materially changes.
 
 ## API, authorization, and privacy

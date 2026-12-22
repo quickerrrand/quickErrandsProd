@@ -1,6 +1,21 @@
 # Testing Strategy & Mandatory TDD Protocol
 
-**Status:** Approved backend testing strategy and engineering verification protocol. All backend features in `apps/api` must adhere to **strict Test-Driven Development (TDD)**: RED $\rightarrow$ GREEN $\rightarrow$ REFACTOR.
+**Status:** Testing strategy. New backend behaviour should be test-first (RED → GREEN → REFACTOR). The matrices below are the target; not every row has a test yet. Only CI runs count as evidence of passing.
+
+## Running tests locally
+
+API tests (`apps/api/test/setup.ts`) expect Postgres+PostGIS on `localhost:5433` (db `quickerrand`, user/password `postgres`) and Redis on `localhost:6379`. Migrations must be applied first.
+
+```bash
+docker compose up -d postgres redis
+export DB_HOST=localhost DB_PORT=5433 DB_USER=postgres DB_PASSWORD=postgres DB_NAME=quickerrand \
+  REDIS_PASSWORD=quickerrand-local-redis JWT_SECRET=local-only-secret-at-least-32-characters-long
+pnpm --filter @quickerrand/api migration:run
+pnpm test:api && pnpm typecheck:api
+pnpm test:web && pnpm typecheck:web && pnpm lint:web
+```
+
+`REDIS_PASSWORD` must match the local-dev default in `docker-compose.yml` (override with `REDIS_PASSWORD` in your shell for both). Payment simulation in tests needs `ENABLE_PAYMENT_SIMULATION=true` (never in production). CI does the same against its own service containers (`.github/workflows/quality.yml`).
 
 ## Mandatory TDD Protocol
 
@@ -29,7 +44,7 @@
 | Layer | Framework & Environment | Target Coverage | Key Validations |
 |---|---|:---:|---|
 | **Domain / Unit** | Vitest / Jest (In-memory, mocked I/O) | 100% of domain rules | Pricing calculations in kobo, state transitions, quote expiry, validation DTOs. |
-| **Integration** | Supertest + Testcontainers (Postgres+PostGIS, Redis) | All endpoints & queries | Relational constraints, PostGIS `ST_DWithin` runner proximity, outbox atomic commits, Redis distributed locks. |
+| **Integration** | Supertest against local/CI Postgres+PostGIS and Redis (Testcontainers optional, not used yet) | All endpoints & queries | Relational constraints, PostGIS `ST_DWithin` runner proximity, outbox atomic commits, Redis distributed locks. |
 | **Concurrency** | Parallel Supertest / worker threads (`Promise.all`) | Critical race paths | Single-winner dispatch race, concurrent status transitions, outbox lock contention. |
 | **Security & RBAC** | Supertest with parameterized JWT claims | All protected routes | Cross-tenant isolation (IDOR), Gas eligibility gating, payload tampering, rate limiting. |
 | **Payment Simulation** | Test environment sandbox | Order lifecycles | Simulated payment state transitions in test; production hard-block assertion (`403 Forbidden`). |
@@ -66,7 +81,7 @@ Every hybrid checkout capability and edge case must follow this strict verificat
 | **6. Expired Checkout Sessions** | Create express checkout session; advance time beyond 15 minutes without payment. Assert session expires and reserved inventory is restored. | BullMQ scheduled worker sweeps `inventory_reservations` where `reserved_until < NOW()` and status is `ACTIVE`; restores `reserved_stock`. | Prevent inventory hoarding by abandoned cart sessions. |
 | **7. Vendor Cancellation After Payment** | Vendor calls `POST /vendor/orders/:id/cancel` on a paid order. Assert order transitions to `CANCELLED`, inventory is returned, and automated refund outbox message is generated. | Domain service checks payment status; if `PAYMENT_CONFIRMED`, triggers refund intent atomically with order cancellation. | Vendor cannot silently cancel paid orders without financial reversal records. |
 | **8. Runner Availability & Just-In-Time Assignment** | Create delivery order; verify dispatch is scheduled relative to food readiness (`ready_at - transit_time`). For pickup order, assert dispatch is never called. | Dispatch engine gates job creation on `fulfillment_mode === 'DELIVERY'`; schedules matching near readiness. | Pickup orders strictly isolate from runner pool (`chk_pickup_no_delivery_fee`). |
-| **9. Refund & Payout Accounting Invariants** | Process full/partial refund and runner cash-out; assert double-entry journal debits equal credits per currency and runner tip is preserved 100%. | Ledger service posts balanced transactions across `Clearing`, `VendorPayable`, `RunnerPayable`, and `PlatformRevenue`. | Runner withdrawal fee deducted at payout time; platform split settlement decoupled from payout liability. |
+| **9. Refund & Payout Accounting Invariants** | Process full/partial refund and runner earnings recognition at delivery; assert double-entry journal debits equal credits per currency and runner tip is preserved 100%. | Ledger service posts balanced transactions across `Clearing`, `VendorPayable`, `RunnerPayable`, and `PlatformRevenue`. | Payout mechanics and any fees pending ADR-0007; platform split settlement decoupled from payout liability. |
 | **10. Authorization & Invalid State Transitions** | Attempt illegal status hops (e.g. `SUBMITTED` directly to `DELIVERED` or accessing another buyer's order). Assert `403 Forbidden` or `409 Conflict`. | Strict RBAC guards (`@Roles()`, `@UseGuards(ResourceOwnerGuard)`) and state machine transition matrix validation. | All transitions require authenticated actor, resource ownership, and valid prior state. |
 
 ---

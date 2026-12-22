@@ -5,7 +5,7 @@ import { AccountRoleType } from "../src/modules/auth/entities/account-role.entit
 import { JwtStrategy } from "../src/modules/auth/jwt.strategy";
 
 const configService = {
-  get: vi.fn((_: string, fallback?: string) => fallback),
+  get: vi.fn((key: string) => (key === "JWT_SECRET" ? "super-secret-key-that-is-at-least-32-chars-long" : undefined)),
 };
 
 function accountWithRoles(
@@ -100,8 +100,25 @@ describe("canonical auth session identity", () => {
       email: "buyer@quickerrand.app",
       phone: "+2348012345678",
       fullName: "Amina Yusuf",
+      phoneVerified: false,
+      emailVerified: false,
       roles: [AccountRoleType.BUYER],
       activeRole: AccountRoleType.BUYER,
     });
+  });
+
+  it("rejects an access token whose session was revoked", async () => {
+    const accountRepo = { findOne: vi.fn().mockResolvedValue(accountWithRoles([AccountRoleType.BUYER])) };
+    const redis = { get: vi.fn().mockResolvedValue(null) };
+    const strategy = new JwtStrategy(configService as never, accountRepo as never, redis as never);
+    await expect(
+      strategy.validate({ sub: "account-1", sid: "revoked", roles: [], activeRole: AccountRoleType.BUYER }),
+    ).rejects.toThrow(UnauthorizedException);
+    expect(accountRepo.findOne).not.toHaveBeenCalled();
+
+    redis.get.mockResolvedValue("account-1");
+    await expect(
+      strategy.validate({ sub: "account-1", sid: "live", roles: [], activeRole: AccountRoleType.BUYER }),
+    ).resolves.toMatchObject({ id: "account-1", sessionId: "live" });
   });
 });
