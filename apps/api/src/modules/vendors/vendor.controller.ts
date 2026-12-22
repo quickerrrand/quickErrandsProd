@@ -8,12 +8,14 @@ import {
   Query,
   Body,
   UseGuards,
+  ParseUUIDPipe,
 } from "@nestjs/common";
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from "@nestjs/swagger";
 import { VendorService } from "./vendor.service";
 import { Vendor, VendorCategory } from "./entities/vendor.entity";
 import { VendorHours } from "./entities/vendor-hours.entity";
 import {
+  ChangeBankAccountDto,
   CreateVendorDto,
   UpdateVendorDto,
   UpdateVendorHoursDto,
@@ -33,7 +35,7 @@ export class VendorController {
   @ApiOperation({ summary: "List active vendors on a specific campus" })
   @ApiResponse({ status: 200, description: "Active vendors retrieved" })
   async listVendors(
-    @Param("campusId") campusId: string,
+    @Param("campusId", ParseUUIDPipe) campusId: string,
     @Query("category") category?: VendorCategory,
     @Query("search") search?: string,
   ): Promise<Vendor[]> {
@@ -57,10 +59,34 @@ export class VendorController {
     return this.vendorService.getVendorById(id);
   }
 
+  @Get("vendors/:id/me")
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: "Caller's role and permissions in this vendor (owner, manager or staff)" })
+  async getMyMembership(
+    @Param("id") id: string,
+    @CurrentUser("id") accountId: string,
+  ): Promise<{ role: string; permissions: string[] }> {
+    return this.vendorService.getMembership(id, accountId);
+  }
+
+  @Put("vendors/:id/bank-account")
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: "Owner changes payout bank account (password re-auth; payouts held 48h)" })
+  async changeBankAccount(
+    @Param("id") id: string,
+    @CurrentUser("id") accountId: string,
+    @Body() dto: ChangeBankAccountDto,
+  ): Promise<{ bankCode: string | null | undefined; bankAccountLast4: string | null | undefined; bankAccountChangedAt: Date | null | undefined }> {
+    const v = await this.vendorService.changeBankAccount(id, accountId, dto);
+    return { bankCode: v.bankCode, bankAccountLast4: v.bankAccountLast4, bankAccountChangedAt: v.bankAccountChangedAt };
+  }
+
   @Post("vendors")
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
-  @ApiOperation({ summary: "Onboard and create a new vendor store" })
+  @ApiOperation({ summary: "Apply to open a vendor store (starts PENDING until an admin approves it)" })
   @ApiResponse({ status: 201, description: "Vendor created successfully" })
   async createVendor(
     @CurrentUser("id") ownerId: string,

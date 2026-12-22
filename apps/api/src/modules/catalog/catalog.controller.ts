@@ -24,6 +24,7 @@ import {
 } from "./dto/catalog.dto";
 import { JwtAuthGuard } from "../../common/guards/jwt-auth.guard";
 import { VendorMembershipGuard } from "../../common/guards/vendor-membership.guard";
+import { VendorRole } from "../../common/vendor-membership/vendor-membership";
 import { Public } from "../../common/decorators/roles.decorator";
 
 @ApiTags("Catalog & Store Menu")
@@ -44,6 +45,7 @@ export class CatalogController {
 
   @Post("items")
   @UseGuards(JwtAuthGuard, VendorMembershipGuard)
+  @VendorRole("MANAGER")
   @ApiBearerAuth()
   @ApiOperation({ summary: "Add a new item to vendor catalog" })
   @ApiResponse({ status: 201, description: "Item added successfully" })
@@ -56,6 +58,7 @@ export class CatalogController {
 
   @Patch("items/:itemId")
   @UseGuards(JwtAuthGuard, VendorMembershipGuard)
+  @VendorRole("MANAGER")
   @ApiBearerAuth()
   @ApiOperation({ summary: "Update a catalog item (price in kobo, availability, etc.)" })
   async updateItem(
@@ -68,6 +71,7 @@ export class CatalogController {
 
   @Delete("items/:itemId")
   @UseGuards(JwtAuthGuard, VendorMembershipGuard)
+  @VendorRole("MANAGER")
   @ApiBearerAuth()
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: "Delete a catalog item" })
@@ -80,6 +84,7 @@ export class CatalogController {
 
   @Post("items/:itemId/option-groups")
   @UseGuards(JwtAuthGuard, VendorMembershipGuard)
+  @VendorRole("MANAGER")
   @ApiBearerAuth()
   @ApiOperation({ summary: "Add an option group (e.g. Protein, Toppings) to a catalog item" })
   async addOptionGroup(
@@ -92,6 +97,7 @@ export class CatalogController {
 
   @Post("option-groups/:groupId/options")
   @UseGuards(JwtAuthGuard, VendorMembershipGuard)
+  @VendorRole("MANAGER")
   @ApiBearerAuth()
   @ApiOperation({ summary: "Add a choice option to an option group" })
   async addOption(

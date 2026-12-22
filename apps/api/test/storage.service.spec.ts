@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { BadRequestException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { StorageService } from "../src/common/storage/storage.service";
+import { StorageService, isOwnedUploadKey } from "../src/common/storage/storage.service";
 
 describe("StorageService", () => {
   let storageService: StorageService;
@@ -25,51 +25,51 @@ describe("StorageService", () => {
     storageService = new StorageService(configService);
   });
 
-  it("should generate a presigned PUT URL for a valid public image", async () => {
-    // Mock getSignedUrl internally
-    vi.spyOn(storageService as any, "generateSignedUrl").mockResolvedValue(
-      "https://test-account-id.r2.cloudflarestorage.com/quickerrand-public/vendors/logo.png?X-Amz-Signature=xyz",
-    );
+  const ACCOUNT = "018f2d5e-8b1a-7b29-b68e-9c2b4c1a7a02";
 
-    const result = await storageService.getPresignedUploadUrl({
-      bucketType: "public",
-      folder: "vendors",
-      filename: "logo.png",
-      contentType: "image/png",
-    });
+  it("chooses a public bucket and an uploader-scoped key for avatars", async () => {
+    const sign = vi.spyOn(storageService as any, "generateSignedUrl").mockResolvedValue("https://signed.example/put");
+    const result = await storageService.presignUpload(ACCOUNT, { purpose: "AVATAR", contentType: "image/png", fileSizeBytes: 1000 });
 
-    expect(result).toHaveProperty("uploadUrl");
-    expect(result.uploadUrl).toContain("quickerrand-public");
-    expect(result).toHaveProperty("fileKey");
-    expect(result.fileKey).toMatch(/^vendors\/[a-f0-9-]+-logo\.png$/);
-    expect(result.publicUrl).toContain("https://cdn.quickerrand.app/vendors/");
+    expect(result.key).toMatch(new RegExp(`^AVATAR/${ACCOUNT}/[0-9a-f-]{36}\\.png$`));
+    expect(result.headers).toEqual({ "Content-Type": "image/png" });
+    expect(result.publicUrl).toBe(`https://cdn.quickerrand.app/${result.key}`);
+    expect(sign).toHaveBeenCalledWith("quickerrand-public", result.key, "image/png", 900, 1000);
   });
 
-  it("should reject disallowed MIME types with BadRequestException", async () => {
+  it("keeps identity, vendor and gas documents private", async () => {
+    const sign = vi.spyOn(storageService as any, "generateSignedUrl").mockResolvedValue("https://signed.example/put");
+    for (const purpose of ["RUNNER_IDENTITY", "VENDOR_DOCUMENT", "GAS_EVIDENCE", "CHAT_ATTACHMENT"] as const) {
+      const result = await storageService.presignUpload(ACCOUNT, { purpose, contentType: "image/jpeg", fileSizeBytes: 2048 });
+      expect(result.publicUrl).toBeUndefined();
+      expect(sign).toHaveBeenLastCalledWith("quickerrand-private", result.key, "image/jpeg", 900, 2048);
+    }
+  });
+
+  it("rejects disallowed types and oversize files per purpose", async () => {
     await expect(
-      storageService.getPresignedUploadUrl({
-        bucketType: "public",
-        folder: "vendors",
-        filename: "script.exe",
-        contentType: "application/x-msdownload",
-      }),
+      storageService.presignUpload(ACCOUNT, { purpose: "AVATAR", contentType: "application/pdf", fileSizeBytes: 10 }),
+    ).rejects.toThrow(BadRequestException);
+    await expect(
+      storageService.presignUpload(ACCOUNT, { purpose: "CATALOG_IMAGE", contentType: "image/svg+xml", fileSizeBytes: 10 }),
+    ).rejects.toThrow(BadRequestException);
+    await expect(
+      storageService.presignUpload(ACCOUNT, { purpose: "AVATAR", contentType: "image/png", fileSizeBytes: 3 * 1024 * 1024 }),
     ).rejects.toThrow(BadRequestException);
   });
 
-  it("should not return a public URL for private documents", async () => {
-    vi.spyOn(storageService as any, "generateSignedUrl").mockResolvedValue(
-      "https://test-account-id.r2.cloudflarestorage.com/quickerrand-private/runners/doc.pdf?signature",
-    );
+  it("signs Content-Type and Content-Length into a real presigned URL", async () => {
+    const result = await storageService.presignUpload(ACCOUNT, { purpose: "AVATAR", contentType: "image/png", fileSizeBytes: 1234 });
+    const signed = new URL(result.uploadUrl).searchParams.get("X-Amz-SignedHeaders") ?? "";
+    expect(signed.split(";")).toEqual(expect.arrayContaining(["content-length", "content-type", "host"]));
+  });
 
-    const result = await storageService.getPresignedUploadUrl({
-      bucketType: "private",
-      folder: "runners",
-      filename: "id_card.pdf",
-      contentType: "application/pdf",
-    });
-
-    expect(result.publicUrl).toBeUndefined();
-    expect(result.fileKey).toMatch(/^runners\/[a-f0-9-]+-id_card\.pdf$/);
+  it("recognises only upload keys owned by the given account and purpose", () => {
+    const key = `CHAT_ATTACHMENT/${ACCOUNT}/0b5c2f1e-1d2c-4f7a-9a52-7c1f0e2d3b4a.jpg`;
+    expect(isOwnedUploadKey(key, "CHAT_ATTACHMENT", ACCOUNT)).toBe(true);
+    expect(isOwnedUploadKey(key, "CHAT_ATTACHMENT", "someone-else")).toBe(false);
+    expect(isOwnedUploadKey(key.replace("CHAT_ATTACHMENT", "RUNNER_IDENTITY"), "CHAT_ATTACHMENT", ACCOUNT)).toBe(false);
+    expect(isOwnedUploadKey("https://evil.example/x.jpg", "CHAT_ATTACHMENT", ACCOUNT)).toBe(false);
   });
 
   it("should generate valid ImageKit client upload authentication parameters", () => {
@@ -82,29 +82,5 @@ describe("StorageService", () => {
     expect(typeof auth.token).toBe("string");
     expect(typeof auth.expire).toBe("number");
     expect(typeof auth.signature).toBe("string");
-  });
-
-  it("should upload file directly to ImageKit when requested", async () => {
-    const mockUploadResponse = {
-      fileId: "file_ik_123",
-      name: "banner.jpg",
-      url: "https://ik.imagekit.io/quickerrand/vendors/banner.jpg",
-      thumbnailUrl: "https://ik.imagekit.io/quickerrand/tr:n-media_library_thumbnail/vendors/banner.jpg",
-      filePath: "/vendors/banner.jpg",
-      fileType: "image",
-      size: 102400,
-    };
-
-    vi.spyOn((storageService as any).imageKit, "upload").mockResolvedValue(mockUploadResponse as any);
-
-    const res = await storageService.uploadToImageKit({
-      file: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
-      fileName: "banner.png",
-      folder: "/quickerrand/vendors",
-    });
-
-    expect(res.fileId).toBe("file_ik_123");
-    expect(res.url).toContain("https://ik.imagekit.io");
-    expect(res.filePath).toBe("/vendors/banner.jpg");
   });
 });

@@ -12,17 +12,19 @@ describe("TrackingGateway", () => {
   let jobRepo: any;
   let assignmentRepo: any;
   let runnerService: any;
+  let accountRepo: any;
 
   beforeEach(() => {
     orderRepo = { findOne: vi.fn() };
-    vendorRepo = { findOne: vi.fn() };
+    vendorRepo = { findOne: vi.fn(), manager: { findOne: vi.fn().mockResolvedValue(null) } };
+    accountRepo = { findOne: vi.fn().mockResolvedValue({ id: "buyer-1", isActive: true }) };
     jobRepo = { findOne: vi.fn() };
     assignmentRepo = { findOne: vi.fn() };
     runnerService = { getProfileById: vi.fn() };
     gateway = new TrackingGateway(
       { verifyAsync: vi.fn() } as any,
       { get: vi.fn() } as any,
-      { findOne: vi.fn() } as any,
+      accountRepo,
       orderRepo,
       vendorRepo,
       jobRepo,
@@ -42,7 +44,9 @@ describe("TrackingGateway", () => {
       id: "socket-123",
       join: vi.fn(),
       leave: vi.fn(),
-      data: { actor: { id: "buyer-1", roles: [] } },
+      data: { actor: { id: "buyer-1", roles: [] }, exp: Math.floor(Date.now() / 1000) + 600 },
+      emit: vi.fn(),
+      disconnect: vi.fn() as any,
     };
 
     gateway.server = mockServer as Server;
@@ -134,5 +138,32 @@ describe("TrackingGateway", () => {
       status: "OUT_FOR_DELIVERY",
       message: "Runner is on the way",
     }));
+  });
+
+  it("disconnects on events once the token has expired or the account is suspended", async () => {
+    orderRepo.findOne.mockResolvedValue({ id: "order-456", buyerId: "buyer-1" });
+    mockSocket.data.exp = Math.floor(Date.now() / 1000) - 1;
+    await gateway.handleJoinOrder(mockSocket as Socket, { orderId: "order-456" });
+    expect(mockSocket.disconnect).toHaveBeenCalledWith(true);
+    expect(mockSocket.join).not.toHaveBeenCalled();
+
+    mockSocket.data.exp = Math.floor(Date.now() / 1000) + 600;
+    accountRepo.findOne.mockResolvedValue({ id: "buyer-1", isActive: false });
+    await gateway.handleJoinOrder(mockSocket as Socket, { orderId: "order-456" });
+    expect(mockSocket.join).not.toHaveBeenCalled();
+  });
+
+  it("disconnectAccount drops every socket of the account; periodic recheck leaves rooms no longer allowed", async () => {
+    const disconnectSockets = vi.fn();
+    const remote = { data: mockSocket.data, rooms: new Set(["order:order-456"]), leave: vi.fn(), disconnect: vi.fn() };
+    (gateway as any).server = { in: vi.fn(() => ({ disconnectSockets })), fetchSockets: vi.fn(async () => [remote]) };
+    gateway.disconnectAccount("buyer-1");
+    expect(disconnectSockets).toHaveBeenCalledWith(true);
+
+    orderRepo.findOne.mockResolvedValue({ id: "order-456", buyerId: "someone-else" });
+    jobRepo.findOne.mockResolvedValue(null);
+    await gateway.recheckAllSockets();
+    expect(remote.leave).toHaveBeenCalledWith("order:order-456");
+    expect(remote.disconnect).not.toHaveBeenCalled();
   });
 });

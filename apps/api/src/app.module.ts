@@ -6,10 +6,12 @@ import { ThrottlerModule, ThrottlerGuard } from "@nestjs/throttler";
 import { BullModule } from "@nestjs/bullmq";
 import { APP_GUARD } from "@nestjs/core";
 import * as path from "node:path";
+import type Redis from "ioredis";
 
 import { validateConfig } from "./config/env.validation";
 import { DatabaseModule } from "./database/database.module";
 import { RedisModule } from "./common/redis/redis.module";
+import { RedisThrottlerStorage } from "./common/throttler/redis-throttler.storage";
 import { GlobalExceptionFilter } from "./common/filters/http-exception.filter";
 import { HealthModule } from "./modules/health/health.module";
 import { AuthModule } from "./modules/auth/auth.module";
@@ -68,18 +70,18 @@ import { SupportModule } from "./modules/support/support.module";
         connection: {
           host: config.get<string>("REDIS_HOST", "localhost"),
           port: config.get<number>("REDIS_PORT", 6379),
+          password: config.get<string>("REDIS_PASSWORD") || undefined,
         },
       }),
     }),
     ThrottlerModule.forRootAsync({
-      imports: [ConfigModule],
-      inject: [ConfigService],
-      useFactory: () => [
-        {
-          ttl: 60000,
-          limit: 300, // 300 requests per minute
-        },
-      ],
+      inject: ["REDIS_CLIENT"],
+      useFactory: (redis: Redis) => ({
+        throttlers: [{ name: "default", ttl: 60_000, limit: 300 }],
+        storage: new RedisThrottlerStorage(redis),
+        // The e2e suites register many accounts from one IP; limits are covered by unit tests instead.
+        skipIf: () => process.env.NODE_ENV === "test",
+      }),
     }),
   ],
   providers: [

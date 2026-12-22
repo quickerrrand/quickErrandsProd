@@ -8,6 +8,7 @@ import {
 } from "typeorm";
 import { Account } from "../../auth/entities/account.entity";
 
+/** Append-only: a DB trigger rejects UPDATE/DELETE (migration 1730480000011). */
 @Entity("audit_logs")
 export class AuditLog {
   @PrimaryGeneratedColumn("uuid")
@@ -34,13 +35,19 @@ export class AuditLog {
   @Column({ name: "after_state", type: "jsonb", nullable: true })
   afterState?: any;
 
+  @Column({ name: "reason_code", type: "varchar", length: 64, nullable: true })
+  reasonCode?: string;
+
+  @Column({ type: "text", nullable: true })
+  note?: string;
+
   @Column({ name: "ip_address", type: "varchar", length: 45, nullable: true })
   ipAddress?: string;
 
   @Column({ name: "user_agent", type: "text", nullable: true })
   userAgent?: string;
 
-  @CreateDateColumn({ name: "created_at" })
+  @CreateDateColumn({ name: "created_at", type: "timestamptz" })
   createdAt!: Date;
 
   @ManyToOne(() => Account, { nullable: true, onDelete: "SET NULL" })

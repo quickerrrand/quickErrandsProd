@@ -1,6 +1,7 @@
 import { Module } from "@nestjs/common";
 import { TypeOrmModule } from "@nestjs/typeorm";
 import { ConfigModule, ConfigService } from "@nestjs/config";
+import { databaseSsl } from "./tls";
 
 @Module({
   imports: [
@@ -9,7 +10,6 @@ import { ConfigModule, ConfigService } from "@nestjs/config";
       inject: [ConfigService],
       useFactory: (configService: ConfigService) => {
         const dbUrl = configService.get<string>("DATABASE_URL");
-        const isSsl = configService.get<string>("DB_SSL") === "true";
         return {
           type: "postgres",
           ...(dbUrl
@@ -21,7 +21,7 @@ import { ConfigModule, ConfigService } from "@nestjs/config";
                 password: configService.get<string>("DB_PASSWORD", "postgres"),
                 database: configService.get<string>("DB_NAME", "quickerrand"),
               }),
-          ssl: isSsl ? { rejectUnauthorized: false } : false,
+          ssl: databaseSsl(configService.get<string>("DB_SSL"), configService.get<string>("DB_SSL_CA")),
           autoLoadEntities: true,
           synchronize: false, // In production and standard dev, always rely on reviewed migrations
         };

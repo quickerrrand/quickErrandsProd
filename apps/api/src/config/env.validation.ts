@@ -1,12 +1,17 @@
 import { plainToInstance } from "class-transformer";
 import {
+  IsBoolean,
   IsEnum,
+  IsInt,
+  Min,
   IsNumber,
   IsOptional,
   IsString,
   MinLength,
   validateSync,
 } from "class-validator";
+import { parseDurationSeconds } from "./duration";
+import { parseAllowedOrigins } from "./cors.policy";
 
 export enum Environment {
   Development = "development",
@@ -37,7 +42,7 @@ export class EnvironmentVariables {
 
   @IsNumber()
   @IsOptional()
-  DB_PORT: number = 5433;
+  DB_PORT: number = 5432;
 
   @IsString()
   @IsOptional()
@@ -78,41 +83,38 @@ export class EnvironmentVariables {
   @IsOptional()
   REFRESH_TOKEN_EXPIRES_IN: string = "7d";
 
+  // Cloudflare R2 (S3-compatible) storage; these are the variables StorageService reads.
   @IsString()
   @IsOptional()
-  S3_ENDPOINT: string = "http://localhost:9000";
+  R2_ACCOUNT_ID?: string;
 
   @IsString()
   @IsOptional()
-  S3_REGION: string = "auto";
+  R2_ACCESS_KEY_ID?: string;
 
   @IsString()
   @IsOptional()
-  S3_ACCESS_KEY: string = "minioadmin";
+  R2_SECRET_ACCESS_KEY?: string;
 
   @IsString()
   @IsOptional()
-  S3_SECRET_KEY: string = "minioadmin";
+  R2_BUCKET_PUBLIC: string = "quickerrand-public";
 
   @IsString()
   @IsOptional()
-  S3_PUBLIC_BUCKET: string = "quickerrand-public";
+  R2_BUCKET_PRIVATE: string = "quickerrand-private";
 
   @IsString()
   @IsOptional()
-  S3_PRIVATE_BUCKET: string = "quickerrand-private";
+  R2_PUBLIC_DOMAIN: string = "https://cdn.quickerrand.app";
 
   @IsString()
   @IsOptional()
-  CDN_BASE_URL: string = "http://localhost:9000/quickerrand-public";
+  IMAGEKIT_PUBLIC_KEY?: string;
 
   @IsString()
   @IsOptional()
-  IMAGEKIT_PUBLIC_KEY: string = "public_quickerrand_demo";
-
-  @IsString()
-  @IsOptional()
-  IMAGEKIT_PRIVATE_KEY: string = "private_quickerrand_demo";
+  IMAGEKIT_PRIVATE_KEY?: string;
 
   @IsString()
   @IsOptional()
@@ -120,15 +122,15 @@ export class EnvironmentVariables {
 
   @IsString()
   @IsOptional()
-  PAYSTACK_SECRET_KEY: string = "sk_test_quickerrand_demo_secret_key";
+  PAYSTACK_SECRET_KEY?: string;
 
   @IsString()
   @IsOptional()
-  PAYSTACK_PUBLIC_KEY: string = "pk_test_quickerrand_demo_public_key";
+  PAYSTACK_PUBLIC_KEY?: string;
 
   @IsString()
   @IsOptional()
-  PAYSTACK_WEBHOOK_SECRET: string = "sk_test_quickerrand_demo_secret_key";
+  PAYSTACK_WEBHOOK_SECRET?: string;
 
   @IsString()
   @IsOptional()
@@ -136,11 +138,11 @@ export class EnvironmentVariables {
 
   @IsString()
   @IsOptional()
-  VAPID_PUBLIC_KEY: string = "BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSPOSnf3jfGl8FjXV16n-UjgZNf0hEcON27o";
+  VAPID_PUBLIC_KEY?: string;
 
   @IsString()
   @IsOptional()
-  VAPID_PRIVATE_KEY: string = "UUxlPoKGFrjhUivxIkv69yViEuiBIa-Ib9-SkvMeAtA";
+  VAPID_PRIVATE_KEY?: string;
 
   @IsString()
   @IsOptional()
@@ -148,7 +150,7 @@ export class EnvironmentVariables {
 
   @IsString()
   @IsOptional()
-  TERMII_API_KEY: string = "termii_test_api_key_placeholder";
+  TERMII_API_KEY?: string;
 
   @IsString()
   @IsOptional()
@@ -158,13 +160,60 @@ export class EnvironmentVariables {
   @IsOptional()
   TERMII_BASE_URL: string = "https://api.ng.termii.com";
 
+  @IsBoolean()
+  @IsOptional()
+  ENABLE_PAYMENT_SIMULATION: boolean = false;
+
+  @IsBoolean()
+  @IsOptional()
+  ENABLE_GAS_SERVICE: boolean = false;
+
+  @IsBoolean()
+  @IsOptional()
+  ENABLE_SWAGGER: boolean = false;
+
+  @IsString()
+  @IsOptional()
+  WEB_APP_URL: string = "http://localhost:3000";
+
+  @IsInt()
+  @Min(0)
+  @IsOptional()
+  TRUST_PROXY_HOPS: number = 1;
+
+  @IsString()
+  @IsOptional()
+  DB_SSL_CA?: string;
+
   @IsString()
   @IsOptional()
   CORS_ORIGIN?: string;
 }
 
+/** Secrets that must be explicitly configured in production; there are no safe defaults. */
+export const PRODUCTION_REQUIRED_SECRETS = [
+  "PAYSTACK_SECRET_KEY",
+  "PAYSTACK_WEBHOOK_SECRET",
+  "IMAGEKIT_PRIVATE_KEY",
+  "IMAGEKIT_PUBLIC_KEY",
+  "VAPID_PUBLIC_KEY",
+  "VAPID_PRIVATE_KEY",
+  "TERMII_API_KEY",
+  "R2_ACCOUNT_ID",
+  "R2_ACCESS_KEY_ID",
+  "R2_SECRET_ACCESS_KEY",
+] as const;
+
+const BOOLEAN_KEYS = ["ENABLE_PAYMENT_SIMULATION", "ENABLE_GAS_SERVICE", "ENABLE_SWAGGER"] as const;
+
 export function validateConfig(config: Record<string, unknown>): EnvironmentVariables {
-  const validatedConfig = plainToInstance(EnvironmentVariables, config, {
+  // Implicit conversion turns any non-empty string (including "false") into true, so parse flags explicitly.
+  const normalized: Record<string, unknown> = { ...config };
+  for (const key of BOOLEAN_KEYS) {
+    const value = normalized[key];
+    if (typeof value === "string") normalized[key] = value.trim().toLowerCase() === "true";
+  }
+  const validatedConfig = plainToInstance(EnvironmentVariables, normalized, {
     enableImplicitConversion: true,
   });
 
@@ -176,24 +225,28 @@ export function validateConfig(config: Record<string, unknown>): EnvironmentVari
     throw new Error(`Config validation error: ${errors.toString()}`);
   }
 
+  try {
+    parseDurationSeconds(validatedConfig.JWT_EXPIRES_IN);
+    parseDurationSeconds(validatedConfig.REFRESH_TOKEN_EXPIRES_IN);
+  } catch (err) {
+    throw new Error(`Config validation error: ${(err as Error).message}`);
+  }
+
   if (validatedConfig.NODE_ENV === Environment.Production) {
-    const origins = validatedConfig.CORS_ORIGIN
-      ?.split(",")
-      .map((origin) => origin.trim())
-      .filter(Boolean) ?? [];
-    if (origins.length === 0 || origins.includes("*")) {
-      throw new Error("Config validation error: CORS_ORIGIN must list explicit origins in production");
+    const missing = PRODUCTION_REQUIRED_SECRETS.filter((key) => !String(validatedConfig[key] ?? "").trim());
+    if (missing.length > 0) {
+      throw new Error(`Config validation error: missing required production secrets: ${missing.join(", ")}`);
     }
-    for (const origin of origins) {
-      let parsed: URL;
-      try {
-        parsed = new URL(origin);
-      } catch {
-        throw new Error("Config validation error: CORS_ORIGIN must contain valid HTTPS origins in production");
-      }
-      if (parsed.protocol !== "https:" || parsed.origin !== origin) {
-        throw new Error("Config validation error: CORS_ORIGIN must contain exact HTTPS origins in production");
-      }
+    if (validatedConfig.ENABLE_PAYMENT_SIMULATION) {
+      throw new Error("Config validation error: ENABLE_PAYMENT_SIMULATION must be false in production");
+    }
+    if (!validatedConfig.WEB_APP_URL.startsWith("https://")) {
+      throw new Error("Config validation error: WEB_APP_URL must be an HTTPS origin in production");
+    }
+    try {
+      parseAllowedOrigins(validatedConfig.CORS_ORIGIN, validatedConfig.NODE_ENV);
+    } catch (err) {
+      throw new Error(`Config validation error: ${(err as Error).message}`);
     }
   }
 

@@ -3,12 +3,14 @@ import {
   Get,
   Post,
   Delete,
+  Patch,
   Param,
   Query,
   Body,
   UseGuards,
   HttpCode,
   HttpStatus,
+  ParseUUIDPipe,
 } from "@nestjs/common";
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from "@nestjs/swagger";
 import { CampusService, Landmark } from "./campus.service";
@@ -17,33 +19,74 @@ import { SavedLocation } from "./entities/saved-location.entity";
 import { JwtAuthGuard } from "../../common/guards/jwt-auth.guard";
 import { CurrentUser } from "../../common/decorators/current-user.decorator";
 import { Public } from "../../common/decorators/roles.decorator";
-import { IsNotEmpty, IsNumber, IsOptional, IsString } from "class-validator";
+import { Type } from "class-transformer";
+import { IsBoolean, IsLatitude, IsLongitude, IsNotEmpty, IsOptional, IsString, IsUUID, MaxLength } from "class-validator";
 
 export class CreateSavedLocationDto {
   @IsString()
   @IsNotEmpty()
+  @MaxLength(64)
   label!: string;
 
-  @IsString()
-  @IsNotEmpty()
+  @IsUUID()
   campusId!: string;
 
   @IsString()
   @IsNotEmpty()
+  @MaxLength(500)
   addressText!: string;
 
-  @IsNumber()
+  @IsLatitude()
   latitude!: number;
 
-  @IsNumber()
+  @IsLongitude()
   longitude!: number;
 
   @IsString()
   @IsOptional()
+  @MaxLength(500)
   accessNotes?: string;
 
+  @IsBoolean()
   @IsOptional()
   isDefault?: boolean;
+}
+
+export class UpdateSavedLocationDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(64)
+  @IsOptional()
+  label?: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(500)
+  @IsOptional()
+  addressText?: string;
+
+  @IsString()
+  @MaxLength(500)
+  @IsOptional()
+  accessNotes?: string;
+
+  @IsLatitude()
+  @IsOptional()
+  latitude?: number;
+
+  @IsLongitude()
+  @IsOptional()
+  longitude?: number;
+}
+
+export class LocateCampusQueryDto {
+  @Type(() => Number)
+  @IsLatitude()
+  lat!: number;
+
+  @Type(() => Number)
+  @IsLongitude()
+  lng!: number;
 }
 
 @ApiTags("Campuses & Saved Locations")
@@ -69,11 +112,8 @@ export class CampusController {
   @Public()
   @Get("campuses/locate")
   @ApiOperation({ summary: "Locate campus by GPS coordinates using PostGIS containment" })
-  async locateCampus(
-    @Query("lat") lat: string,
-    @Query("lng") lng: string,
-  ): Promise<{ campus: Campus | null }> {
-    const campus = await this.campusService.locateCampus(parseFloat(lat), parseFloat(lng));
+  async locateCampus(@Query() query: LocateCampusQueryDto): Promise<{ campus: Campus | null }> {
+    const campus = await this.campusService.locateCampus(query.lat, query.lng);
     return { campus };
   }
 
@@ -96,6 +136,30 @@ export class CampusController {
     return this.campusService.createSavedLocation(accountId, dto);
   }
 
+  @Patch("users/me/addresses/:id")
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: "Edit a saved delivery location (coordinates must stay inside its campus)" })
+  async updateSavedLocation(
+    @CurrentUser("id") accountId: string,
+    @Param("id", ParseUUIDPipe) id: string,
+    @Body() dto: UpdateSavedLocationDto,
+  ): Promise<SavedLocation> {
+    return this.campusService.updateSavedLocation(accountId, id, dto);
+  }
+
+  @Post("users/me/addresses/:id/default")
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: "Make this the single default delivery location" })
+  async setDefaultSavedLocation(
+    @CurrentUser("id") accountId: string,
+    @Param("id", ParseUUIDPipe) id: string,
+  ): Promise<SavedLocation> {
+    return this.campusService.setDefaultSavedLocation(accountId, id);
+  }
+
   @Delete("users/me/addresses/:id")
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
@@ -103,7 +167,7 @@ export class CampusController {
   @ApiOperation({ summary: "Delete a saved delivery location" })
   async deleteSavedLocation(
     @CurrentUser("id") accountId: string,
-    @Param("id") id: string,
+    @Param("id", ParseUUIDPipe) id: string,
   ): Promise<void> {
     return this.campusService.deleteSavedLocation(accountId, id);
   }

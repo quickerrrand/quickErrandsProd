@@ -8,11 +8,10 @@ import {
   UseGuards,
   HttpCode,
   HttpStatus,
+  ParseUUIDPipe,
 } from "@nestjs/common";
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from "@nestjs/swagger";
 import { DispatchService } from "./dispatch.service";
-import { FulfillmentJob } from "./entities/fulfillment-job.entity";
-import { RunnerAssignment } from "./entities/runner-assignment.entity";
 import { CheckCapacityDto, VerifyPinDto } from "./dto/dispatch.dto";
 import { JwtAuthGuard } from "../../common/guards/jwt-auth.guard";
 import { CurrentUser } from "../../common/decorators/current-user.decorator";
@@ -34,14 +33,7 @@ export class DispatchController {
   @ApiOperation({ summary: "Check live runner availability and delivery capacity" })
   @ApiResponse({ status: 200, description: "Runner capacity details" })
   async checkCapacity(@Query() query: CheckCapacityDto) {
-    const lat = query.latitude ?? 11.152;
-    const lng = query.longitude ?? 7.649;
-    return this.dispatchService.checkCapacity(
-      query.campusId,
-      lat,
-      lng,
-      query.serviceType,
-    );
+    return this.dispatchService.checkCapacity(query.campusId, query.latitude, query.longitude, query.serviceType);
   }
 
   @Post("orders/:orderId/initiate")
@@ -49,9 +41,12 @@ export class DispatchController {
   @ApiResponse({ status: 201, description: "Dispatch initiated and offers broadcasted" })
   async initiateDispatch(
     @CurrentUser() actor: { id: string; roles?: string[] },
-    @Param("orderId") orderId: string,
+    @Param("orderId", ParseUUIDPipe) orderId: string,
   ) {
-    return this.dispatchService.initiateDispatch(orderId, actor);
+    const { job, offers } = await this.dispatchService.initiateDispatch(orderId, actor);
+    // PIN hashes and the PIN nonce stay server-side.
+    const { pickupPinHash: _p, deliveryPinHash: _d, pinNonce: _n, ...publicJob } = job;
+    return { job: publicJob, offers };
   }
 
   @Post("offers/:offerId/claim")
@@ -60,18 +55,26 @@ export class DispatchController {
   @ApiResponse({ status: 200, description: "Offer successfully claimed" })
   async claimOffer(
     @CurrentUser("id") accountId: string,
-    @Param("offerId") offerId: string,
-  ): Promise<{ assignment: RunnerAssignment; job: FulfillmentJob }> {
+    @Param("offerId", ParseUUIDPipe) offerId: string,
+  ) {
     const runner = await this.runnerService.getProfile(accountId);
     return this.dispatchService.claimOffer(runner.id, offerId);
   }
 
+  @Post("offers/:offerId/decline")
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: "Runner declines an offer; the next wave of runners is offered the job" })
+  async declineOffer(@CurrentUser("id") accountId: string, @Param("offerId", ParseUUIDPipe) offerId: string) {
+    const runner = await this.runnerService.getProfile(accountId);
+    return this.dispatchService.declineOffer(runner.id, offerId);
+  }
+
   @Post("jobs/:jobId/verify-pickup")
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: "Verify 4-digit pickup PIN and advance order to IN_TRANSIT" })
+  @ApiOperation({ summary: "Task orders only: verify the sender's 4-digit pickup PIN and advance to IN_TRANSIT" })
   async verifyPickup(
     @CurrentUser("id") accountId: string,
-    @Param("jobId") jobId: string,
+    @Param("jobId", ParseUUIDPipe) jobId: string,
     @Body() dto: VerifyPinDto,
   ): Promise<{ success: boolean }> {
     const runner = await this.runnerService.getProfile(accountId);
@@ -83,7 +86,7 @@ export class DispatchController {
   @ApiOperation({ summary: "Verify 4-digit customer delivery PIN and complete order" })
   async verifyDelivery(
     @CurrentUser("id") accountId: string,
-    @Param("jobId") jobId: string,
+    @Param("jobId", ParseUUIDPipe) jobId: string,
     @Body() dto: VerifyPinDto,
   ): Promise<{ success: boolean }> {
     const runner = await this.runnerService.getProfile(accountId);
@@ -98,18 +101,18 @@ export class DispatchController {
   }
 
   @Get("assignments/me")
-  @ApiOperation({ summary: "Get currently active claimed delivery assignment for the logged in runner" })
-  async getMyActiveAssignment(@CurrentUser("id") accountId: string) {
+  @ApiOperation({ summary: "All active deliveries assigned to the logged in runner" })
+  async getMyActiveAssignments(@CurrentUser("id") accountId: string) {
     const runner = await this.runnerService.getProfile(accountId);
-    return this.dispatchService.getActiveAssignmentForRunner(runner.id);
+    return this.dispatchService.getActiveAssignmentsForRunner(runner.id);
   }
 
   @Get("orders/:orderId/job")
   @ApiOperation({ summary: "Get fulfillment job and assigned runner details" })
   async getJob(
     @CurrentUser() actor: { id: string; roles?: string[] },
-    @Param("orderId") orderId: string,
-  ): Promise<FulfillmentJob> {
+    @Param("orderId", ParseUUIDPipe) orderId: string,
+  ) {
     return this.dispatchService.getJobForActor(orderId, actor);
   }
 }

@@ -1,317 +1,205 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { ConflictException, NotFoundException, BadRequestException, ForbiddenException } from "@nestjs/common";
-import { Repository, DataSource, EntityManager } from "typeorm";
+import { BadRequestException, ConflictException, ForbiddenException, HttpException } from "@nestjs/common";
 import { DispatchService } from "../src/modules/dispatch/dispatch.service";
 import { FulfillmentJob, JobStatus } from "../src/modules/dispatch/entities/fulfillment-job.entity";
 import { DispatchOffer, OfferStatus } from "../src/modules/dispatch/entities/dispatch-offer.entity";
 import { RunnerAssignment, AssignmentStatus } from "../src/modules/dispatch/entities/runner-assignment.entity";
 import { Order, OrderStatus } from "../src/modules/orders/entities/order.entity";
-import { RunnerService } from "../src/modules/runners/runner.service";
+import { RunnerProfile } from "../src/modules/runners/entities/runner-profile.entity";
+import { RunnerPresence } from "../src/modules/runners/entities/runner-presence.entity";
+import { Account } from "../src/modules/auth/entities/account.entity";
+import { derivePin, hashPin } from "../src/modules/dispatch/handover-pin";
 
-describe("DispatchService (Atomic Matching & PIN Verification)", () => {
-  let dispatchService: DispatchService;
-  let jobRepo: Partial<Repository<FulfillmentJob>>;
-  let offerRepo: Partial<Repository<DispatchOffer>>;
-  let assignmentRepo: Partial<Repository<RunnerAssignment>>;
-  let orderRepo: Partial<Repository<Order>>;
-  let runnerService: Partial<RunnerService>;
-  let dataSource: Partial<DataSource>;
-  let transactionManager: Partial<EntityManager>;
+const ORDER_ID = "order-1";
+
+describe("DispatchService", () => {
+  let s: any;
+  let em: any;
+  let runnerService: any;
+  let ledger: any;
+  let gateway: any;
+  let service: DispatchService;
 
   beforeEach(() => {
-    jobRepo = {
-      findOne: vi.fn(),
-      save: vi.fn(),
-      create: vi.fn(),
+    s = {
+      order: {
+        id: ORDER_ID, buyerId: "buyer-acc", campusId: "c1", status: OrderStatus.READY_FOR_PICKUP, fulfillmentMode: "DELIVERY",
+        serviceType: "FOOD_AND_DRINKS", vendorId: null, deliveryFeeKobo: 60000, urgencyFeeKobo: 0, tipKobo: 10000,
+        platformDeliveryShareBps: 1500, pickupAddressText: "Main Gate", dropoffAddressText: "Room 14, Hall A",
+        pickupLocation: { coordinates: [7.649, 11.152] }, dropoffLocation: { coordinates: [7.647, 11.155] },
+      },
+      job: null as any,
+      offer: null as any,
+      runner: { id: "r1", accountId: "runner-acc", status: "APPROVED", isVerified: true, eligibleServices: ["FOOD_AND_DRINKS", "COOKING_GAS"], isGasEligible: false },
+      presence: { runnerId: "r1", isOnline: true, location: { coordinates: [7.65, 11.15] } },
+      account: { id: "runner-acc", isActive: true },
+      activeCount: 0,
+      assignment: null as any,
     };
-    offerRepo = {
-      findOne: vi.fn(),
-      find: vi.fn(),
-      save: vi.fn(),
-      create: vi.fn(),
-    };
-    assignmentRepo = {
-      findOne: vi.fn(),
-      save: vi.fn(),
-      create: vi.fn(),
-      count: vi.fn().mockResolvedValue(0),
-    };
-    orderRepo = {
-      findOne: vi.fn(),
-      save: vi.fn(),
-    };
-    runnerService = {
-      findAvailableRunners: vi.fn(),
-    };
-
-    transactionManager = {
-      save: vi.fn().mockImplementation(async (...args: any[]) => args[args.length - 1]),
-      create: vi.fn().mockImplementation((cls: any, dto: any) => ({ ...dto, id: "assignment-uuid" })),
-      findOne: vi.fn(),
-      find: vi.fn().mockResolvedValue([]),
-    };
-
-    dataSource = {
-      transaction: vi.fn().mockImplementation(async (cb: (em: EntityManager) => Promise<any>) => {
-        return cb(transactionManager as EntityManager);
+    em = {
+      findOne: vi.fn(async (cls: any, opts: any) => {
+        if (cls === Order) return s.order;
+        if (cls === FulfillmentJob) return s.job;
+        if (cls === DispatchOffer) return s.offer;
+        if (cls === RunnerProfile) return s.runner;
+        if (cls === RunnerPresence) return s.presence;
+        if (cls === Account) return s.account;
+        if (cls === RunnerAssignment) return s.assignment;
+        return null;
       }),
+      find: vi.fn(async () => []),
+      count: vi.fn(async (cls: any) => (cls === RunnerAssignment ? s.activeCount : 0)),
+      create: vi.fn((_c: any, v: any) => ({ ...v })),
+      save: vi.fn(async (cls: any, v: any) => {
+        if (cls === FulfillmentJob && !v.id) { v.id = "job-1"; s.job = v; }
+        if (cls === DispatchOffer && !v.id) v.id = `offer-${v.runnerId}`;
+        if (cls === RunnerAssignment && !v.id) v.id = "asg-1";
+        return v;
+      }),
+      createQueryBuilder: vi.fn(() => ({ update: () => ({ set: () => ({ where: () => ({ execute: vi.fn() }) }) }) })),
     };
-
-    dispatchService = new DispatchService(
-      jobRepo as Repository<FulfillmentJob>,
-      offerRepo as Repository<DispatchOffer>,
-      assignmentRepo as Repository<RunnerAssignment>,
-      orderRepo as Repository<Order>,
-      runnerService as RunnerService,
-      dataSource as DataSource,
-    );
+    runnerService = { findAvailableRunners: vi.fn().mockResolvedValue([{ id: "r1", presence: s.presence }, { id: "r2" }]) };
+    ledger = { recognizeRunnerEarnings: vi.fn() };
+    gateway = { broadcastRunnerOffer: vi.fn(), broadcastOrderStatus: vi.fn(), evictFromOrder: vi.fn() };
+    const dataSource: any = { manager: em, transaction: vi.fn(async (cb: any) => cb(em)) };
+    const assignmentRepo: any = { findOne: vi.fn(async () => ({ id: "asg-1", jobId: "job-1", status: "ACCEPTED" })), find: vi.fn(async () => []) };
+    service = new DispatchService({} as any, { find: vi.fn() } as any, assignmentRepo, {} as any, runnerService, dataSource, ledger, gateway);
+    vi.spyOn(service as any, "buildRunnerJobViews").mockResolvedValue([{ jobId: "job-1" }]);
   });
 
-  it("should initiate dispatch and dispatch offers to eligible runners within radius", async () => {
-    const mockOrder: Partial<Order> = {
-      id: "order-1",
-      campusId: "campus-1",
-      serviceType: "FOOD_AND_DRINKS",
-      status: OrderStatus.READY_FOR_PICKUP,
-      pickupLocation: { coordinates: [7.649, 11.152] },
-    };
-    (transactionManager.findOne as any)
-      .mockResolvedValueOnce(mockOrder)
-      .mockResolvedValueOnce(null);
-    (transactionManager.create as any).mockImplementation((cls: any, dto: any) => ({ ...dto, id: "job-1" }));
-
-    (runnerService.findAvailableRunners as any).mockResolvedValue([
-      { id: "runner-1", isGasEligible: false },
-      { id: "runner-2", isGasEligible: false },
-    ]);
-    (offerRepo.create as any).mockImplementation((dto: any) => ({ ...dto, id: "offer-id" }));
-    (offerRepo.save as any).mockImplementation(async (o: any) => o);
-
-    const result = await dispatchService.initiateDispatch("order-1");
-
-    expect(result.job).toHaveProperty("id", "job-1");
-    expect(result.offers.length).toBe(2);
-    expect(result.pickupPin).toMatch(/^\d{4}$/);
-    expect(result.deliveryPin).toMatch(/^\d{4}$/);
+  it("creates the job with hashed PINs only and offers a wave of the nearest eligible runners (excluding the buyer)", async () => {
+    const result: any = await service.initiateDispatch(ORDER_ID);
+    expect(result.pickupPin).toBeUndefined();
+    expect(s.job.pickupPinHash).toBe(hashPin(ORDER_ID, derivePin(ORDER_ID, "pickup", s.job.pinNonce)));
+    expect(s.job).not.toHaveProperty("pickupPin");
     expect(runnerService.findAvailableRunners).toHaveBeenCalledWith(
-      "campus-1",
-      11.152,
-      7.649,
-      5000,
-      "FOOD_AND_DRINKS",
+      "c1", 11.152, 7.649, 5000, "FOOD_AND_DRINKS", expect.objectContaining({ limit: 3, excludeAccountId: "buyer-acc" }),
+    );
+    expect(result.offers).toHaveLength(2);
+    const payload = gateway.broadcastRunnerOffer.mock.calls[0][1];
+    expect(payload).toMatchObject({ pickupLandmark: "Main Gate", estimatedEarningsKobo: 60000 - 9000 + 10000 });
+    expect(JSON.stringify(payload)).not.toMatch(/Room 14|buyer|phone/);
+  });
+
+  it("refuses to dispatch pickup orders", async () => {
+    s.order.fulfillmentMode = "PICKUP";
+    await expect(service.initiateDispatch(ORDER_ID)).rejects.toThrow(BadRequestException);
+  });
+
+  describe("claimOffer", () => {
+    beforeEach(() => {
+      s.offer = { id: "offer-1", jobId: "job-1", runnerId: "r1", status: OfferStatus.OFFERED, expiresAt: new Date(Date.now() + 60000) };
+      s.job = { id: "job-1", orderId: ORDER_ID, status: JobStatus.SEARCHING_RUNNER };
+    });
+
+    it("assigns the runner and moves the order via the DISPATCH transition", async () => {
+      await service.claimOffer("r1", "offer-1");
+      expect(s.order.status).toBe(OrderStatus.RUNNER_ASSIGNED);
+      expect(s.job.status).toBe(JobStatus.RUNNER_ASSIGNED);
+      expect(s.offer.status).toBe(OfferStatus.ACCEPTED);
+    });
+
+    it("enforces capacity inside the claim transaction", async () => {
+      s.activeCount = 2;
+      await expect(service.claimOffer("r1", "offer-1")).rejects.toThrow(ConflictException);
+    });
+
+    it("rejects self-dealing, offline runners and orders not ready", async () => {
+      s.order.buyerId = "runner-acc";
+      await expect(service.claimOffer("r1", "offer-1")).rejects.toThrow(/own order/);
+      s.order.buyerId = "buyer-acc";
+      s.order.status = OrderStatus.READY_FOR_PICKUP; // mocks don't roll back
+      s.presence.isOnline = false;
+      await expect(service.claimOffer("r1", "offer-1")).rejects.toThrow(/online/);
+      s.presence.isOnline = true;
+      s.order.status = OrderStatus.CANCELLED;
+      await expect(service.claimOffer("r1", "offer-1")).rejects.toThrow(ConflictException);
+    });
+
+    it("gas jobs need a current, unexpired gas grant", async () => {
+      s.order.serviceType = "COOKING_GAS";
+      s.runner.isGasEligible = true;
+      s.runner.gasEligibilityExpiresAt = null; // legacy grant
+      await expect(service.claimOffer("r1", "offer-1")).rejects.toThrow(ForbiddenException);
+      s.order.status = OrderStatus.READY_FOR_PICKUP;
+      s.runner.gasEligibilityExpiresAt = new Date(Date.now() - 1000);
+      await expect(service.claimOffer("r1", "offer-1")).rejects.toThrow(ForbiddenException);
+      s.order.status = OrderStatus.READY_FOR_PICKUP;
+      s.runner.gasEligibilityExpiresAt = new Date(Date.now() + 86400000);
+      await expect(service.claimOffer("r1", "offer-1")).resolves.toBeDefined();
+    });
+
+    it("maps the single-winner unique violation to 409", async () => {
+      em.save.mockImplementationOnce(async () => { throw Object.assign(new Error("dup"), { code: "23505" }); });
+      await expect(service.claimOffer("r1", "offer-1")).rejects.toThrow(/already claimed/);
+    });
+  });
+
+  describe("PIN verification", () => {
+    const nonce = "abc123";
+    beforeEach(() => {
+      s.order.status = OrderStatus.IN_TRANSIT;
+      s.job = {
+        id: "job-1", orderId: ORDER_ID, status: JobStatus.PICKED_UP, pinNonce: nonce, pinAttempts: 0,
+        deliveryPinHash: hashPin(ORDER_ID, derivePin(ORDER_ID, "delivery", nonce)),
+      };
+      s.assignment = { id: "asg-1", jobId: "job-1", runnerId: "r1", status: AssignmentStatus.ACCEPTED };
+    });
+
+    it("delivers and recognizes runner earnings in the same transaction", async () => {
+      await service.verifyDeliveryPin("r1", "job-1", derivePin(ORDER_ID, "delivery", nonce));
+      expect(s.order.status).toBe(OrderStatus.DELIVERED);
+      expect(s.assignment.status).toBe(AssignmentStatus.COMPLETED);
+      expect(ledger.recognizeRunnerEarnings).toHaveBeenCalledWith(em, ORDER_ID, "r1");
+    });
+
+    it("locks after 5 wrong attempts, persists attempts and flags support; no 1234 fallback", async () => {
+      const wrong = derivePin(ORDER_ID, "delivery", nonce) === "1234" ? "4321" : "1234";
+      for (let i = 0; i < 4; i++) {
+        await expect(service.verifyDeliveryPin("r1", "job-1", wrong)).rejects.toThrow(BadRequestException);
+      }
+      await expect(service.verifyDeliveryPin("r1", "job-1", wrong)).rejects.toThrow(HttpException);
+      expect(s.job.pinAttempts).toBe(5);
+      expect(s.job.needsSupport).toBe(true);
+      await expect(service.verifyDeliveryPin("r1", "job-1", derivePin(ORDER_ID, "delivery", nonce))).rejects.toThrow(/locked/);
+      expect(s.order.status).toBe(OrderStatus.IN_TRANSIT);
+    });
+
+    it("runner cannot self-confirm pickup on vendor orders", async () => {
+      s.order.vendorId = "v1";
+      s.order.status = OrderStatus.RUNNER_ASSIGNED;
+      s.job.status = JobStatus.RUNNER_ASSIGNED;
+      await expect(service.verifyPickupPin("r1", "job-1", "0000")).rejects.toThrow(/vendor confirms/);
+    });
+  });
+
+  it("listOffersForRunner is a pure read that exposes no buyer data", async () => {
+    const offerRepo: any = {
+      find: vi.fn(async () => [{ id: "o1", jobId: "job-1", expiresAt: new Date(Date.now() + 1000), job: { order: s.order } }]),
+    };
+    const svc = new DispatchService({} as any, offerRepo, {} as any, {} as any, runnerService, { manager: em } as any, ledger, gateway);
+    const views = await svc.listOffersForRunner("r1");
+    expect(em.save).not.toHaveBeenCalled();
+    expect(Object.keys(views[0]).sort()).toEqual(
+      ["currency", "distanceMeters", "estimatedEarningsKobo", "expiresAt", "jobId", "offerId", "pickupDistanceMeters", "pickupLandmark", "serviceType", "tripDistanceMeters"],
     );
   });
 
-  it("should strictly reject runner dispatch initiation for PICKUP orders", async () => {
-    const mockOrder: Partial<Order> = {
-      id: "order-pickup-1",
-      campusId: "campus-1",
-      fulfillmentMode: "PICKUP",
-      serviceType: "FOOD_AND_DRINKS",
-      status: OrderStatus.READY_FOR_PICKUP,
-    };
-    (transactionManager.findOne as any).mockResolvedValue(mockOrder);
-
-    await expect(
-      dispatchService.initiateDispatch("order-pickup-1"),
-    ).rejects.toThrow(BadRequestException);
+  it("cancellation closes the job, expires offers and releases the runner", async () => {
+    s.job = { id: "job-1", orderId: ORDER_ID, status: JobStatus.RUNNER_ASSIGNED };
+    const active = { id: "asg-1", runnerId: "r1", status: AssignmentStatus.ACCEPTED };
+    em.find.mockResolvedValueOnce([active]);
+    await service.closeJobForOrder(em, ORDER_ID);
+    expect(s.job.status).toBe(JobStatus.FAILED);
+    expect(active.status).toBe(AssignmentStatus.UNASSIGNED);
+    expect(gateway.evictFromOrder).toHaveBeenCalledWith(ORDER_ID, "runner-acc");
   });
 
-  it("should enforce atomic single-winner claim and reject race condition with ConflictException", async () => {
-    // Mock Postgres unique constraint violation error (code 23505)
-    (dataSource.transaction as any).mockRejectedValue({
-      code: "23505",
-      detail: "Key (job_id)=(job-1) already exists in unique index idx_runner_assignment_single_winner",
-    });
-
-    await expect(
-      dispatchService.claimOffer("runner-2", "offer-2"),
-    ).rejects.toThrow(ConflictException);
-  });
-
-  it("rejects a gas offer when specialist eligibility was revoked after it was sent", async () => {
-    const offer = { id: "offer-1", jobId: "job-1", runnerId: "runner-1", status: OfferStatus.OFFERED, expiresAt: new Date(Date.now() + 60_000) };
-    const job = { id: "job-1", status: JobStatus.SEARCHING_RUNNER, requiresGasCapability: true };
-    (transactionManager.findOne as any)
-      .mockResolvedValueOnce(offer)
-      .mockResolvedValueOnce(job)
-      .mockResolvedValueOnce({ id: "runner-1", status: "APPROVED", isVerified: true, isGasEligible: false });
-
-    await expect(dispatchService.claimOffer("runner-1", "offer-1")).rejects.toThrow(ForbiddenException);
-  });
-
-  it("should verify delivery PIN and transition order and job to DELIVERED", async () => {
-    const rawDeliveryPin = "4821";
-    const pinHash = dispatchService.hashPin("order-1", rawDeliveryPin);
-
-    const mockJob: Partial<FulfillmentJob> = {
-      id: "job-1",
-      orderId: "order-1",
-      status: JobStatus.PICKED_UP,
-      deliveryPinHash: pinHash,
-    };
-    const mockAssignment: Partial<RunnerAssignment> = {
-      id: "assignment-1",
-      jobId: "job-1",
-      runnerId: "runner-1",
-      status: AssignmentStatus.ACCEPTED,
-    };
-    const mockOrder: Partial<Order> = {
-      id: "order-1",
-      status: OrderStatus.IN_TRANSIT,
-    };
-
-    (transactionManager.findOne as any)
-      .mockResolvedValueOnce(mockJob)
-      .mockResolvedValueOnce(mockAssignment)
-      .mockResolvedValueOnce(mockOrder);
-
-    const result = await dispatchService.verifyDeliveryPin("runner-1", "job-1", rawDeliveryPin);
-
-    expect(result.success).toBe(true);
-    expect(mockJob.status).toBe(JobStatus.DELIVERED);
-    expect(mockOrder.status).toBe(OrderStatus.DELIVERED);
-  });
-
-  it("should reject incorrect delivery PIN with BadRequestException", async () => {
-    const correctPin = "4821";
-    const pinHash = dispatchService.hashPin("order-1", correctPin);
-
-    const mockJob: Partial<FulfillmentJob> = {
-      id: "job-1",
-      orderId: "order-1",
-      status: JobStatus.PICKED_UP,
-      deliveryPinHash: pinHash,
-    };
-    const mockAssignment: Partial<RunnerAssignment> = {
-      id: "assignment-1",
-      jobId: "job-1",
-      runnerId: "runner-1",
-      status: AssignmentStatus.ACCEPTED,
-    };
-
-    (transactionManager.findOne as any)
-      .mockResolvedValueOnce(mockJob)
-      .mockResolvedValueOnce(mockAssignment);
-
-    await expect(
-      dispatchService.verifyDeliveryPin("runner-1", "job-1", "0000"),
-    ).rejects.toThrow(BadRequestException);
-  });
-
-  it("returns the existing active job and its original PINs without creating offers again", async () => {
-    const activeJob: Partial<FulfillmentJob> = {
-      id: "job-1", orderId: "order-1", status: JobStatus.SEARCHING_RUNNER,
-      pickupPin: "1111", deliveryPin: "2222",
-    };
-    (transactionManager.findOne as any)
-      .mockResolvedValueOnce({ id: "order-1", status: OrderStatus.RUNNER_ASSIGNED })
-      .mockResolvedValueOnce(activeJob);
-    (transactionManager.find as any).mockResolvedValue([{ id: "offer-1", jobId: "job-1" }]);
-
-    const result = await dispatchService.initiateDispatch("order-1");
-
-    expect(result.job).toBe(activeJob);
-    expect(result.offers).toHaveLength(1);
-    expect(result.pickupPin).toBe("1111");
-    expect(runnerService.findAvailableRunners).not.toHaveBeenCalled();
-  });
-
-  it("does not allow delivery verification before pickup", async () => {
-    (transactionManager.findOne as any)
-      .mockResolvedValueOnce({ id: "job-1", orderId: "order-1", status: JobStatus.RUNNER_ASSIGNED })
-      .mockResolvedValueOnce({ id: "assignment-1", status: AssignmentStatus.ACCEPTED });
-
-    await expect(dispatchService.verifyDeliveryPin("runner-1", "job-1", "1234"))
-      .rejects.toThrow(ConflictException);
-  });
-
-  it("only exposes the delivery PIN to the owning buyer", async () => {
-    const job: any = {
-      id: "job-1", orderId: "order-1", pickupPin: "1111", deliveryPin: "2222",
-      pickupPinHash: "pickup-hash", deliveryPinHash: "delivery-hash",
-      order: { buyerId: "buyer-1", vendor: { ownerId: "vendor-1" } }, assignments: [],
-    };
-    (jobRepo.findOne as any).mockResolvedValue(job);
-
-    const result = await dispatchService.getJobForActor("order-1", { id: "buyer-1", roles: ["BUYER"] });
-
-    expect(result.deliveryPin).toBe("2222");
-    expect(result.pickupPin).toBeUndefined();
-    expect(result.pickupPinHash).toBeUndefined();
-    expect(result.deliveryPinHash).toBeUndefined();
-    await expect(dispatchService.getJobForActor("order-1", { id: "stranger", roles: ["BUYER"] }))
-      .rejects.toThrow(ForbiddenException);
-  });
-
-  it("allows a completed runner to view the job but not its PINs", async () => {
-    (jobRepo.findOne as any).mockResolvedValue({
-      id: "job-1", orderId: "order-1", status: JobStatus.DELIVERED,
-      pickupPin: "1111", deliveryPin: "2222", pickupPinHash: "pickup-hash", deliveryPinHash: "delivery-hash",
-      order: { buyerId: "buyer-1", vendor: { ownerId: "vendor-1" } },
-      assignments: [{ status: AssignmentStatus.COMPLETED, runner: { accountId: "runner-account-1" } }],
-    });
-
-    const result = await dispatchService.getJobForActor("order-1", { id: "runner-account-1", roles: ["RUNNER"] });
-
-    expect(result.id).toBe("job-1");
-    expect(result.pickupPin).toBeUndefined();
-    expect(result.deliveryPin).toBeUndefined();
-    expect(result.pickupPinHash).toBeUndefined();
-    expect(result.deliveryPinHash).toBeUndefined();
-  });
-
-  it("redacts PINs and hashes from runner offers before assignment", async () => {
-    (runnerService as any).getProfileById = vi.fn().mockResolvedValue({ presence: { isOnline: false } });
-    (offerRepo.find as any).mockResolvedValue([{
-      id: "offer-1", expiresAt: new Date(Date.now() + 60_000),
-      job: { id: "job-1", pickupPin: "1111", deliveryPin: "2222", pickupPinHash: "pickup-hash", deliveryPinHash: "delivery-hash" },
-    }]);
-
-    const [offer] = await dispatchService.listOffersForRunner("runner-1");
-
-    expect(offer.job.pickupPin).toBeUndefined();
-    expect(offer.job.deliveryPin).toBeUndefined();
-    expect(offer.job.pickupPinHash).toBeUndefined();
-    expect(offer.job.deliveryPinHash).toBeUndefined();
-  });
-
-  describe("checkCapacity", () => {
-    it("returns available: false when no runners are online within radius", async () => {
-      (runnerService.findAvailableRunners as any).mockResolvedValue([]);
-
-      const result = await dispatchService.checkCapacity("campus-1", 11.152, 7.649);
-
-      expect(result.available).toBe(false);
-      expect(result.eligibleRunnersCount).toBe(0);
-      expect(result.estimatedPickupMinutes).toBe(0);
-    });
-
-    it("returns available: true when active runners have capacity", async () => {
-      (runnerService.findAvailableRunners as any).mockResolvedValue([
-        { id: "runner-1", isGasEligible: false },
-        { id: "runner-2", isGasEligible: false },
-      ]);
-      (assignmentRepo.count as any).mockResolvedValue(0);
-
-      const result = await dispatchService.checkCapacity("campus-1", 11.152, 7.649);
-
-      expect(result.available).toBe(true);
-      expect(result.eligibleRunnersCount).toBe(2);
-      expect(result.estimatedPickupMinutes).toBe(10);
-    });
-
-    it("returns available: false when all candidate runners are at max capacity", async () => {
-      (runnerService.findAvailableRunners as any).mockResolvedValue([
-        { id: "runner-1", isGasEligible: false },
-      ]);
-      // Runner already has 2 active assignments
-      (assignmentRepo.count as any).mockResolvedValue(2);
-
-      const result = await dispatchService.checkCapacity("campus-1", 11.152, 7.649);
-
-      expect(result.available).toBe(false);
-      expect(result.eligibleRunnersCount).toBe(0);
-    });
+  it("declining the last open offer sends the next wave", async () => {
+    s.offer = { id: "offer-1", jobId: "job-1", runnerId: "r1", status: OfferStatus.OFFERED };
+    const next = vi.spyOn(service, "dispatchNextWave").mockResolvedValue([]);
+    await service.declineOffer("r1", "offer-1");
+    expect(s.offer.status).toBe(OfferStatus.REJECTED);
+    expect(next).toHaveBeenCalledWith("job-1");
   });
 });

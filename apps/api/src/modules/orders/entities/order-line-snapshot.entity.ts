@@ -44,6 +44,16 @@ export class OrderLineSnapshot {
   })
   totalPriceKobo!: number;
 
+  /** True for buyer-declared errand items: the price is an estimate, not a vendor price. */
+  @Column({ name: "is_estimate", type: "boolean", default: false })
+  isEstimate!: boolean;
+
+  @Column({ name: "revised_unit_price_kobo", type: "bigint", nullable: true, transformer: { to: (v: number | null | undefined) => v, from: (v: string | number | null) => (v === null ? null : Number(v)) } })
+  revisedUnitPriceKobo?: number | null;
+
+  @Column({ name: "revised_quantity", type: "int", nullable: true })
+  revisedQuantity?: number | null;
+
   @Column({ name: "options_snapshot", type: "jsonb", default: () => "'[]'" })
   optionsSnapshot!: any;
 

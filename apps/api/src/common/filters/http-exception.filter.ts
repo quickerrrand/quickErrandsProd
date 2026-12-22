@@ -7,6 +7,7 @@ import {
   Logger,
 } from "@nestjs/common";
 import { Request, Response } from "express";
+import { QueryFailedError } from "typeorm";
 
 export interface ErrorResponseEnvelope {
   error: {
@@ -46,7 +47,13 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         details = body.details || body.errors || undefined;
       }
     } else {
-      this.logger.error("Unhandled exception caught:", exception);
+      if (exception instanceof QueryFailedError) {
+        // Never log query/parameters/driver detail: they carry user PII (emails, phones, addresses).
+        const pgCode = (exception.driverError as { code?: string } | undefined)?.code ?? "unknown";
+        this.logger.error(`Unhandled database error (pg code ${pgCode}): ${exception.message}`);
+      } else {
+        this.logger.error("Unhandled exception caught:", exception instanceof Error ? exception.stack : String(exception));
+      }
       if (process.env.NODE_ENV !== "production") {
         details = (exception as any)?.message || String(exception);
       }

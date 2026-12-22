@@ -1,71 +1,67 @@
 import { Injectable, Logger } from "@nestjs/common";
-import { InjectRepository } from "@nestjs/typeorm";
-import { Repository, DataSource, LessThan } from "typeorm";
+import { DataSource, LessThan } from "typeorm";
 import {
   InventoryReservation,
   ReservationStatus,
 } from "../../orders/entities/inventory-reservation.entity";
 import { CatalogItem } from "../../catalog/entities/catalog-item.entity";
+import { Order, OrderStatus } from "../../orders/entities/order.entity";
+import { assertTransition, PAYABLE_STATUSES, TERMINAL_STATUSES } from "../../orders/order-state";
 
 @Injectable()
 export class InventorySweeperService {
   private readonly logger = new Logger(InventorySweeperService.name);
 
-  constructor(
-    @InjectRepository(InventoryReservation)
-    private readonly reservationRepo: Repository<InventoryReservation>,
-    @InjectRepository(CatalogItem)
-    private readonly itemRepo: Repository<CatalogItem>,
-    private readonly dataSource: DataSource,
-  ) {}
+  constructor(private readonly dataSource: DataSource) {}
 
   /**
-   * Periodically sweeps active inventory leases that have passed their 15-minute lease hold.
-   * Atomically releases the reservation and restores catalog reservedStock.
+   * Releases stock held by orders whose payment window lapsed. Orders still waiting on the vendor
+   * (or already paid) keep their reservations; unpaid orders are moved to EXPIRED by SYSTEM.
+   * Locks the order before its reservations, the same order payment settlement uses.
    */
-  async sweepExpiredReservations(): Promise<number> {
-    const now = new Date();
-    const expiredReservations = await this.reservationRepo.find({
-      where: {
-        status: ReservationStatus.ACTIVE,
-        reservedUntil: LessThan(now),
-      },
-    });
+  async sweepExpiredReservations(batchSize = 100): Promise<number> {
+    const rows: Array<{ order_id: string }> = await this.dataSource.query(
+      `SELECT DISTINCT r.order_id FROM inventory_reservations r JOIN orders o ON o.id = r.order_id
+       WHERE r.status = $1 AND r.reserved_until < NOW() AND o.status::text = ANY($2)
+       LIMIT $3`,
+      [ReservationStatus.ACTIVE, [...PAYABLE_STATUSES, ...TERMINAL_STATUSES], batchSize],
+    );
+    const orderIds = rows.map((r) => r.order_id);
 
-    if (expiredReservations.length === 0) {
-      return 0;
-    }
+    let released = 0;
+    for (const orderId of orderIds) {
+      released += await this.dataSource.transaction(async (em) => {
+        const order = await em.findOne(Order, { where: { id: orderId }, lock: { mode: "pessimistic_write" } });
+        if (!order) return 0;
+        const payable = PAYABLE_STATUSES.includes(order.status);
+        if (!payable && !TERMINAL_STATUSES.includes(order.status)) return 0;
 
-    let releasedCount = 0;
-    for (const res of expiredReservations) {
-      await this.dataSource.transaction(async (em) => {
-        const lockedRes = await em.findOne(InventoryReservation, {
-          where: { id: res.id, status: ReservationStatus.ACTIVE },
+        const reservations = await em.find(InventoryReservation, {
+          where: { orderId, status: ReservationStatus.ACTIVE, reservedUntil: LessThan(new Date()) },
           lock: { mode: "pessimistic_write" },
         });
+        if (reservations.length === 0) return 0;
 
-        if (!lockedRes) return;
-
-        const item = await em.findOne(CatalogItem, {
-          where: { id: lockedRes.catalogItemId },
-          lock: { mode: "pessimistic_write" },
-        });
-
-        if (item) {
-          item.reservedStock = Math.max(0, (item.reservedStock || 0) - lockedRes.quantity);
-          await em.save(item);
+        if (payable) {
+          assertTransition("SYSTEM", order.status, OrderStatus.EXPIRED);
+          await em.update(Order, { id: orderId }, { status: OrderStatus.EXPIRED });
         }
-
-        lockedRes.status = ReservationStatus.RELEASED;
-        await em.save(lockedRes);
-        releasedCount++;
+        for (const res of reservations) {
+          const item = await em.findOne(CatalogItem, {
+            where: { id: res.catalogItemId },
+            lock: { mode: "pessimistic_write" },
+          });
+          if (item) {
+            item.reservedStock = Math.max(0, (item.reservedStock || 0) - res.quantity);
+            await em.save(CatalogItem, item);
+          }
+          await em.update(InventoryReservation, { id: res.id }, { status: ReservationStatus.RELEASED });
+        }
+        return reservations.length;
       });
     }
 
-    if (releasedCount > 0) {
-      this.logger.log(`Released ${releasedCount} expired inventory reservations`);
-    }
-
-    return releasedCount;
+    if (released > 0) this.logger.log(`Released ${released} expired inventory reservations`);
+    return released;
   }
 }

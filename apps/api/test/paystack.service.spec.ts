@@ -169,4 +169,32 @@ describe("PaystackService", () => {
       expect(service.verifyWebhookSignature("{}", "")).toBe(false);
     });
   });
+
+  describe("fail-closed configuration and refunds", () => {
+    const unconfigured = () => new PaystackService({ get: () => undefined } as unknown as ConfigService);
+
+    it("rejects every webhook when PAYSTACK_WEBHOOK_SECRET is missing (no secret-key fallback)", () => {
+      const rawBody = "{}";
+      const sig = crypto.createHmac("sha512", "sk_test_demo").update(rawBody).digest("hex");
+      expect(unconfigured().verifyWebhookSignature(rawBody, sig)).toBe(false);
+    });
+
+    it("refuses gateway calls without a secret key instead of using a demo key", async () => {
+      global.fetch = vi.fn();
+      await expect(unconfigured().verifyTransaction("QE-1")).rejects.toThrow(/not configured/);
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it("creates and fetches refunds", async () => {
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ status: true, data: { id: 42, status: "pending", amount: 5000, currency: "NGN", transaction: { reference: "QE-1" } } }),
+      });
+      const created = await service.createRefund("QE-1", 5000, "cancelled");
+      expect(created).toEqual({ id: "42", status: "pending", amountKobo: 5000, currency: "NGN", transactionReference: "QE-1" });
+      expect(JSON.parse((global.fetch as any).mock.calls[0][1].body)).toMatchObject({ transaction: "QE-1", amount: 5000 });
+      await service.fetchRefund("42");
+      expect((global.fetch as any).mock.calls[1][0]).toBe("https://api.paystack.co/refund/42");
+    });
+  });
 });

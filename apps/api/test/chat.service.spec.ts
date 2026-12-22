@@ -1,96 +1,80 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { ForbiddenException, NotFoundException } from "@nestjs/common";
-import { Repository } from "typeorm";
+import { BadRequestException, ConflictException, ForbiddenException } from "@nestjs/common";
 import { ChatService } from "../src/modules/chat/chat.service";
-import { ChatMessage } from "../src/modules/chat/entities/chat-message.entity";
-import { Order } from "../src/modules/orders/entities/order.entity";
-import { RunnerAssignment, AssignmentStatus } from "../src/modules/dispatch/entities/runner-assignment.entity";
+import { OrderStatus } from "../src/modules/orders/entities/order.entity";
+import { AssignmentStatus } from "../src/modules/dispatch/entities/runner-assignment.entity";
+
+const BUYER = "0b5c2f1e-1d2c-4f7a-9a52-7c1f0e2d3b4a";
 
 describe("ChatService (Order-Scoped Messaging)", () => {
   let chatService: ChatService;
-  let chatRepo: Partial<Repository<ChatMessage>>;
-  let orderRepo: Partial<Repository<Order>>;
-  let assignmentRepo: Partial<Repository<RunnerAssignment>>;
+  let chatRepo: any;
+  let orderRepo: any;
+  let assignmentRepo: any;
+  let storage: any;
+
+  const order = (overrides: any = {}) => ({
+    id: "order-1",
+    buyerId: BUYER,
+    status: OrderStatus.IN_TRANSIT,
+    updatedAt: new Date(),
+    vendor: { id: "vendor-1", ownerId: "vendor-owner" },
+    ...overrides,
+  });
 
   beforeEach(() => {
     chatRepo = {
-      findOne: vi.fn(),
-      find: vi.fn(),
-      save: vi.fn(),
-      create: vi.fn(),
+      findOne: vi.fn().mockResolvedValue(null),
+      find: vi.fn().mockResolvedValue([]),
+      save: vi.fn(async (m: any) => ({ id: "msg-1", createdAt: new Date(), ...m })),
+      create: vi.fn((dto: any) => dto),
+      manager: { find: vi.fn().mockResolvedValue([{ accountId: "vendor-staff" }]) },
     };
-    orderRepo = {
-      findOne: vi.fn(),
-    };
-    assignmentRepo = {
-      findOne: vi.fn(),
-    };
-
-    chatService = new ChatService(
-      chatRepo as Repository<ChatMessage>,
-      orderRepo as Repository<Order>,
-      assignmentRepo as Repository<RunnerAssignment>,
-    );
+    orderRepo = { findOne: vi.fn().mockResolvedValue(order()) };
+    assignmentRepo = { findOne: vi.fn().mockResolvedValue(null) };
+    storage = { getPresignedDownloadUrl: vi.fn().mockResolvedValue("https://signed.example/get") };
+    chatService = new ChatService(chatRepo, orderRepo, assignmentRepo, storage);
   });
 
-  it("should allow buyer to send message on their order", async () => {
-    const mockOrder: Partial<Order> = {
-      id: "order-1",
-      buyerId: "buyer-uuid",
-      vendor: { ownerId: "vendor-uuid" } as any,
-    };
-    (orderRepo.findOne as any).mockResolvedValue(mockOrder);
-    (chatRepo.create as any).mockImplementation((dto: any) => ({ ...dto, id: "msg-1" }));
-    (chatRepo.save as any).mockImplementation(async (m: any) => m);
-
-    const result = await chatService.sendMessage(
-      "buyer-uuid",
-      "order-1",
-      "Please knock twice upon arrival",
-    );
-
-    expect(result).toHaveProperty("id", "msg-1");
-    expect(result.messageText).toBe("Please knock twice upon arrival");
+  it("lets the buyer send and returns an explicit view (no account fields)", async () => {
+    const result = await chatService.sendMessage(BUYER, "order-1", "  Please knock twice  ");
+    expect(result).toMatchObject({ id: "msg-1", senderRole: "buyer", messageText: "Please knock twice" });
+    expect(Object.keys(result.sender)).toEqual(["id", "fullName"]);
   });
 
-  it("should reject unauthorized outsider from messaging on order with ForbiddenException", async () => {
-    const mockOrder: Partial<Order> = {
-      id: "order-1",
-      buyerId: "buyer-uuid",
-      vendor: { ownerId: "vendor-uuid" } as any,
-    };
-    (orderRepo.findOne as any).mockResolvedValue(mockOrder);
-    (assignmentRepo.findOne as any).mockResolvedValue(null);
-
-    await expect(
-      chatService.sendMessage("intruder-uuid", "order-1", "Hacked"),
-    ).rejects.toThrow(ForbiddenException);
+  it("lets vendor staff members participate", async () => {
+    await expect(chatService.sendMessage("vendor-staff", "order-1", "Packing now")).resolves.toMatchObject({ senderRole: "vendor" });
   });
 
-  it("should allow assigned runner to send and view messages on order", async () => {
-    const mockOrder: Partial<Order> = {
-      id: "order-1",
-      buyerId: "buyer-uuid",
-      vendor: { ownerId: "vendor-uuid" } as any,
-    };
-    const mockAssignment = {
-      id: "assignment-1",
-      status: AssignmentStatus.ACCEPTED,
-      runner: { accountId: "runner-uuid" },
-    };
-    (orderRepo.findOne as any).mockResolvedValue(mockOrder);
-    (assignmentRepo.findOne as any).mockResolvedValue(mockAssignment);
-    (chatRepo.create as any).mockImplementation((dto: any) => ({ ...dto, id: "msg-runner-1" }));
-    (chatRepo.save as any).mockImplementation(async (m: any) => m);
-    (chatRepo.find as any).mockResolvedValue([
-      { id: "msg-runner-1", messageText: "I am at the hostel gate", senderId: "runner-uuid" },
+  it("rejects outsiders", async () => {
+    await expect(chatService.sendMessage("intruder", "order-1", "Hacked")).rejects.toThrow(ForbiddenException);
+  });
+
+  it("lets the assigned runner send and read", async () => {
+    assignmentRepo.findOne.mockResolvedValue({ status: AssignmentStatus.ACCEPTED, runner: { accountId: "runner-uuid" } });
+    chatRepo.find.mockResolvedValue([
+      { id: "m1", orderId: "order-1", senderId: "runner-uuid", messageText: "At the gate", isRead: false, createdAt: new Date(), sender: { fullName: "Sule" } },
     ]);
-
-    const sent = await chatService.sendMessage("runner-uuid", "order-1", "I am at the hostel gate");
-    expect(sent).toHaveProperty("id", "msg-runner-1");
-
+    const sent = await chatService.sendMessage("runner-uuid", "order-1", "At the gate");
+    expect(sent.senderRole).toBe("runner");
     const messages = await chatService.getMessages("runner-uuid", "order-1");
-    expect(messages).toHaveLength(1);
-    expect(messages[0].messageText).toBe("I am at the hostel gate");
+    expect(messages).toEqual([expect.objectContaining({ messageText: "At the gate", senderRole: "runner", sender: { id: "runner-uuid", fullName: "Sule" } })]);
+  });
+
+  it("accepts only the sender's own CHAT_ATTACHMENT upload keys and signs them on read", async () => {
+    await expect(chatService.sendMessage(BUYER, "order-1", "pic", "https://evil.example/a.jpg")).rejects.toThrow(BadRequestException);
+    const key = `CHAT_ATTACHMENT/${BUYER}/0b5c2f1e-1d2c-4f7a-9a52-7c1f0e2d3b4a.jpg`;
+    const sent = await chatService.sendMessage(BUYER, "order-1", "pic", key);
+    expect(sent.attachmentKey).toBe(key);
+    expect(sent.attachmentUrl).toBe("https://signed.example/get");
+  });
+
+  it("becomes read-only 24h after the order is final", async () => {
+    orderRepo.findOne.mockResolvedValue(order({ status: OrderStatus.DELIVERED, updatedAt: new Date(Date.now() - 25 * 3600_000) }));
+    await expect(chatService.sendMessage(BUYER, "order-1", "late")).rejects.toThrow(ConflictException);
+    await expect(chatService.getMessages(BUYER, "order-1")).resolves.toEqual([]);
+
+    orderRepo.findOne.mockResolvedValue(order({ status: OrderStatus.DELIVERED, updatedAt: new Date(Date.now() - 3600_000) }));
+    await expect(chatService.sendMessage(BUYER, "order-1", "thanks")).resolves.toBeDefined();
   });
 });

@@ -1,22 +1,20 @@
 import "reflect-metadata";
 import { NestFactory } from "@nestjs/core";
-import { Logger } from "@nestjs/common";
+import { Logger, Module } from "@nestjs/common";
 import { AppModule } from "./app.module";
+import { WorkerModule } from "./modules/workers/worker.module";
+import { WorkerSchedulerService } from "./modules/workers/services/worker-scheduler.service";
+
+/** Imports WorkerModule explicitly so the worker does not depend on AppModule including it. */
+@Module({ imports: [AppModule, WorkerModule] })
+class WorkerRootModule {}
 
 async function bootstrapWorker() {
   const logger = new Logger("WorkerProcess");
-  logger.log("Starting QuickErrand Durable Background Worker...");
-
-  const app = await NestFactory.createApplicationContext(AppModule);
+  const app = await NestFactory.createApplicationContext(WorkerRootModule);
   app.enableShutdownHooks();
-
-  logger.log("QuickErrand Background Worker initialized and listening for BullMQ jobs.");
-
-  process.on("SIGTERM", async () => {
-    logger.log("Received SIGTERM, closing worker context cleanly...");
-    await app.close();
-    process.exit(0);
-  });
+  app.get(WorkerSchedulerService).start();
+  logger.log("QuickErrand worker started: outbox, dispatch-offer and inventory sweepers scheduled.");
 }
 
 bootstrapWorker().catch((err) => {

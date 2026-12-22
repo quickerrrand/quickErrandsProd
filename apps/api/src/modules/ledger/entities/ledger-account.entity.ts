@@ -13,6 +13,15 @@ export enum LedgerAccountType {
   RUNNER_PAYABLE = "RUNNER_PAYABLE",
   PLATFORM_REVENUE = "PLATFORM_REVENUE",
   BUYER_ESCROW = "BUYER_ESCROW",
+  /** Runner share captured before a runner is assigned; moved to RUNNER_PAYABLE on delivery. */
+  RUNNER_CLEARING = "RUNNER_CLEARING",
+  /** Custom-errand / package purchase money held for the goods bought on the buyer's behalf. */
+  ERRAND_PURCHASE_CLEARING = "ERRAND_PURCHASE_CLEARING",
+  /** Captured money owed back to buyers (duplicate, late or mismatched captures). */
+  REFUND_PAYABLE = "REFUND_PAYABLE",
+  TAX_PAYABLE = "TAX_PAYABLE",
+  /** Suspense for capture totals that do not match the order's fee breakdown; Finance Ops must reconcile. */
+  UNRECONCILED_DIFFERENCE = "UNRECONCILED_DIFFERENCE",
 }
 
 @Entity("ledger_accounts")
@@ -34,6 +43,7 @@ export class LedgerAccount {
   @Column({ type: "varchar", length: 3, default: "NGN" })
   currency!: string;
 
+  /** Deprecated cache, never written: balances are computed from postings (LedgerService.getAccountBalance). */
   @Column({
     name: "balance_kobo",
     type: "bigint",

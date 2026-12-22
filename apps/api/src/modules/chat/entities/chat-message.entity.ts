@@ -23,8 +23,13 @@ export class ChatMessage {
   @Column({ name: "message_text", type: "text" })
   messageText!: string;
 
+  // Legacy free-form URL column; no longer written.
   @Column({ name: "attachment_url", type: "text", nullable: true })
   attachmentUrl?: string;
+
+  /** Private storage key from the CHAT_ATTACHMENT presign flow, owned by the sender. */
+  @Column({ name: "attachment_key", type: "text", nullable: true })
+  attachmentKey?: string | null;
 
   @Column({ name: "is_read", type: "boolean", default: false })
   isRead!: boolean;

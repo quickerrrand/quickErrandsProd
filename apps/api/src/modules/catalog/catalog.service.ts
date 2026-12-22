@@ -33,13 +33,7 @@ export class CatalogService {
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(vendorIdOrSlug);
     if (isUuid) return vendorIdOrSlug;
 
-    let normalizedSlug = vendorIdOrSlug;
-    if (vendorIdOrSlug === "mamat-kitchen" || vendorIdOrSlug === "mamat") normalizedSlug = "mama-iya-delicacies";
-    if (vendorIdOrSlug === "samaru-provisions" || vendorIdOrSlug === "samaru") normalizedSlug = "samaru-fresh-mart";
-
-    const vendor = await this.vendorRepo.findOne({
-      where: [{ slug: vendorIdOrSlug }, { slug: normalizedSlug }],
-    });
+    const vendor = await this.vendorRepo.findOne({ where: { slug: vendorIdOrSlug } });
     if (!vendor) {
       throw new NotFoundException(`Vendor with slug or id ${vendorIdOrSlug} not found`);
     }

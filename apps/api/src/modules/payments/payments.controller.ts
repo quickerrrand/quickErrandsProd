@@ -9,6 +9,7 @@ import {
   UseGuards,
   HttpCode,
   HttpStatus,
+  ParseUUIDPipe,
 } from "@nestjs/common";
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from "@nestjs/swagger";
 import { PaymentsService } from "./payments.service";
@@ -28,7 +29,7 @@ import { Public } from "../../common/decorators/public.decorator";
 export class PaymentsController {
   constructor(private readonly paymentsService: PaymentsService) {}
 
-  @Post("initialize/:orderId")
+  @Post(["orders/:orderId/initialize", "initialize/:orderId"])
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: "Initialize live Paystack transaction for an order" })
   @ApiResponse({
@@ -38,32 +39,24 @@ export class PaymentsController {
   })
   async initializePayment(
     @CurrentUser("id") buyerId: string,
-    @Param("orderId") orderId: string,
+    @Param("orderId", new ParseUUIDPipe()) orderId: string,
     @Body() dto: InitializePaymentDto,
   ): Promise<PaymentInitializationResponseDto> {
     return this.paymentsService.initializeOrderPayment(buyerId, orderId, dto);
   }
 
   @Get("verify/:reference")
-  @Public()
-  @ApiOperation({ summary: "Verify transaction by reference and settle order" })
+  @ApiOperation({ summary: "Verify the caller's own transaction by reference and settle the order" })
   @ApiResponse({
     status: 200,
-    description: "Transaction verified and order settled",
+    description: "Authoritative payment status for this reference",
     type: PaymentVerificationResponseDto,
   })
   async verifyPayment(
+    @CurrentUser("id") buyerId: string,
     @Param("reference") reference: string,
   ): Promise<PaymentVerificationResponseDto> {
-    const result = await this.paymentsService.settleOrderPayment(reference);
-    return {
-      orderId: result.order.id,
-      status: result.paymentIntent.status,
-      reference,
-      amountKobo: result.order.totalKobo,
-      currency: "NGN",
-      alreadySettled: result.alreadySettled,
-    };
+    return this.paymentsService.verifyForBuyer(buyerId, reference);
   }
 
   @Post("webhook")
@@ -75,6 +68,7 @@ export class PaymentsController {
     @Headers("x-paystack-signature") signature: string,
     @Body() body: any,
   ): Promise<{ received: boolean }> {
+    // The signature covers the exact bytes Paystack sent (main.ts enables rawBody).
     const rawBody = req.rawBody || JSON.stringify(body);
     return this.paymentsService.handleWebhook(rawBody, signature, body);
   }

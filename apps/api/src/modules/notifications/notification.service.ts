@@ -1,11 +1,11 @@
-import { Injectable, Logger, NotFoundException } from "@nestjs/common";
+import { BadRequestException, Injectable, Logger, NotFoundException } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { IsNull, Repository } from "typeorm";
+import { EntityManager, IsNull, Repository } from "typeorm";
 import { PushSubscription } from "./entities/push-subscription.entity";
 import { Notification } from "./entities/notification.entity";
 import { Account } from "../auth/entities/account.entity";
 import { OutboxMessage } from "../../common/outbox/entities/outbox-message.entity";
-import { WebPushService, PushNotificationPayload } from "./services/web-push.service";
+import { WebPushService, PushNotificationPayload, isAllowedPushEndpoint } from "./services/web-push.service";
 import { SmsService } from "./services/sms.service";
 import { TrackingGateway } from "../dispatch/tracking.gateway";
 import { SubscribePushDto } from "./dto/notification.dto";
@@ -15,12 +15,44 @@ export interface RunnerOfferAlertData {
   jobId: string;
   orderNumber: string;
   serviceType: string;
+  /** Landmark only; precise addresses are revealed after acceptance. */
   pickupAddress: string;
   dropoffAddress: string;
   estimatedEarningsKobo: number;
   expiresAt: string;
 }
 
+export const NOTIFICATION_OUTBOX_PREFIX = "notification.";
+
+type NotificationKind = "runner_offer" | "handover_pin" | "order_status";
+
+export interface NotificationView {
+  id: string;
+  type: string;
+  title: string;
+  body: string;
+  data: Record<string, unknown> | null;
+  readAt: Date | null;
+  createdAt: Date;
+}
+
+function toView(n: Notification): NotificationView {
+  return {
+    id: n.id,
+    type: n.type,
+    title: n.title,
+    body: n.body,
+    data: n.data ?? null,
+    readAt: n.readAt ?? null,
+    createdAt: n.createdAt,
+  };
+}
+
+/**
+ * Notification intents are written as PENDING outbox rows (type `notification.<kind>`) inside the
+ * caller's transaction when an EntityManager is passed; the outbox processor then calls
+ * deliverOutboxMessage. Without a domain transaction the message is delivered directly.
+ */
 @Injectable()
 export class NotificationService {
   private readonly logger = new Logger(NotificationService.name);
@@ -39,58 +71,48 @@ export class NotificationService {
     private readonly trackingGateway: TrackingGateway,
   ) {}
 
-  /**
-   * Registers or updates a client Web Push subscription
-   */
-  async saveSubscription(userId: string, dto: SubscribePushDto): Promise<PushSubscription> {
-    let sub = await this.pushRepo.findOne({
-      where: { userId, endpoint: dto.endpoint },
-    });
+  // ---------------------------------------------------------------- subscriptions
 
-    if (!sub) {
-      sub = this.pushRepo.create({
+  /** Registers a browser subscription. An endpoint has one owner: a new login on the device takes it over. */
+  async saveSubscription(userId: string, dto: SubscribePushDto): Promise<void> {
+    if (!isAllowedPushEndpoint(dto.endpoint)) {
+      throw new BadRequestException("Unsupported push service endpoint");
+    }
+    await this.pushRepo.upsert(
+      {
         userId,
         endpoint: dto.endpoint,
         p256dhKey: dto.p256dhKey,
         authSecret: dto.authSecret,
         platform: dto.platform || "web",
         isActive: true,
-      });
-    } else {
-      sub.p256dhKey = dto.p256dhKey;
-      sub.authSecret = dto.authSecret;
-      sub.isActive = true;
-    }
-
-    const saved = await this.pushRepo.save(sub);
-    this.logger.log(`Registered Web Push subscription for user ${userId}`);
-    return saved;
+      },
+      { conflictPaths: ["endpoint"] },
+    );
   }
 
-  /**
-   * Deactivates a client Web Push subscription
-   */
   async deactivateSubscription(userId: string, endpoint: string): Promise<void> {
     await this.pushRepo.update({ userId, endpoint }, { isActive: false });
-    this.logger.log(`Deactivated Web Push subscription for user ${userId}`);
   }
 
-  async listForUser(userId: string, limit = 30): Promise<{ data: Notification[]; unreadCount: number }> {
+  // ---------------------------------------------------------------- in-app inbox
+
+  async listForUser(userId: string, limit = 30): Promise<{ data: NotificationView[]; unreadCount: number }> {
     const [data, unreadCount] = await Promise.all([
       this.notificationRepo.find({ where: { userId }, order: { createdAt: "DESC" }, take: limit }),
       this.notificationRepo.count({ where: { userId, readAt: IsNull() } }),
     ]);
-    return { data, unreadCount };
+    return { data: data.map(toView), unreadCount };
   }
 
-  async markRead(userId: string, notificationId: string): Promise<Notification> {
+  async markRead(userId: string, notificationId: string): Promise<NotificationView> {
     const notification = await this.notificationRepo.findOne({ where: { id: notificationId, userId } });
     if (!notification) throw new NotFoundException("Notification not found");
     if (!notification.readAt) {
       notification.readAt = new Date();
       await this.notificationRepo.save(notification);
     }
-    return notification;
+    return toView(notification);
   }
 
   async markAllRead(userId: string): Promise<void> {
@@ -105,82 +127,118 @@ export class NotificationService {
   async createInAppNotification(
     userId: string,
     payload: Pick<Notification, "type" | "title" | "body"> & { data?: Record<string, unknown> },
+    em?: EntityManager,
   ): Promise<Notification> {
-    return this.notificationRepo.save(this.notificationRepo.create({ userId, ...payload }));
+    const manager = em ?? this.notificationRepo.manager;
+    return manager.save(Notification, manager.create(Notification, { userId, ...payload }));
   }
 
-  /**
-   * Dispatches a high-priority runner alert when a new dispatch offer arrives.
-   * Delivers via WebSocket room and Web Push (sound, vibration, 45s timer).
-   */
-  async sendRunnerOfferAlert(runnerId: string, offer: RunnerOfferAlertData): Promise<void> {
+  // ---------------------------------------------------------------- intents
+
+  /** High-priority runner alert for a new dispatch offer (socket + push). */
+  async sendRunnerOfferAlert(runnerId: string, offer: RunnerOfferAlertData, em?: EntityManager): Promise<void> {
+    await this.dispatch("runner_offer", runnerId, { runnerId, offer }, em);
+  }
+
+  /** Handover PIN to the buyer by SMS (and socket); push only says a PIN is ready, never the PIN itself. */
+  async sendHandoverPinAlert(
+    buyerId: string,
+    orderNumber: string,
+    pin: string,
+    type: "PICKUP" | "DELIVERY",
+    em?: EntityManager,
+  ): Promise<void> {
+    await this.dispatch("handover_pin", buyerId, { buyerId, orderNumber, pin, type }, em);
+  }
+
+  /** Order status update: the in-app row is written with the caller's change; socket + push follow. */
+  async sendOrderStatusAlert(
+    userId: string,
+    orderNumber: string,
+    title: string,
+    body: string,
+    data?: Record<string, unknown>,
+    em?: EntityManager,
+  ): Promise<void> {
+    await this.createInAppNotification(userId, { type: "ORDER_STATUS", title, body, data: { orderNumber, ...data } }, em);
+    await this.dispatch("order_status", userId, { userId, orderNumber, title, body, data: data ?? {} }, em);
+  }
+
+  /** Performs the actual delivery for a `notification.*` outbox message. Throws to let the processor retry. */
+  async deliverOutboxMessage(type: string, payload: Record<string, unknown>): Promise<void> {
+    const kind = type.startsWith(NOTIFICATION_OUTBOX_PREFIX) ? type.slice(NOTIFICATION_OUTBOX_PREFIX.length) : type;
+    switch (kind as NotificationKind) {
+      case "runner_offer":
+        return this.deliverRunnerOffer(payload.runnerId as string, payload.offer as RunnerOfferAlertData);
+      case "handover_pin":
+        return this.deliverHandoverPin(
+          payload.buyerId as string,
+          payload.orderNumber as string,
+          payload.pin as string,
+          payload.type as "PICKUP" | "DELIVERY",
+        );
+      case "order_status":
+        return this.deliverOrderStatus(
+          payload.userId as string,
+          payload.orderNumber as string,
+          payload.title as string,
+          payload.body as string,
+          (payload.data as Record<string, unknown>) ?? {},
+        );
+      default:
+        throw new Error(`Unknown notification outbox type: ${type}`);
+    }
+  }
+
+  private async dispatch(
+    kind: NotificationKind,
+    recipientId: string,
+    payload: Record<string, unknown>,
+    em?: EntityManager,
+  ): Promise<void> {
+    if (!em) {
+      await this.deliverOutboxMessage(`${NOTIFICATION_OUTBOX_PREFIX}${kind}`, payload);
+      return;
+    }
+    await em.save(
+      OutboxMessage,
+      em.create(OutboxMessage, {
+        eventType: `${NOTIFICATION_OUTBOX_PREFIX}${kind}`,
+        aggregateType: "ACCOUNT",
+        aggregateId: recipientId,
+        payload,
+        status: "PENDING",
+      }),
+    );
+  }
+
+  // ---------------------------------------------------------------- delivery
+
+  private async deliverRunnerOffer(runnerId: string, offer: RunnerOfferAlertData): Promise<void> {
     const earningsNaira = (offer.estimatedEarningsKobo / 100).toLocaleString("en-NG", {
       style: "currency",
       currency: "NGN",
       maximumFractionDigits: 0,
     });
-
-    const title = `🚨 New Delivery Offer: ${earningsNaira}`;
+    const title = `New Delivery Offer: ${earningsNaira}`;
     const body = `${offer.serviceType} near ${offer.pickupAddress}. Accept within 45s.`;
 
-    // 1. Broadcast immediate WebSocket alert
-    this.trackingGateway.broadcastRunnerOffer(runnerId, {
-      ...offer,
-      title,
-      body,
-    });
-
-    // 2. Transmit Web Push to active device subscriptions
-    const subscriptions = await this.pushRepo.find({
-      where: { userId: runnerId, isActive: true },
-    });
-
-    const pushPayload: PushNotificationPayload = {
+    this.trackingGateway.broadcastRunnerOffer(runnerId, { ...offer, title, body });
+    await this.pushToUser(runnerId, {
       title,
       body,
       tag: `runner-offer-${offer.offerId}`,
       sound: "/sounds/runner-alert.mp3",
       vibrate: [300, 100, 300, 100, 300],
-      data: {
-        type: "RUNNER_OFFER",
-        offerId: offer.offerId,
-        jobId: offer.jobId,
-        expiresAt: offer.expiresAt,
-      },
+      data: { type: "RUNNER_OFFER", offerId: offer.offerId, jobId: offer.jobId, expiresAt: offer.expiresAt },
       actions: [
         { action: "accept", title: "Accept" },
         { action: "decline", title: "Decline" },
       ],
-    };
-
-    for (const sub of subscriptions) {
-      const res = await this.webPushService.sendNotification(sub, pushPayload);
-      if (res.expired) {
-        sub.isActive = false;
-        await this.pushRepo.save(sub);
-      }
-    }
-
-    // 3. Atomically record outbox event
-    try {
-      const outboxMsg = this.outboxRepo.create({
-        eventType: "NOTIFICATION_RUNNER_OFFER",
-        aggregateType: "DISPATCH_OFFER",
-        aggregateId: offer.offerId,
-        payload: { runnerId, ...offer },
-        status: "PROCESSED",
-        processedAt: new Date(),
-      });
-      await this.outboxRepo.save(outboxMsg);
-    } catch (err: any) {
-      this.logger.warn(`Could not save outbox message for runner offer alert: ${err.message}`);
-    }
+    });
   }
 
-  /**
-   * Sends secure 4-digit Handover PIN to student via SMS and Push Notification.
-   */
-  async sendHandoverPinAlert(
+  private async deliverHandoverPin(
     buyerId: string,
     orderNumber: string,
     pin: string,
@@ -189,82 +247,41 @@ export class NotificationService {
     const buyer = await this.accountRepo.findOne({ where: { id: buyerId } });
     if (!buyer) return;
 
-    const title = `QuickErrand ${type} Handover PIN`;
-    const message = `Your QuickErrand ${type} PIN for order #${orderNumber} is: ${pin}. Give this 4-digit code to your runner upon arrival. Never share beforehand.`;
+    const message = `Your QuickErrand ${type} PIN for order #${orderNumber} is: ${pin}. Give this code to your runner on arrival. Never share it beforehand.`;
+    this.trackingGateway.broadcastUserNotification(buyerId, { type: `PIN_${type}`, orderNumber, pin, message });
 
-    // 1. In-App Notification via WebSocket
-    this.trackingGateway.broadcastUserNotification(buyerId, {
-      type: `PIN_${type}`,
-      orderNumber,
-      pin,
-      message,
-    });
-
-    // 2. Transactional SMS
     if (buyer.phone) {
-      await this.smsService.sendSms(buyer.phone, message);
+      const res = await this.smsService.sendSms(buyer.phone, message);
+      if (!res.success) throw new Error("Handover PIN SMS was not accepted by the provider");
     }
 
-    // 3. Web Push Notification
-    const subscriptions = await this.pushRepo.find({
-      where: { userId: buyerId, isActive: true },
-    });
-
-    const pushPayload: PushNotificationPayload = {
-      title,
-      body: `Your 4-digit ${type.toLowerCase()} PIN is ${pin}`,
+    await this.pushToUser(buyerId, {
+      title: `QuickErrand ${type.toLowerCase()} PIN ready`,
+      body: `Open QuickErrand to see your handover PIN for order #${orderNumber}.`,
       tag: `pin-${type}-${orderNumber}`,
-      data: { type: `PIN_${type}`, orderNumber, pin },
-    };
-
-    for (const sub of subscriptions) {
-      const res = await this.webPushService.sendNotification(sub, pushPayload);
-      if (res.expired) {
-        sub.isActive = false;
-        await this.pushRepo.save(sub);
-      }
-    }
+      data: { type: `PIN_${type}`, orderNumber },
+    });
   }
 
-  /**
-   * Sends general order status update notifications.
-   */
-  async sendOrderStatusAlert(
+  private async deliverOrderStatus(
     userId: string,
     orderNumber: string,
     title: string,
     body: string,
-    data?: Record<string, any>,
+    data: Record<string, unknown>,
   ): Promise<void> {
-    await this.createInAppNotification(userId, {
-      type: "ORDER_STATUS",
-      title,
-      body,
-      data: { orderNumber, ...data },
-    });
-    this.trackingGateway.broadcastUserNotification(userId, {
-      title,
-      body,
-      orderNumber,
-      ...data,
-    });
+    this.trackingGateway.broadcastUserNotification(userId, { title, body, orderNumber, ...data });
+    await this.pushToUser(userId, { title, body, tag: `order-${orderNumber}`, data: { orderNumber, ...data } });
+  }
 
-    const subscriptions = await this.pushRepo.find({
-      where: { userId, isActive: true },
-    });
-
-    const pushPayload: PushNotificationPayload = {
-      title,
-      body,
-      tag: `order-${orderNumber}`,
-      data: { orderNumber, ...data },
-    };
-
+  private async pushToUser(userId: string, payload: PushNotificationPayload): Promise<void> {
+    const subscriptions = await this.pushRepo.find({ where: { userId, isActive: true } });
     for (const sub of subscriptions) {
-      const res = await this.webPushService.sendNotification(sub, pushPayload);
+      const res = await this.webPushService.sendNotification(sub, payload);
       if (res.expired) {
-        sub.isActive = false;
-        await this.pushRepo.save(sub);
+        await this.pushRepo.update({ id: sub.id }, { isActive: false });
+      } else if (!res.success) {
+        this.logger.warn(`Push delivery failed for subscription ${sub.id}`);
       }
     }
   }

@@ -6,19 +6,28 @@ import {
   ForbiddenException,
   Logger,
   Optional,
+  HttpException,
+  HttpStatus,
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { Repository, DataSource, EntityManager } from "typeorm";
-import { createHash } from "node:crypto";
+import { Repository, DataSource, EntityManager, In, MoreThan } from "typeorm";
 import { FulfillmentJob, JobStatus } from "./entities/fulfillment-job.entity";
 import { DispatchOffer, OfferStatus } from "./entities/dispatch-offer.entity";
 import { RunnerAssignment, AssignmentStatus } from "./entities/runner-assignment.entity";
 import { Order, OrderStatus } from "../orders/entities/order.entity";
+import { OrderLineSnapshot } from "../orders/entities/order-line-snapshot.entity";
 import { Vendor } from "../vendors/entities/vendor.entity";
-import { RunnerService } from "../runners/runner.service";
-import { RunnerProfile, RunnerStatus } from "../runners/entities/runner-profile.entity";
+import { Account } from "../auth/entities/account.entity";
+import { RunnerService, maxActiveAssignments } from "../runners/runner.service";
+import { RunnerProfile, RunnerStatus, isRunnerEligibleFor } from "../runners/entities/runner-profile.entity";
+import { RunnerPresence } from "../runners/entities/runner-presence.entity";
 import { TrackingGateway } from "./tracking.gateway";
 import { AccountRoleType } from "../auth/entities/account-role.entity";
+import { LedgerService } from "../ledger/ledger.service";
+import { applyTransition } from "../orders/order-state";
+import { runnerEarningsKobo } from "../orders/pricing.service";
+import { resolveVendorMember } from "../vendors/vendor.service";
+import { MAX_PIN_ATTEMPTS, derivePin, hashPin, newPinNonce, pinMatches, PinPurpose } from "./handover-pin";
 
 export interface RunnerCapacityResult {
   available: boolean;
@@ -26,8 +35,76 @@ export interface RunnerCapacityResult {
   estimatedPickupMinutes: number;
 }
 
+/** What a runner sees before accepting: no buyer identity, phone or dropoff address. */
+export interface OfferView {
+  offerId: string;
+  jobId: string;
+  serviceType: string;
+  pickupLandmark: string;
+  /** Runner -> pickup distance when the runner's location is known, else pickup -> dropoff. */
+  distanceMeters: number;
+  pickupDistanceMeters: number | null;
+  tripDistanceMeters: number;
+  estimatedEarningsKobo: number;
+  currency: "NGN";
+  expiresAt: Date;
+}
+
+export interface RunnerJobView {
+  assignmentId: string;
+  jobId: string;
+  orderId: string;
+  orderNumber: string;
+  jobStatus: JobStatus;
+  orderStatus: OrderStatus;
+  serviceType: string;
+  pickup: { address: string; latitude: number; longitude: number; vendorName?: string; vendorPhone?: string };
+  dropoff: { address: string; latitude: number; longitude: number };
+  buyer: { firstName: string; phone?: string };
+  items: Array<{ name: string; quantity: number }>;
+  /** Accepted assignments only: buyer handover notes and the package recipient. */
+  notes?: string | null;
+  recipient?: { name: string; phone: string | null } | null;
+  /** Vendor orders: show this to the vendor at pickup; the vendor enters it to release the order. */
+  pickupPin?: string;
+  estimatedEarningsKobo: number;
+  currency: "NGN";
+}
+
+export interface AssignedRunnerView {
+  id: string;
+  name: string;
+  vehicle?: string;
+  phone?: string;
+  status?: string;
+  jobStatus?: string;
+}
+
+const WAVE_SIZE = 3;
+const RADIUS_METERS = 5000;
+const offerTtlMs = () => {
+  const s = Number(process.env.DISPATCH_OFFER_TTL_SECONDS);
+  return (Number.isInteger(s) && s > 0 ? s : 60) * 1000;
+};
+
+const point = (p: any): { lat: number; lng: number } | null =>
+  Array.isArray(p?.coordinates) ? { lng: Number(p.coordinates[0]), lat: Number(p.coordinates[1]) } : null;
+
+function distanceMeters(a: { lat: number; lng: number }, b: { lat: number; lng: number }): number {
+  const R = 6371e3;
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return Math.round(2 * R * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h)));
+}
+
+const firstName = (fullName?: string | null) => (fullName || "Customer").trim().split(/\s+/)[0];
+
 @Injectable()
 export class DispatchService {
+  private readonly logger = new Logger(DispatchService.name);
+
   constructor(
     @InjectRepository(FulfillmentJob)
     private readonly jobRepo: Repository<FulfillmentJob>,
@@ -39,13 +116,10 @@ export class DispatchService {
     private readonly orderRepo: Repository<Order>,
     private readonly runnerService: RunnerService,
     private readonly dataSource: DataSource,
+    private readonly ledgerService: LedgerService,
     @Optional()
     private readonly trackingGateway?: TrackingGateway,
   ) {}
-
-  hashPin(orderId: string, pin: string): string {
-    return createHash("sha256").update(`${orderId}:${pin}`).digest("hex");
-  }
 
   async checkCapacity(
     campusId: string,
@@ -53,87 +127,43 @@ export class DispatchService {
     longitude: number,
     serviceType?: string,
   ): Promise<RunnerCapacityResult> {
-    const radiusMeters = 5000;
+    // findAvailableRunners already excludes ineligible and at-capacity runners in one query.
     const candidates = await this.runnerService.findAvailableRunners(
-      campusId,
-      latitude,
-      longitude,
-      radiusMeters,
-      serviceType,
+      campusId, latitude, longitude, RADIUS_METERS, serviceType, { limit: 50 },
     );
-
-    if (!candidates || candidates.length === 0) {
-      return {
-        available: false,
-        eligibleRunnersCount: 0,
-        estimatedPickupMinutes: 0,
-      };
-    }
-
-    let activeWithCapacityCount = 0;
-    for (const runner of candidates) {
-      const activeCount = await this.assignmentRepo.count({
-        where: {
-          runnerId: runner.id,
-          status: AssignmentStatus.ACCEPTED,
-        },
-      });
-      if (activeCount < 2) {
-        activeWithCapacityCount++;
-      }
-    }
-
-    if (activeWithCapacityCount === 0) {
-      return {
-        available: false,
-        eligibleRunnersCount: 0,
-        estimatedPickupMinutes: 0,
-      };
-    }
-
     return {
-      available: true,
-      eligibleRunnersCount: activeWithCapacityCount,
-      estimatedPickupMinutes: 10,
+      available: candidates.length > 0,
+      eligibleRunnersCount: candidates.length,
+      estimatedPickupMinutes: candidates.length > 0 ? 10 : 0,
     };
   }
 
+  /**
+   * Creates the fulfillment job for a READY_FOR_PICKUP delivery order and sends the first offer wave.
+   * Idempotent: an active job is returned unchanged. PINs are never returned from here.
+   */
   async initiateDispatch(
     orderId: string,
     actor?: { id: string; roles?: string[] },
     entityManager?: EntityManager,
-  ): Promise<{
-    job: FulfillmentJob;
-    offers: DispatchOffer[];
-    pickupPin: string;
-    deliveryPin: string;
-  }> {
-    const initialize = async (em: EntityManager) => {
+  ): Promise<{ job: FulfillmentJob; offers: DispatchOffer[] }> {
+    const run = async (em: EntityManager) => {
       // Locking the order serializes starts before the unique order_id constraint is hit.
-      const order = await em.findOne(Order, {
-        where: { id: orderId },
-        lock: { mode: "pessimistic_write" },
-      });
+      const order = await em.findOne(Order, { where: { id: orderId }, lock: { mode: "pessimistic_write" } });
       if (!order) throw new NotFoundException(`Order ${orderId} not found`);
       if (actor) {
         const isAdmin = actor.roles?.includes(AccountRoleType.SUPER_ADMIN) ?? false;
-        const vendor = order.vendorId
-          ? await em.findOne(Vendor, { where: { id: order.vendorId } })
-          : null;
-        if (!isAdmin && vendor?.ownerId !== actor.id) {
-          throw new ForbiddenException("Only the owning vendor or an administrator may initiate dispatch");
+        if (!isAdmin) {
+          if (!order.vendorId) throw new ForbiddenException("Only an administrator may dispatch this order");
+          await resolveVendorMember(em, order.vendorId, actor.id, "orders:update");
         }
       }
 
-      const existing = await em.findOne(FulfillmentJob, {
-        where: { orderId },
-        lock: { mode: "pessimistic_write" },
-      });
+      const existing = await em.findOne(FulfillmentJob, { where: { orderId }, lock: { mode: "pessimistic_write" } });
       if (existing && existing.status !== JobStatus.DELIVERED && existing.status !== JobStatus.FAILED) {
         const offers = await em.find(DispatchOffer, { where: { jobId: existing.id } });
-        return { order, job: existing, offers, existing: true };
+        return { job: existing, offers, created: false };
       }
-
       if (order.fulfillmentMode?.toUpperCase() === "PICKUP") {
         throw new BadRequestException("Pickup orders must not trigger runner dispatch");
       }
@@ -141,426 +171,489 @@ export class DispatchService {
         throw new BadRequestException("Only READY_FOR_PICKUP orders may start dispatch");
       }
 
-      const pickupPin = Math.floor(1000 + Math.random() * 9000).toString();
-      const deliveryPin = Math.floor(1000 + Math.random() * 9000).toString();
+      const pinNonce = newPinNonce();
       const values = {
         status: JobStatus.SEARCHING_RUNNER,
-        requiresGasCapability: order.serviceType === "COOKING_GAS_REFILL" || order.serviceType === "COOKING_GAS",
-        pickupPinHash: this.hashPin(orderId, pickupPin),
-        deliveryPinHash: this.hashPin(orderId, deliveryPin),
-        pickupPin,
-        deliveryPin,
+        requiresGasCapability: order.serviceType === "COOKING_GAS",
+        pinNonce,
+        pickupPinHash: hashPin(orderId, derivePin(orderId, "pickup", pinNonce)),
+        deliveryPinHash: hashPin(orderId, derivePin(orderId, "delivery", pinNonce)),
+        pinAttempts: 0,
+        pinLockedAt: null,
+        needsSupport: false,
+        wave: 0,
       };
       const job = existing
         ? await em.save(FulfillmentJob, Object.assign(existing, values))
         : await em.save(FulfillmentJob, em.create(FulfillmentJob, { orderId, ...values }));
-      return { order, job, offers: [] as DispatchOffer[], existing: false };
+      const offers = await this.sendWave(em, job, order);
+      return { job, offers, created: true };
     };
-    const initialized = entityManager
-      ? await initialize(entityManager)
-      : await this.dataSource.transaction(initialize);
+    const result = entityManager ? await run(entityManager) : await this.dataSource.transaction(run);
+    return { job: result.job, offers: result.offers };
+  }
 
-    if (initialized.existing) {
-      return {
-        job: initialized.job,
-        offers: initialized.offers,
-        pickupPin: initialized.job.pickupPin || "",
-        deliveryPin: initialized.job.deliveryPin || "",
-      };
-    }
+  /**
+   * Offers the job to the next N nearest eligible runners who have not been offered it yet.
+   * No-op while a wave is still open or once the job is assigned. Called by the offer sweeper when
+   * a wave expires and after a decline empties the current wave.
+   */
+  async dispatchNextWave(jobId: string, entityManager?: EntityManager): Promise<DispatchOffer[]> {
+    const run = async (em: EntityManager) => {
+      const job = await em.findOne(FulfillmentJob, { where: { id: jobId }, lock: { mode: "pessimistic_write" } });
+      if (!job || job.status !== JobStatus.SEARCHING_RUNNER) return [];
+      const open = await em.count(DispatchOffer, {
+        where: { jobId, status: OfferStatus.OFFERED, expiresAt: MoreThan(new Date()) },
+      });
+      if (open > 0) return [];
+      const order = await em.findOne(Order, { where: { id: job.orderId } });
+      if (!order || order.status !== OrderStatus.READY_FOR_PICKUP) return [];
+      return this.sendWave(em, job, order);
+    };
+    return entityManager ? run(entityManager) : this.dataSource.transaction(run);
+  }
 
-    const { order, job } = initialized;
-
-    // Extract pickup coordinates from order PostGIS point
-    const pickupCoords = order.pickupLocation?.coordinates || [7.649, 11.152];
-    const lng = pickupCoords[0];
-    const lat = pickupCoords[1];
-
-    // Find available runners within 5km radius (with Cooking Gas gating if applicable)
-    const candidates = await this.runnerService.findAvailableRunners(
-      order.campusId,
-      lat,
-      lng,
-      5000,
-      order.serviceType,
+  /**
+   * Scheduler entry point: re-offers every searching job whose current wave has no open offers
+   * (all expired/declined, or no runner was available last time). Returns the number of offers sent.
+   */
+  async redispatchStalledJobs(): Promise<number> {
+    const stalled: Array<{ id: string }> = await this.dataSource.query(
+      `SELECT j.id FROM fulfillment_jobs j
+        WHERE j.status = $1
+          AND NOT EXISTS (SELECT 1 FROM dispatch_offers o WHERE o.job_id = j.id AND o.status = $2 AND o.expires_at > NOW())
+        ORDER BY j.created_at LIMIT 100`,
+      [JobStatus.SEARCHING_RUNNER, OfferStatus.OFFERED],
     );
-
-    // Create offers for each candidate (10 mins in dev/test for smooth UI testing, 60s in prod)
-    const offerDurationMs = process.env.NODE_ENV === "production" ? 60000 : 600000;
-    const expiresAt = new Date(Date.now() + offerDurationMs);
-    const offers: DispatchOffer[] = [];
-
-    for (const runner of candidates) {
-      const offerValues = {
-        jobId: job.id,
-        runnerId: runner.id,
-        status: OfferStatus.OFFERED,
-        expiresAt,
-      };
-      const offer = entityManager
-        ? entityManager.create(DispatchOffer, offerValues)
-        : this.offerRepo.create(offerValues);
-      const savedOffer = entityManager
-        ? await entityManager.save(DispatchOffer, offer)
-        : await this.offerRepo.save(offer);
-      offers.push(savedOffer);
-
-      // Real-time dispatch alert to online runner
-      if (this.trackingGateway) {
-        this.trackingGateway.broadcastRunnerOffer(runner.id, {
-          offerId: savedOffer.id,
-          jobId: job.id,
-          orderNumber: order.orderNumber,
-          serviceType: order.serviceType,
-          pickupAddress: order.pickupAddressText,
-          dropoffAddress: order.dropoffAddressText,
-          estimatedEarningsKobo: Math.round(order.deliveryFeeKobo * 0.85) + (order.tipKobo || 0),
-          expiresAt: expiresAt.toISOString(),
-        });
-      }
+    let sent = 0;
+    for (const { id } of stalled) {
+      sent += (await this.dispatchNextWave(id).catch((err) => {
+        this.logger.warn(`Re-dispatch of job ${id} failed: ${err.message}`);
+        return [];
+      })).length;
     }
+    return sent;
+  }
 
-    return { job, offers, pickupPin: job.pickupPin!, deliveryPin: job.deliveryPin! };
+  private async sendWave(em: EntityManager, job: FulfillmentJob, order: Order): Promise<DispatchOffer[]> {
+    const pickup = point(order.pickupLocation);
+    if (!pickup) {
+      this.logger.error(`Order ${order.id} has no pickup coordinates; cannot dispatch`);
+      return [];
+    }
+    const alreadyOffered = (await em.find(DispatchOffer, { where: { jobId: job.id }, select: ["runnerId"] })).map(
+      (o) => o.runnerId,
+    );
+    const candidates = await this.runnerService.findAvailableRunners(
+      order.campusId, pickup.lat, pickup.lng, RADIUS_METERS, order.serviceType,
+      { limit: WAVE_SIZE, excludeRunnerIds: alreadyOffered, excludeAccountId: order.buyerId },
+    );
+    if (candidates.length === 0) return [];
+
+    job.wave = (job.wave ?? 0) + 1;
+    await em.save(FulfillmentJob, job);
+    const expiresAt = new Date(Date.now() + offerTtlMs());
+    const offers: DispatchOffer[] = [];
+    for (const runner of candidates) {
+      const offer = await em.save(
+        DispatchOffer,
+        em.create(DispatchOffer, { jobId: job.id, runnerId: runner.id, status: OfferStatus.OFFERED, expiresAt, wave: job.wave }),
+      );
+      offers.push(offer);
+      this.trackingGateway?.broadcastRunnerOffer(runner.id, this.toOfferView(offer, order, runner.presence));
+    }
+    return offers;
+  }
+
+  private toOfferView(offer: DispatchOffer, order: Order, presence?: RunnerPresence | null): OfferView {
+    const pickup = point(order.pickupLocation);
+    const dropoff = point(order.dropoffLocation);
+    const runnerAt = point(presence?.location);
+    const pickupDistanceMeters = pickup && runnerAt ? distanceMeters(runnerAt, pickup) : null;
+    const tripDistanceMeters = pickup && dropoff ? distanceMeters(pickup, dropoff) : 0;
+    return {
+      offerId: offer.id,
+      jobId: offer.jobId,
+      serviceType: order.serviceType,
+      pickupLandmark: order.pickupAddressText,
+      distanceMeters: pickupDistanceMeters ?? tripDistanceMeters,
+      pickupDistanceMeters,
+      tripDistanceMeters,
+      estimatedEarningsKobo: runnerEarningsKobo(order),
+      currency: "NGN",
+      expiresAt: offer.expiresAt,
+    };
   }
 
   async claimOffer(
     runnerId: string,
     offerId: string,
-  ): Promise<{ assignment: RunnerAssignment; job: FulfillmentJob }> {
+  ): Promise<{ assignment: Pick<RunnerAssignment, "id" | "jobId" | "status" | "assignedAt">; job: RunnerJobView }> {
     try {
-      return await this.dataSource.transaction(async (em) => {
-        const offer = await em.findOne(DispatchOffer, {
-          where: { id: offerId },
-          relations: ["job"],
-        });
-
-        if (!offer) {
-          throw new NotFoundException(`Offer ${offerId} not found`);
-        }
-
-        if (offer.runnerId !== runnerId) {
-          throw new ForbiddenException("This dispatch offer was not addressed to you");
-        }
-
+      const assignmentId = await this.dataSource.transaction(async (em) => {
+        const offer = await em.findOne(DispatchOffer, { where: { id: offerId }, lock: { mode: "pessimistic_write" } });
+        if (!offer) throw new NotFoundException(`Offer ${offerId} not found`);
+        if (offer.runnerId !== runnerId) throw new ForbiddenException("This dispatch offer was not addressed to you");
         if (offer.status !== OfferStatus.OFFERED) {
           throw new ConflictException(`Offer has already been ${offer.status.toLowerCase()}`);
         }
+        if (new Date() > new Date(offer.expiresAt)) throw new ConflictException("Dispatch offer has expired");
 
-        if (new Date() > offer.expiresAt) {
-          offer.status = OfferStatus.EXPIRED;
-          await em.save(offer);
-          throw new ConflictException("Dispatch offer has expired");
-        }
-
-        const job = await em.findOne(FulfillmentJob, {
-          where: { id: offer.jobId },
-          lock: { mode: "pessimistic_write" },
-        });
+        const job = await em.findOne(FulfillmentJob, { where: { id: offer.jobId }, lock: { mode: "pessimistic_write" } });
         if (!job || job.status !== JobStatus.SEARCHING_RUNNER) {
           throw new ConflictException("Dispatch job is no longer accepting runner offers");
         }
+        const order = await em.findOne(Order, { where: { id: job.orderId }, lock: { mode: "pessimistic_write" } });
+        if (!order) throw new NotFoundException("Order not found");
+        applyTransition("DISPATCH", order, OrderStatus.RUNNER_ASSIGNED);
 
-        // An offer can outlive an eligibility change. Recheck the runner while
-        // claiming so a suspended or gas-ineligible runner can never win it.
-        const runner = await em.findOne(RunnerProfile, {
-          where: { id: runnerId },
-          lock: { mode: "pessimistic_read" },
-        });
+        // Locking the runner row serializes this runner's concurrent claims, so the capacity count below is exact.
+        const runner = await em.findOne(RunnerProfile, { where: { id: runnerId }, lock: { mode: "pessimistic_write" } });
         if (!runner || runner.status !== RunnerStatus.APPROVED || !runner.isVerified) {
           throw new ForbiddenException("You are not currently eligible to accept dispatch offers");
         }
-        if (job.requiresGasCapability && !runner.isGasEligible) {
-          throw new ForbiddenException("Gas delivery requires current specialist eligibility");
+        const [presence, account] = await Promise.all([
+          em.findOne(RunnerPresence, { where: { runnerId } }),
+          em.findOne(Account, { where: { id: runner.accountId } }),
+        ]);
+        if (!account?.isActive) throw new ForbiddenException("Your account is not active");
+        if (!presence?.isOnline) throw new ForbiddenException("Go online before accepting offers");
+        if (runner.accountId === order.buyerId) throw new ForbiddenException("You cannot deliver your own order");
+        if (!isRunnerEligibleFor(runner, order.serviceType)) {
+          throw new ForbiddenException(
+            order.serviceType === "COOKING_GAS"
+              ? "Gas delivery requires current specialist eligibility"
+              : "You are not approved for this service",
+          );
+        }
+        const active = await em.count(RunnerAssignment, { where: { runnerId, status: AssignmentStatus.ACCEPTED } });
+        if (active >= maxActiveAssignments()) {
+          throw new ConflictException(`You already have ${active} active deliveries`);
         }
 
-        // ATOMIC SINGLE-WINNER INVARIANT:
-        // Attempting to create RunnerAssignment with status ACCEPTED.
-        // If another runner won the race condition, Postgres unique partial index
-        // `idx_runner_assignment_single_winner` rejects with error code 23505!
-        const assignment = em.create(RunnerAssignment, {
-          jobId: offer.jobId,
-          runnerId,
-          status: AssignmentStatus.ACCEPTED,
-        });
-
-        const savedAssignment = await em.save(assignment);
-
-        // Update offer to ACCEPTED
+        // ATOMIC SINGLE-WINNER: unique partial index idx_runner_assignment_single_winner rejects a second winner (23505).
+        const assignment = await em.save(
+          RunnerAssignment,
+          em.create(RunnerAssignment, { jobId: job.id, runnerId, status: AssignmentStatus.ACCEPTED }),
+        );
         offer.status = OfferStatus.ACCEPTED;
-        await em.save(offer);
-
-        // Update Job status to RUNNER_ASSIGNED
-        if (job) {
-          job.status = JobStatus.RUNNER_ASSIGNED;
-          await em.save(job);
-
-          // Synchronize Order status to RUNNER_ASSIGNED
-          const order = await em.findOne(Order, { where: { id: job.orderId } });
-          if (order && order.status !== OrderStatus.RUNNER_ASSIGNED) {
-            order.status = OrderStatus.RUNNER_ASSIGNED;
-            await em.save(order);
-          }
-        }
-
-        // Expire other pending offers for this job
+        await em.save(DispatchOffer, offer);
         await em
           .createQueryBuilder()
           .update(DispatchOffer)
           .set({ status: OfferStatus.EXPIRED })
           .where("job_id = :jobId AND id != :offerId AND status = :status", {
-            jobId: offer.jobId,
+            jobId: job.id,
             offerId: offer.id,
             status: OfferStatus.OFFERED,
           })
           .execute();
-
-        return {
-          assignment: savedAssignment,
-          job: job!,
-        };
+        job.status = JobStatus.RUNNER_ASSIGNED;
+        await em.save(FulfillmentJob, job);
+        await em.save(Order, order);
+        return assignment.id;
       });
+      const assignment = await this.assignmentRepo.findOne({ where: { id: assignmentId } });
+      const [job] = await this.buildRunnerJobViews([assignment!]);
+      return {
+        assignment: { id: assignment!.id, jobId: assignment!.jobId, status: assignment!.status, assignedAt: assignment!.assignedAt },
+        job,
+      };
     } catch (err: any) {
-      if (err.code === "23505" || err.message?.includes("idx_runner_assignment_single_winner")) {
+      if (err?.code === "23505" || err?.message?.includes("idx_runner_assignment_single_winner")) {
         throw new ConflictException("Offer already claimed by another runner");
       }
       throw err;
     }
   }
 
-  async verifyPickupPin(
-    runnerId: string,
-    jobId: string,
-    pin: string,
-  ): Promise<{ success: boolean }> {
-    return this.verifyPinTransition(runnerId, jobId, pin, "pickup");
+  async declineOffer(runnerId: string, offerId: string): Promise<{ declined: true }> {
+    const jobId = await this.dataSource.transaction(async (em) => {
+      const offer = await em.findOne(DispatchOffer, { where: { id: offerId }, lock: { mode: "pessimistic_write" } });
+      if (!offer) throw new NotFoundException(`Offer ${offerId} not found`);
+      if (offer.runnerId !== runnerId) throw new ForbiddenException("This dispatch offer was not addressed to you");
+      if (offer.status !== OfferStatus.OFFERED) {
+        throw new ConflictException(`Offer has already been ${offer.status.toLowerCase()}`);
+      }
+      offer.status = OfferStatus.REJECTED;
+      await em.save(DispatchOffer, offer);
+      return offer.jobId;
+    });
+    // If that emptied the current wave, move on to the next runners now instead of waiting for expiry.
+    await this.dispatchNextWave(jobId).catch((err) => this.logger.warn(`Next wave for job ${jobId}: ${err.message}`));
+    return { declined: true };
   }
 
-  async verifyDeliveryPin(
-    runnerId: string,
-    jobId: string,
-    pin: string,
-  ): Promise<{ success: boolean }> {
-    return this.verifyPinTransition(runnerId, jobId, pin, "delivery");
+  /** Runner pickup confirmation for task orders (send package / errand): the sender gives the runner the pickup PIN. */
+  async verifyPickupPin(runnerId: string, jobId: string, pin: string): Promise<{ success: boolean }> {
+    return this.verifyRunnerPin(runnerId, jobId, pin, "pickup");
   }
 
-  private async verifyPinTransition(
-    runnerId: string,
-    jobId: string,
-    pin: string,
-    step: "pickup" | "delivery",
-  ): Promise<{ success: boolean }> {
-    return this.dataSource.transaction(async (em) => {
-      const job = await em.findOne(FulfillmentJob, {
-        where: { id: jobId },
-        lock: { mode: "pessimistic_write" },
-      });
+  /** Delivery confirmation: the buyer gives the runner the delivery PIN. */
+  async verifyDeliveryPin(runnerId: string, jobId: string, pin: string): Promise<{ success: boolean }> {
+    return this.verifyRunnerPin(runnerId, jobId, pin, "delivery");
+  }
+
+  private async verifyRunnerPin(runnerId: string, jobId: string, pin: string, step: "pickup" | "delivery") {
+    const outcome = await this.dataSource.transaction(async (em) => {
+      const job = await em.findOne(FulfillmentJob, { where: { id: jobId }, lock: { mode: "pessimistic_write" } });
       if (!job) throw new NotFoundException(`Fulfillment job ${jobId} not found`);
-
       const assignment = await em.findOne(RunnerAssignment, {
         where: { jobId, runnerId, status: AssignmentStatus.ACCEPTED },
       });
       if (!assignment) throw new ForbiddenException("Runner is not actively assigned to this job");
+      const order = await em.findOne(Order, { where: { id: job.orderId }, lock: { mode: "pessimistic_write" } });
+      if (!order) throw new NotFoundException("Order not found");
 
-      const expectedStatus = step === "pickup" ? JobStatus.RUNNER_ASSIGNED : JobStatus.PICKED_UP;
-      if (job.status !== expectedStatus) {
-        throw new ConflictException(
-          step === "pickup"
-            ? "Pickup verification is only allowed after runner assignment"
-            : "Delivery verification is only allowed after pickup",
-        );
+      if (step === "pickup") {
+        if (order.vendorId) {
+          throw new ConflictException("The vendor confirms pickup by entering your pickup PIN");
+        }
+        if (job.status !== JobStatus.RUNNER_ASSIGNED) {
+          throw new ConflictException("Pickup verification is only allowed after runner assignment");
+        }
+      } else if (job.status !== JobStatus.PICKED_UP) {
+        throw new ConflictException("Delivery verification is only allowed after pickup");
       }
 
-      const expectedHash = this.hashPin(job.orderId, pin);
-      const storedPin = step === "pickup" ? job.pickupPin : job.deliveryPin;
-      const storedHash = step === "pickup" ? job.pickupPinHash : job.deliveryPinHash;
-      if (storedHash !== expectedHash && storedPin !== pin) {
-        throw new BadRequestException(`Invalid ${step} verification PIN`);
-      }
+      if (!(await this.checkJobPin(em, job, step, pin))) return { ok: false as const, locked: !!job.pinLockedAt };
 
-      job.status = step === "pickup" ? JobStatus.PICKED_UP : JobStatus.DELIVERED;
-      await em.save(job);
-      if (step === "delivery") {
+      if (step === "pickup") {
+        applyTransition("DISPATCH", order, OrderStatus.IN_TRANSIT);
+        job.status = JobStatus.PICKED_UP;
+      } else {
+        applyTransition("DISPATCH", order, OrderStatus.DELIVERED);
+        job.status = JobStatus.DELIVERED;
         assignment.status = AssignmentStatus.COMPLETED;
         assignment.completedAt = new Date();
-        await em.save(assignment);
+        await em.save(RunnerAssignment, assignment);
+        // Same transaction as DELIVERED: the runner's share becomes payable exactly once.
+        await this.ledgerService.recognizeRunnerEarnings(em, order.id, runnerId);
       }
-
-      const order = await em.findOne(Order, { where: { id: job.orderId } });
-      if (order) {
-        order.status = step === "pickup" ? OrderStatus.IN_TRANSIT : OrderStatus.DELIVERED;
-        await em.save(order);
-      }
-      return { success: true };
+      await em.save(FulfillmentJob, job);
+      await em.save(Order, order);
+      return { ok: true as const, orderId: order.id, status: order.status };
     });
+    return this.pinOutcome(outcome);
   }
 
-  async getJobByOrderId(orderId: string): Promise<FulfillmentJob> {
-    const job = await this.jobRepo.findOne({
-      where: { orderId },
-      relations: ["assignments", "assignments.runner", "assignments.runner.account"],
-    });
-    if (!job) {
-      throw new NotFoundException(`Fulfillment job for order ${orderId} not found`);
-    }
-    return job;
-  }
-
-  async getJobForActor(
-    orderId: string,
-    actor: { id: string; roles?: string[] },
-  ): Promise<FulfillmentJob> {
-    const job = await this.jobRepo.findOne({
-      where: { orderId },
-      relations: ["order", "order.vendor", "assignments", "assignments.runner"],
-    });
-    if (!job) throw new NotFoundException(`Fulfillment job for order ${orderId} not found`);
-
-    const isAdmin = actor.roles?.includes(AccountRoleType.SUPER_ADMIN) ?? false;
-    const isBuyer = job.order?.buyerId === actor.id;
-    const isVendorOwner = job.order?.vendor?.ownerId === actor.id;
-    const runnerAssignment = job.assignments?.find(
-      (candidate) =>
-        candidate.runner?.accountId === actor.id &&
-        (candidate.status === AssignmentStatus.ACCEPTED || candidate.status === AssignmentStatus.COMPLETED),
-    );
-    if (!isAdmin && !isBuyer && !isVendorOwner && !runnerAssignment) {
-      throw new ForbiddenException("You are not allowed to view this fulfillment job");
-    }
-
-    // Never mutate the ORM entity: it can be reused by callers/caches after this request.
-    const result = { ...job } as FulfillmentJob;
-    delete result.pickupPin;
-    delete result.deliveryPin;
-    delete result.pickupPinHash;
-    delete result.deliveryPinHash;
-    const hasAcceptedAssignment = runnerAssignment?.status === AssignmentStatus.ACCEPTED;
-    if (isAdmin || (hasAcceptedAssignment && job.status !== JobStatus.DELIVERED)) {
-      result.pickupPin = job.pickupPin;
-      result.deliveryPin = job.deliveryPin;
-    } else if (isBuyer) {
-      result.deliveryPin = job.deliveryPin;
-    } else if (isVendorOwner) {
-      result.pickupPin = job.pickupPin;
-    }
-    return result;
-  }
-
-  async listOffersForRunner(runnerId: string): Promise<DispatchOffer[]> {
-    const runner = await this.runnerService.getProfileById(runnerId);
-    if (runner && runner.presence?.isOnline) {
-      // Find jobs searching for runners on this campus without an active offer for this runner
-      const pendingJobs = await this.jobRepo.find({
-        where: { status: JobStatus.SEARCHING_RUNNER },
-        relations: ["order"],
-      });
-
-      const offerDurationMs = process.env.NODE_ENV === "production" ? 60000 : 600000;
-      const expiresAt = new Date(Date.now() + offerDurationMs);
-      for (const job of pendingJobs) {
-        if (job.requiresGasCapability && !runner.isGasEligible) continue;
-        if (job.order && runner.campusId && job.order.campusId !== runner.campusId) continue;
-
-        const existingOffer = await this.offerRepo.findOne({
-          where: { jobId: job.id, runnerId },
-        });
-
-        if (!existingOffer) {
-          const offer = this.offerRepo.create({
-            jobId: job.id,
-            runnerId,
-            status: OfferStatus.OFFERED,
-            expiresAt,
-          });
-          await this.offerRepo.save(offer);
-        } else if (existingOffer.status === OfferStatus.EXPIRED && existingOffer.expiresAt < new Date()) {
-          existingOffer.status = OfferStatus.OFFERED;
-          existingOffer.expiresAt = expiresAt;
-          await this.offerRepo.save(existingOffer);
-        }
+  /** Vendor enters the assigned runner's pickup PIN to release a delivery order. */
+  async confirmVendorPickup(accountId: string, vendorId: string, orderId: string, pin: string): Promise<{ success: boolean }> {
+    const outcome = await this.dataSource.transaction(async (em) => {
+      await resolveVendorMember(em, vendorId, accountId, "orders:update");
+      const order = await em.findOne(Order, { where: { id: orderId }, lock: { mode: "pessimistic_write" } });
+      if (!order || order.vendorId !== vendorId) throw new NotFoundException("Order not found");
+      const job = await em.findOne(FulfillmentJob, { where: { orderId }, lock: { mode: "pessimistic_write" } });
+      if (!job || job.status !== JobStatus.RUNNER_ASSIGNED) {
+        throw new ConflictException("No assigned runner is waiting for this order");
       }
-    }
+      if (!(await this.checkJobPin(em, job, "pickup", pin))) return { ok: false as const, locked: !!job.pinLockedAt };
+      applyTransition("DISPATCH", order, OrderStatus.IN_TRANSIT);
+      job.status = JobStatus.PICKED_UP;
+      await em.save(FulfillmentJob, job);
+      await em.save(Order, order);
+      return { ok: true as const, orderId: order.id, status: order.status };
+    });
+    return this.pinOutcome(outcome);
+  }
 
+  /** Counts a wrong attempt (persisted by the caller's committed transaction) and locks at the limit. */
+  private async checkJobPin(em: EntityManager, job: FulfillmentJob, purpose: PinPurpose, pin: string): Promise<boolean> {
+    if (job.pinLockedAt) return false;
+    const hash = purpose === "pickup" ? job.pickupPinHash : job.deliveryPinHash;
+    if (pinMatches(job.orderId, pin, hash, !job.pinNonce)) return true;
+    job.pinAttempts = (job.pinAttempts ?? 0) + 1;
+    if (job.pinAttempts >= MAX_PIN_ATTEMPTS) {
+      job.pinLockedAt = new Date();
+      job.needsSupport = true;
+      this.logger.warn(`Fulfillment job ${job.id} PIN locked after ${job.pinAttempts} attempts; flagged for support`);
+    }
+    await em.save(FulfillmentJob, job);
+    return false;
+  }
+
+  private pinOutcome(outcome: { ok: true; orderId: string; status: OrderStatus } | { ok: false; locked: boolean }) {
+    if (!outcome.ok) {
+      if (outcome.locked) {
+        throw new HttpException(
+          "Too many incorrect PIN attempts. This handover is locked and support has been notified.",
+          HttpStatus.LOCKED,
+        );
+      }
+      throw new BadRequestException("Invalid verification PIN");
+    }
+    this.trackingGateway?.broadcastOrderStatus(outcome.orderId, outcome.status);
+    return { success: true };
+  }
+
+  /**
+   * Cancellation: closes the job, expires open offers and releases any runner. Must run inside the
+   * cancelling transaction. Evicts released runners from the order's tracking room.
+   */
+  async closeJobForOrder(em: EntityManager, orderId: string): Promise<void> {
+    const job = await em.findOne(FulfillmentJob, { where: { orderId }, lock: { mode: "pessimistic_write" } });
+    if (!job || job.status === JobStatus.DELIVERED || job.status === JobStatus.FAILED) return;
+    job.status = JobStatus.FAILED;
+    await em.save(FulfillmentJob, job);
+    await em
+      .createQueryBuilder()
+      .update(DispatchOffer)
+      .set({ status: OfferStatus.EXPIRED })
+      .where("job_id = :jobId AND status = :status", { jobId: job.id, status: OfferStatus.OFFERED })
+      .execute();
+    const active = await em.find(RunnerAssignment, { where: { jobId: job.id, status: AssignmentStatus.ACCEPTED } });
+    for (const assignment of active) {
+      assignment.status = AssignmentStatus.UNASSIGNED;
+      await em.save(RunnerAssignment, assignment);
+      const runner = await em.findOne(RunnerProfile, { where: { id: assignment.runnerId } });
+      if (runner) this.trackingGateway?.evictFromOrder(orderId, runner.accountId);
+    }
+  }
+
+  /** Pure read: offers the dispatcher already sent to this runner that are still open. */
+  async listOffersForRunner(runnerId: string): Promise<OfferView[]> {
     const offers = await this.offerRepo.find({
-      where: {
-        runnerId,
-        status: OfferStatus.OFFERED,
-      },
-      relations: ["job", "job.order", "job.order.vendor", "job.order.buyer"],
+      where: { runnerId, status: OfferStatus.OFFERED, expiresAt: MoreThan(new Date()) },
+      relations: ["job", "job.order"],
       order: { createdAt: "DESC" },
+      take: 20,
     });
-
-    const now = new Date();
-    return offers
-      .filter((o) => !o.expiresAt || new Date(o.expiresAt) > now)
-      .map((offer) => {
-        // An offer is not an assignment: candidates must never receive verification secrets.
-        const sanitizedJob = offer.job ? { ...offer.job } : offer.job;
-        if (sanitizedJob) {
-          delete sanitizedJob.pickupPin;
-          delete sanitizedJob.deliveryPin;
-          delete sanitizedJob.pickupPinHash;
-          delete sanitizedJob.deliveryPinHash;
-        }
-        return { ...offer, job: sanitizedJob } as DispatchOffer;
-      });
+    const presence = await this.dataSource.manager.findOne(RunnerPresence, { where: { runnerId } });
+    return offers.filter((o) => o.job?.order).map((o) => this.toOfferView(o, o.job.order, presence));
   }
 
-  async getActiveAssignmentForRunner(runnerId: string): Promise<RunnerAssignment | null> {
-    return this.assignmentRepo.findOne({
-      where: {
-        runnerId,
-        status: AssignmentStatus.ACCEPTED,
-      },
-      relations: ["job", "job.order", "job.order.vendor", "job.order.buyer"],
+  /** All of a runner's active deliveries (a runner may hold up to the capacity limit). */
+  async getActiveAssignmentsForRunner(runnerId: string): Promise<RunnerJobView[]> {
+    const assignments = await this.assignmentRepo.find({
+      where: { runnerId, status: AssignmentStatus.ACCEPTED },
       order: { assignedAt: "DESC" },
     });
+    return this.buildRunnerJobViews(assignments);
   }
 
-  async getAssignedRunnerForOrder(orderId: string): Promise<{
-    id: string;
-    name: string;
-    vehicle?: string;
-    phone?: string;
-    status?: string;
-    jobStatus?: string;
-    eta?: string;
-    rating?: number;
-  } | null> {
+  private async buildRunnerJobViews(assignments: RunnerAssignment[]): Promise<RunnerJobView[]> {
+    if (assignments.length === 0) return [];
+    const em = this.dataSource.manager;
+    const jobs = await em.find(FulfillmentJob, { where: { id: In(assignments.map((a) => a.jobId)) } });
+    const orders = await em.find(Order, { where: { id: In(jobs.map((j) => j.orderId)) } });
+    const vendorIds = orders.map((o) => o.vendorId).filter((v): v is string => !!v);
+    const [vendors, buyers, lines] = await Promise.all([
+      vendorIds.length ? em.find(Vendor, { where: { id: In(vendorIds) } }) : Promise.resolve([] as Vendor[]),
+      em.find(Account, { where: { id: In(orders.map((o) => o.buyerId)) }, select: ["id", "fullName", "phone"] }),
+      em.find(OrderLineSnapshot, { where: { orderId: In(orders.map((o) => o.id)) } }),
+    ]);
+    return assignments.flatMap((a) => {
+      const job = jobs.find((j) => j.id === a.jobId);
+      const order = job && orders.find((o) => o.id === job.orderId);
+      if (!job || !order) return [];
+      const vendor = vendors.find((v) => v.id === order.vendorId);
+      const buyer = buyers.find((b) => b.id === order.buyerId);
+      const pickup = point(order.pickupLocation) ?? { lat: 0, lng: 0 };
+      const dropoff = point(order.dropoffLocation) ?? { lat: 0, lng: 0 };
+      const view: RunnerJobView = {
+        assignmentId: a.id,
+        jobId: job.id,
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        jobStatus: job.status,
+        orderStatus: order.status,
+        serviceType: order.serviceType,
+        pickup: {
+          address: order.pickupAddressText,
+          latitude: pickup.lat,
+          longitude: pickup.lng,
+          vendorName: vendor?.name,
+          vendorPhone: vendor?.phone,
+        },
+        dropoff: { address: order.dropoffAddressText, latitude: dropoff.lat, longitude: dropoff.lng },
+        // Phone only once the runner is carrying the order and may need to reach the buyer.
+        buyer: { firstName: firstName(buyer?.fullName), phone: job.status === JobStatus.PICKED_UP ? buyer?.phone : undefined },
+        items: lines.filter((l) => l.orderId === order.id).map((l) => ({ name: l.name, quantity: l.quantity })),
+        notes: order.notes ?? null,
+        recipient: order.recipientName ? { name: order.recipientName, phone: order.recipientPhone ?? null } : null,
+        estimatedEarningsKobo: runnerEarningsKobo(order),
+        currency: "NGN",
+      };
+      if (order.vendorId && job.status === JobStatus.RUNNER_ASSIGNED && job.pinNonce) {
+        view.pickupPin = derivePin(order.id, "pickup", job.pinNonce);
+      }
+      return [view];
+    });
+  }
+
+  /** Back-compat for callers expecting a single assignment. */
+  async getActiveAssignmentForRunner(runnerId: string): Promise<RunnerJobView | null> {
+    return (await this.getActiveAssignmentsForRunner(runnerId))[0] ?? null;
+  }
+
+  /** Buyer-visible PINs: delivery PIN, and the pickup PIN when the buyer is also the sender (task orders). */
+  async getBuyerPins(order: Pick<Order, "id" | "vendorId">): Promise<{ pickupPin?: string; deliveryPin?: string }> {
+    const job = await this.jobRepo.findOne({ where: { orderId: order.id } });
+    if (!job?.pinNonce || job.status === JobStatus.DELIVERED || job.status === JobStatus.FAILED) return {};
+    return {
+      deliveryPin: derivePin(order.id, "delivery", job.pinNonce),
+      pickupPin: order.vendorId ? undefined : derivePin(order.id, "pickup", job.pinNonce),
+    };
+  }
+
+  /** Role-scoped job summary: never returns hashes, nonces or another party's PIN. */
+  async getJobForActor(orderId: string, actor: { id: string; roles?: string[] }): Promise<Record<string, unknown>> {
+    const job = await this.jobRepo.findOne({ where: { orderId }, relations: ["order"] });
+    if (!job) throw new NotFoundException(`Fulfillment job for order ${orderId} not found`);
+    const order = job.order;
+    const isAdmin = actor.roles?.includes(AccountRoleType.SUPER_ADMIN) ?? false;
+    const isBuyer = order.buyerId === actor.id;
+    let isVendorMember = false;
+    if (!isAdmin && !isBuyer && order.vendorId) {
+      isVendorMember = await resolveVendorMember(this.dataSource.manager, order.vendorId, actor.id)
+        .then(() => true)
+        .catch(() => false);
+    }
+    const summary = {
+      jobId: job.id,
+      orderId,
+      status: job.status,
+      runner: await this.getAssignedRunnerForOrder(orderId),
+    };
+    if (isAdmin) return { ...summary, pinAttempts: job.pinAttempts, pinLocked: !!job.pinLockedAt, needsSupport: job.needsSupport };
+    if (isBuyer) return { ...summary, ...(await this.getBuyerPins(order)) };
+    if (isVendorMember) return summary;
+
+    const runner = await this.dataSource.manager.findOne(RunnerProfile, { where: { accountId: actor.id } });
+    const assignment = runner
+      ? await this.assignmentRepo.findOne({ where: { jobId: job.id, runnerId: runner.id, status: In([AssignmentStatus.ACCEPTED, AssignmentStatus.COMPLETED]) } })
+      : null;
+    if (!assignment) throw new ForbiddenException("You are not allowed to view this fulfillment job");
+    if (assignment.status !== AssignmentStatus.ACCEPTED) return summary;
+    const [view] = await this.buildRunnerJobViews([assignment]);
+    return { ...summary, ...view };
+  }
+
+  async getAssignedRunnerForOrder(orderId: string): Promise<AssignedRunnerView | null> {
     const job = await this.jobRepo.findOne({ where: { orderId } });
     if (!job) return null;
-
     const assignment = await this.assignmentRepo.findOne({
-      where: {
-        jobId: job.id,
-        status: AssignmentStatus.ACCEPTED,
-      },
+      where: { jobId: job.id, status: In([AssignmentStatus.ACCEPTED, AssignmentStatus.COMPLETED]) },
+      order: { assignedAt: "DESC" },
     });
     if (!assignment) return null;
-
     const runner = await this.runnerService.getProfileById(assignment.runnerId);
     if (!runner) return null;
 
-    // Student privacy: First name + Last initial (e.g. "Sulaiman A.")
-    const rawName = runner.account?.fullName || "Runner";
-    const parts = rawName.trim().split(/\s+/);
+    // Student privacy: first name + last initial (e.g. "Sulaiman A.").
+    const parts = (runner.account?.fullName || "Runner").trim().split(/\s+/);
     const maskedName = parts.length > 1 ? `${parts[0]} ${parts[1][0]}.` : parts[0];
-
-    const vehicleMap: Record<string, string> = {
-      BICYCLE: "Bicycle",
-      MOTORCYCLE: "Motorcycle",
-      CAR: "Car",
-      WALKER: "Walking",
-    };
+    const vehicleMap: Record<string, string> = { BICYCLE: "Bicycle", MOTORCYCLE: "Motorcycle", CAR: "Car", WALKER: "Walking" };
+    const active = assignment.status === AssignmentStatus.ACCEPTED;
 
     return {
       id: runner.id,
       name: maskedName,
-      vehicle: vehicleMap[runner.vehicleType] || runner.vehicleType || "Bicycle",
-      phone: runner.account?.phone || undefined,
+      vehicle: vehicleMap[runner.vehicleType] || runner.vehicleType,
+      // Contact details only while the delivery is in progress.
+      phone: active ? runner.account?.phone || undefined : undefined,
       status: job.status === JobStatus.PICKED_UP ? "IN_TRANSIT" : job.status === JobStatus.DELIVERED ? "DELIVERED" : assignment.status,
       jobStatus: job.status,
-      eta: "5–7 mins",
-      rating: 4.8,
     };
   }
 
@@ -568,4 +661,3 @@ export class DispatchService {
     return this.jobRepo.findOne({ where: { orderId } });
   }
 }
-

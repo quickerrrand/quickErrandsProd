@@ -11,7 +11,7 @@ import {
 import { Account } from "../../auth/entities/account.entity";
 
 @Entity("push_subscriptions")
-@Index(["userId", "endpoint"], { unique: true })
+@Index(["endpoint"], { unique: true })
 export class PushSubscription {
   @PrimaryGeneratedColumn("uuid")
   id!: string;

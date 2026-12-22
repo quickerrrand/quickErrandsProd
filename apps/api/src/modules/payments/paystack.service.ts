@@ -1,4 +1,10 @@
-import { Injectable, Logger, BadGatewayException, BadRequestException } from "@nestjs/common";
+import {
+  Injectable,
+  Logger,
+  BadGatewayException,
+  BadRequestException,
+  ServiceUnavailableException,
+} from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import * as crypto from "node:crypto";
 
@@ -26,19 +32,27 @@ export interface PaystackVerifyResponse {
   metadata?: Record<string, any>;
 }
 
+export type PaystackRefundStatus = "pending" | "processing" | "processed" | "failed" | "needs-attention";
+
+export interface PaystackRefund {
+  id: string;
+  status: PaystackRefundStatus;
+  amountKobo: number;
+  currency: string;
+  transactionReference?: string;
+}
+
 @Injectable()
 export class PaystackService {
   private readonly logger = new Logger(PaystackService.name);
-  private readonly secretKey: string;
-  private readonly publicKey: string;
-  private readonly webhookSecret: string;
+  // No demo fallbacks: a missing key must fail closed, never sign or call with a guessable secret.
+  private readonly secretKey?: string;
+  private readonly webhookSecret?: string;
   private readonly baseUrl: string;
 
   constructor(private readonly configService: ConfigService) {
-    this.secretKey = this.configService.get<string>("PAYSTACK_SECRET_KEY") || "sk_test_demo";
-    this.publicKey = this.configService.get<string>("PAYSTACK_PUBLIC_KEY") || "pk_test_demo";
-    this.webhookSecret =
-      this.configService.get<string>("PAYSTACK_WEBHOOK_SECRET") || this.secretKey;
+    this.secretKey = this.configService.get<string>("PAYSTACK_SECRET_KEY") || undefined;
+    this.webhookSecret = this.configService.get<string>("PAYSTACK_WEBHOOK_SECRET") || undefined;
     this.baseUrl =
       this.configService.get<string>("PAYSTACK_BASE_URL") || "https://api.paystack.co";
   }
@@ -70,7 +84,7 @@ export class PaystackService {
       const response = await fetch(`${this.baseUrl}/transaction/initialize`, {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${this.secretKey}`,
+          Authorization: `Bearer ${this.requireSecretKey()}`,
           "Content-Type": "application/json",
         },
         body: JSON.stringify(payload),
@@ -80,7 +94,7 @@ export class PaystackService {
 
       if (!response.ok || !body.status) {
         this.logger.error(
-          `Paystack transaction initialization failed for reference ${reference}: ${JSON.stringify(body)}`,
+          `Paystack transaction initialization failed for reference ${reference}: ${body?.message ?? response.status}`,
         );
         throw new BadGatewayException(
           body.message || "Failed to initialize payment transaction with gateway",
@@ -93,7 +107,7 @@ export class PaystackService {
         reference: body.data.reference || reference,
       };
     } catch (err: any) {
-      if (err instanceof BadGatewayException || err instanceof BadRequestException) {
+      if (err instanceof BadGatewayException || err instanceof BadRequestException || err instanceof ServiceUnavailableException) {
         throw err;
       }
       this.logger.error(`Network error calling Paystack initialization: ${err.message}`, err.stack);
@@ -115,7 +129,7 @@ export class PaystackService {
         {
           method: "GET",
           headers: {
-            Authorization: `Bearer ${this.secretKey}`,
+            Authorization: `Bearer ${this.requireSecretKey()}`,
           },
         },
       );
@@ -124,7 +138,7 @@ export class PaystackService {
 
       if (!response.ok || !body.status) {
         this.logger.error(
-          `Paystack transaction verification failed for reference ${reference}: ${JSON.stringify(body)}`,
+          `Paystack transaction verification failed for reference ${reference}: ${body?.message ?? response.status}`,
         );
         throw new BadGatewayException(
           body.message || "Failed to verify transaction with payment gateway",
@@ -142,7 +156,7 @@ export class PaystackService {
         metadata: data.metadata,
       };
     } catch (err: any) {
-      if (err instanceof BadGatewayException || err instanceof BadRequestException) {
+      if (err instanceof BadGatewayException || err instanceof BadRequestException || err instanceof ServiceUnavailableException) {
         throw err;
       }
       this.logger.error(`Network error verifying Paystack transaction: ${err.message}`, err.stack);
@@ -150,12 +164,62 @@ export class PaystackService {
     }
   }
 
+  /** Requests an original-method refund (Paystack Refund API). Accepted != processed. */
+  async createRefund(transactionReference: string, amountKobo: number, merchantNote: string): Promise<PaystackRefund> {
+    const body = await this.call("/refund", {
+      method: "POST",
+      body: JSON.stringify({ transaction: transactionReference, amount: amountKobo, merchant_note: merchantNote.slice(0, 200) }),
+    });
+    return this.toRefund(body.data);
+  }
+
+  /** Authoritative refund status lookup, used before trusting a refund webhook. */
+  async fetchRefund(refundId: string): Promise<PaystackRefund> {
+    const body = await this.call(`/refund/${encodeURIComponent(refundId)}`, { method: "GET" });
+    return this.toRefund(body.data);
+  }
+
+  private toRefund(data: any): PaystackRefund {
+    return {
+      id: String(data.id),
+      status: data.status,
+      amountKobo: Number(data.amount),
+      currency: data.currency,
+      transactionReference: data.transaction_reference ?? data.transaction?.reference,
+    };
+  }
+
+  private async call(path: string, init: { method: string; body?: string }): Promise<any> {
+    let response: Response;
+    try {
+      response = await fetch(`${this.baseUrl}${path}`, {
+        ...init,
+        headers: { Authorization: `Bearer ${this.requireSecretKey()}`, "Content-Type": "application/json" },
+      });
+    } catch (err: any) {
+      if (err instanceof ServiceUnavailableException) throw err;
+      this.logger.error(`Network error calling Paystack ${path}: ${err.message}`);
+      throw new BadGatewayException("Payment gateway is temporarily unavailable. Please retry.");
+    }
+    const body = (await response.json().catch(() => ({}))) as any;
+    if (!response.ok || !body.status) {
+      this.logger.error(`Paystack ${init.method} ${path} failed: ${body.message ?? response.status}`);
+      throw new BadGatewayException(body.message || "Payment gateway request failed");
+    }
+    return body;
+  }
+
+  private requireSecretKey(): string {
+    if (!this.secretKey) throw new ServiceUnavailableException("Payment gateway is not configured");
+    return this.secretKey;
+  }
+
   /**
    * Verifies incoming webhook HMAC-SHA512 signature against the raw request body.
    * Uses crypto.timingSafeEqual to prevent timing attacks.
    */
   verifyWebhookSignature(rawBody: Buffer | string, signature: string): boolean {
-    if (!rawBody || !signature) {
+    if (!rawBody || !signature || !this.webhookSecret) {
       return false;
     }
 

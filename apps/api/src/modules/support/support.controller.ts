@@ -1,4 +1,6 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from "@nestjs/common";
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from "@nestjs/common";
+import type { Request } from "express";
+import { Throttle } from "@nestjs/throttler";
 import { ApiBearerAuth, ApiOperation, ApiTags } from "@nestjs/swagger";
 import { AccountRoleType } from "../auth/entities/account-role.entity";
 import { CurrentUser } from "../../common/decorators/current-user.decorator";
@@ -17,6 +19,7 @@ export class SupportController {
   constructor(private readonly supportService: SupportService) {}
 
   @Post("tickets")
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @ApiOperation({ summary: "Create a private support ticket" })
   create(@CurrentUser("id") creatorId: string, @Body() dto: CreateSupportTicketDto): Promise<SupportTicket> {
     return this.supportService.createTicket(creatorId, dto);
@@ -30,7 +33,7 @@ export class SupportController {
 
   @Get("tickets/:id")
   @ApiOperation({ summary: "Get one of the authenticated user's support tickets" })
-  getMine(@CurrentUser("id") creatorId: string, @Param("id") ticketId: string): Promise<SupportTicket> {
+  getMine(@CurrentUser("id") creatorId: string, @Param("id", ParseUUIDPipe) ticketId: string): Promise<SupportTicket> {
     return this.supportService.getForCreator(ticketId, creatorId);
   }
 
@@ -48,9 +51,10 @@ export class SupportController {
   @ApiOperation({ summary: "Update a support ticket as authorized support staff" })
   updateByStaff(
     @CurrentUser("id") staffId: string,
-    @Param("id") ticketId: string,
+    @Param("id", ParseUUIDPipe) ticketId: string,
     @Body() dto: UpdateSupportTicketDto,
+    @Req() req: Request,
   ): Promise<SupportTicket> {
-    return this.supportService.updateByStaff(ticketId, staffId, dto);
+    return this.supportService.updateByStaff(ticketId, staffId, dto, { ip: req.ip, userAgent: req.get("user-agent") });
   }
 }

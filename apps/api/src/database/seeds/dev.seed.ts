@@ -1,6 +1,8 @@
 import "reflect-metadata";
 import { AppDataSource } from "../data-source";
 import * as argon2 from "argon2";
+import { randomBytes } from "node:crypto";
+import { assertSafeSeedTarget } from "./seed-guard";
 
 async function hashPassword(plain: string): Promise<string> {
   return argon2.hash(plain, {
@@ -12,6 +14,7 @@ async function hashPassword(plain: string): Promise<string> {
 }
 
 export async function runDevSeed() {
+  assertSafeSeedTarget();
   console.log("Connecting to PostgreSQL to run development seed...");
   await AppDataSource.initialize();
   console.log("Connected to database successfully.");
@@ -54,20 +57,21 @@ export async function runDevSeed() {
   // 2. Seed Users
   console.log("Hashing passwords and seeding test user accounts...");
   const userPasswordHash = await hashPassword("Password123!");
-  const adminPasswordHash = await hashPassword("AdminPassword123!");
+  // Random per run and printed once; never a well-known admin password.
+  const adminPassword = randomBytes(18).toString("base64url");
+  const adminPasswordHash = await hashPassword(adminPassword);
 
   // Accounts
+  const createdAdmin: unknown[] = await AppDataSource.query(
+    `INSERT INTO accounts (id, email, phone, password_hash, full_name, is_active, is_phone_verified, is_email_verified)
+     VALUES ('018f2d5e-8b1a-7b29-b68e-9c2b4c1a7a01', 'admin@quickerrand.app', '+2348000000000', $1, 'System Super Admin', TRUE, TRUE, TRUE)
+     ON CONFLICT (email) DO NOTHING
+     RETURNING id`,
+    [adminPasswordHash],
+  );
   await AppDataSource.query(`
     INSERT INTO accounts (id, email, phone, password_hash, full_name, is_active, is_phone_verified, is_email_verified)
     VALUES 
-      (
-        '018f2d5e-8b1a-7b29-b68e-9c2b4c1a7a01',
-        'admin@quickerrand.app',
-        '+2348000000000',
-        '${adminPasswordHash}',
-        'System Super Admin',
-        TRUE, TRUE, TRUE
-      ),
       (
         '018f2d5e-8b1a-7b29-b68e-9c2b4c1a7a02',
         'buyer@quickerrand.app',
@@ -257,6 +261,14 @@ export async function runDevSeed() {
         FALSE
       )
     ON CONFLICT (slug) DO NOTHING;
+  `);
+
+  // Seeded demo stores/runner are pre-approved (columns from migration 1730480000010). Gas is never granted.
+  await AppDataSource.query(`UPDATE vendors SET status = 'APPROVED' WHERE is_verified = TRUE AND status = 'PENDING'`);
+  await AppDataSource.query(`
+    UPDATE runner_profiles
+       SET eligible_services = ARRAY['FOOD_AND_DRINKS','GROCERIES','SEND_PACKAGE','CUSTOM_ERRAND']
+     WHERE status = 'APPROVED' AND eligible_services = '{}'
   `);
 
   // 6. Seed Catalog Items & Options
@@ -462,7 +474,11 @@ export async function runDevSeed() {
   console.log("SEEDING COMPLETED SUCCESSFULLY!");
   console.log("------------------------------------------------------------------------");
   console.log("TEST CREDENTIALS:");
-  console.log("  • Super Admin:  admin@quickerrand.app  / AdminPassword123!");
+  console.log(
+    createdAdmin.length > 0
+      ? `  • Super Admin:  admin@quickerrand.app  / ${adminPassword}   (shown once; store it now)`
+      : "  • Super Admin:  admin@quickerrand.app  (already existed; password unchanged)",
+  );
   console.log("  • Buyer:        buyer@quickerrand.app  / Password123!");
   console.log("  • Vendor Owner: vendor@quickerrand.app / Password123!");
   console.log("  • Runner:       runner@quickerrand.app / Password123!");

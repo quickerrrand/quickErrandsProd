@@ -33,6 +33,7 @@ export class DispatchSweeperService {
         status: OfferStatus.OFFERED,
         expiresAt: LessThan(now),
       },
+      take: 200,
     });
 
     if (expiredOffers.length === 0) {

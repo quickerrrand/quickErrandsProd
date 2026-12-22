@@ -8,7 +8,7 @@ import {
   OnGatewayDisconnect,
 } from "@nestjs/websockets";
 import { Server, Socket } from "socket.io";
-import { Logger } from "@nestjs/common";
+import { Logger, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { JwtService } from "@nestjs/jwt";
 import { InjectRepository } from "@nestjs/typeorm";
@@ -20,6 +20,7 @@ import { Vendor } from "../vendors/entities/vendor.entity";
 import { FulfillmentJob } from "./entities/fulfillment-job.entity";
 import { RunnerAssignment, AssignmentStatus } from "./entities/runner-assignment.entity";
 import { RunnerService } from "../runners/runner.service";
+import { resolveVendorMember } from "../vendors/vendor.service";
 import type { JwtPayload } from "../auth/jwt.strategy";
 
 export interface RunnerPositionPayload {
@@ -41,11 +42,13 @@ export interface OrderStatusPayload {
 @WebSocketGateway({
   namespace: "/tracking",
 })
-export class TrackingGateway implements OnGatewayConnection, OnGatewayDisconnect {
+export class TrackingGateway implements OnGatewayConnection, OnGatewayDisconnect, OnModuleInit, OnModuleDestroy {
   @WebSocketServer()
   server!: Server;
 
   private readonly logger = new Logger(TrackingGateway.name);
+  private recheckTimer?: NodeJS.Timeout;
+  static readonly RECHECK_INTERVAL_MS = 60_000;
 
   constructor(
     private readonly jwtService: JwtService,
@@ -84,11 +87,70 @@ export class TrackingGateway implements OnGatewayConnection, OnGatewayDisconnect
         id: account.id,
         roles: account.roles?.map((role) => role.role) || [],
       };
+      client.data.exp = payload.exp;
+      client.join(`account:${account.id}`);
       this.logger.debug(`Authenticated tracking client connected: ${client.id}`);
     } catch {
       client.emit("error", { message: "Tracking session is invalid" });
       client.disconnect(true);
     }
+  }
+
+  onModuleInit() {
+    this.recheckTimer = setInterval(() => {
+      this.recheckAllSockets().catch((err) => this.logger.warn(`Tracking session recheck failed: ${err.message}`));
+    }, TrackingGateway.RECHECK_INTERVAL_MS);
+    this.recheckTimer.unref?.();
+  }
+
+  onModuleDestroy() {
+    if (this.recheckTimer) clearInterval(this.recheckTimer);
+  }
+
+  /** Called on account suspension / session revocation: drops every live socket of the account. */
+  disconnectAccount(accountId: string): void {
+    this.server?.in(`account:${accountId}`).disconnectSockets(true);
+  }
+
+  /** A runner who is no longer assigned stops receiving the order's live updates. */
+  evictFromOrder(orderId: string, accountId: string): void {
+    this.server?.in(`account:${accountId}`).socketsLeave(`order:${orderId}`);
+  }
+
+  /** Every 60 s: expired/suspended sessions are dropped and order rooms re-authorized. */
+  async recheckAllSockets(): Promise<void> {
+    if (!this.server) return;
+    const sockets = await this.server.fetchSockets();
+    for (const socket of sockets) {
+      const client = socket as unknown as Socket;
+      if (!(await this.isSessionValid(client))) {
+        socket.disconnect(true);
+        continue;
+      }
+      for (const room of socket.rooms) {
+        if (room.startsWith("order:") && !(await this.canAccessOrder(client, room.slice("order:".length)))) {
+          socket.leave(room);
+        }
+      }
+    }
+  }
+
+  /** Token not expired and account still active. */
+  private async isSessionValid(client: Socket): Promise<boolean> {
+    const actor = this.getActor(client);
+    if (!actor) return false;
+    const exp = client.data?.exp;
+    if (typeof exp === "number" && exp * 1000 <= Date.now()) return false;
+    const account = await this.accountRepo.findOne({ where: { id: actor.id } });
+    return !!account?.isActive;
+  }
+
+  /** Re-checked on every inbound event; an invalid session is disconnected. */
+  private async ensureSession(client: Socket): Promise<boolean> {
+    if (await this.isSessionValid(client)) return true;
+    client.emit?.("error", { message: "Tracking session has expired" });
+    client.disconnect?.(true);
+    return false;
   }
 
   handleDisconnect(client: Socket) {
@@ -103,6 +165,7 @@ export class TrackingGateway implements OnGatewayConnection, OnGatewayDisconnect
     if (!data?.orderId) {
       return { event: "error", message: "orderId is required" };
     }
+    if (!(await this.ensureSession(client))) return { event: "error", message: "Tracking session is invalid" };
     if (!(await this.canAccessOrder(client, data.orderId))) {
       return { event: "error", message: "You are not allowed to track this order" };
     }
@@ -134,6 +197,7 @@ export class TrackingGateway implements OnGatewayConnection, OnGatewayDisconnect
     if (!data?.runnerId) {
       return { event: "error", message: "runnerId is required" };
     }
+    if (!(await this.ensureSession(client))) return { event: "error", message: "Tracking session is invalid" };
     const actor = this.getActor(client);
     const runner = actor ? await this.runnerService.getProfileById(data.runnerId) : null;
     if (!runner || runner.accountId !== actor?.id) {
@@ -160,13 +224,14 @@ export class TrackingGateway implements OnGatewayConnection, OnGatewayDisconnect
   }
 
   @SubscribeMessage("join_user_channel")
-  handleJoinUser(
+  async handleJoinUser(
     @ConnectedSocket() client: Socket,
     @MessageBody() data: { userId: string },
   ) {
     if (!data?.userId) {
       return { event: "error", message: "userId is required" };
     }
+    if (!(await this.ensureSession(client))) return { event: "error", message: "Tracking session is invalid" };
     const actor = this.getActor(client);
     if (!actor || actor.id !== data.userId) {
       return { event: "error", message: "You are not allowed to access this user channel" };
@@ -189,9 +254,16 @@ export class TrackingGateway implements OnGatewayConnection, OnGatewayDisconnect
       speedMps?: number;
     },
   ) {
-    if (!data?.orderId || typeof data.latitude !== "number" || typeof data.longitude !== "number") {
+    if (
+      !data?.orderId ||
+      typeof data.latitude !== "number" ||
+      typeof data.longitude !== "number" ||
+      Math.abs(data.latitude) > 90 ||
+      Math.abs(data.longitude) > 180
+    ) {
       return { event: "error", message: "Invalid location update payload" };
     }
+    if (!(await this.ensureSession(client))) return { event: "error", message: "Tracking session is invalid" };
     if (!(await this.isAssignedRunner(client, data.orderId))) {
       return { event: "error", message: "Only the assigned runner may share this location" };
     }
@@ -282,8 +354,10 @@ export class TrackingGateway implements OnGatewayConnection, OnGatewayDisconnect
     if (order.buyerId === actor.id) return true;
 
     if (order.vendorId) {
-      const vendor = await this.vendorRepo.findOne({ where: { id: order.vendorId } });
-      if (vendor?.ownerId === actor.id) return true;
+      const isMember = await resolveVendorMember(this.vendorRepo.manager, order.vendorId, actor.id)
+        .then(() => true)
+        .catch(() => false);
+      if (isMember) return true;
     }
 
     return this.isAssignedRunner(client, orderId);
