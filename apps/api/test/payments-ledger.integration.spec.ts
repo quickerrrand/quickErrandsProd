@@ -194,7 +194,6 @@ describe("settlement and ledger", () => {
   it("posts a balanced capture with no runner, parking the runner share in RUNNER_CLEARING", async () => {
     const orderId = await makeOrder();
     const reference = await attemptFor(orderId, 360000);
-    const clearingBefore = await accountBalance(LedgerAccountType.RUNNER_CLEARING);
 
     await webhook("charge.success", { reference, amount: 1 }); // payload amount is ignored
 
@@ -202,7 +201,14 @@ describe("settlement and ledger", () => {
     expect(capture).toBeTruthy();
     expect(await netOf(capture!.id)).toBe(0);
     const runnerShare = 70000 - Math.round(70000 * 0.15) + 10000;
-    expect((await accountBalance(LedgerAccountType.RUNNER_CLEARING)) - clearingBefore).toBe(runnerShare);
+    // Measure this capture's own postings: RUNNER_CLEARING is shared with test files running in parallel.
+    const clearing = await ledger.getOrCreateAccount(LedgerAccountType.RUNNER_CLEARING);
+    const [{ credit }] = await ds.query(
+      `SELECT COALESCE(SUM(CASE WHEN entry_type='CREDIT' THEN amount_kobo ELSE -amount_kobo END),0) AS credit
+       FROM journal_postings WHERE transaction_id = $1 AND account_id = $2`,
+      [capture!.id, clearing.id],
+    );
+    expect(Number(credit)).toBe(runnerShare);
     expect(await accountBalance(LedgerAccountType.VENDOR_PAYABLE, vendorId)).toBeGreaterThan(0);
     const order = await ds.getRepository(Order).findOneByOrFail({ id: orderId });
     expect(order.status).toBe(OrderStatus.CONFIRMED);
@@ -211,7 +217,14 @@ describe("settlement and ledger", () => {
     await ds.transaction((em) => ledger.recognizeRunnerEarnings(em, orderId, runnerId));
     await ds.transaction((em) => ledger.recognizeRunnerEarnings(em, orderId, runnerId));
     expect(await accountBalance(LedgerAccountType.RUNNER_PAYABLE, runnerId)).toBe(runnerShare);
-    expect(await accountBalance(LedgerAccountType.RUNNER_CLEARING)).toBe(clearingBefore);
+    // Earnings recognition empties this order's share of RUNNER_CLEARING.
+    const [{ net }] = await ds.query(
+      `SELECT COALESCE(SUM(CASE WHEN p.entry_type='DEBIT' THEN p.amount_kobo ELSE -p.amount_kobo END),0) AS net
+       FROM journal_postings p JOIN journal_transactions t ON t.id = p.transaction_id
+       WHERE t.reference_id = $1 AND p.account_id = $2`,
+      [orderId, clearing.id],
+    );
+    expect(Number(net)).toBe(0);
   });
 
   it("routes errand purchase money to ERRAND_PURCHASE_CLEARING, moves to READY_FOR_PICKUP and dispatches", async () => {

@@ -263,7 +263,10 @@ describe("reconciliation (E3)", () => {
     const items = await ds.getRepository(ReconciliationItem).find({ where: [{ reference: settledRef }, { reference: unknownRef }, { reference: ghostLocal }] });
     expect(items.map((i) => i.kind).sort()).toEqual(["CAPTURE_AMOUNT_MISMATCH", "CAPTURE_MISSING_AT_PROVIDER", "CAPTURE_MISSING_LOCALLY"]);
     expect(first.newItems).toBeGreaterThanOrEqual(4);
-    expect((await reconciliation.runDaily()).newItems).toBe(0);
+    // A second run records nothing new for these references (other test files may add their own items meanwhile).
+    await reconciliation.runDaily();
+    const again = await ds.getRepository(ReconciliationItem).find({ where: [{ reference: settledRef }, { reference: unknownRef }, { reference: ghostLocal }] });
+    expect(again.map((i) => i.id).sort()).toEqual(items.map((i) => i.id).sort());
   });
 });
 

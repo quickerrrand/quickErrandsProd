@@ -100,6 +100,8 @@ jobs:
         run: |
           pnpm --filter @quickerrand/api migration:show
           pnpm --filter @quickerrand/api migration:run
+          # API e2e specs (campus, saved locations) expect the dev campuses; the seed refuses non-local hosts.
+          pnpm --filter @quickerrand/api seed
 
       - name: Validate API (lint, types, tests)
         run: |
