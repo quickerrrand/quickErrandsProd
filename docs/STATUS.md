@@ -10,7 +10,7 @@
 | Web (`apps/web`) | Buyer, vendor, runner and admin screens exist. Screens call the API; fixture data appears only when `NEXT_PUBLIC_DEMO_MODE=true` (bannered). Admin modules marked "Not built" below are disabled in the UI. |
 | API (`apps/api`) | Partially implemented NestJS modular monolith: auth, campus, catalog, vendors, runners, orders, pricing, dispatch, payments, ledger, chat, inquiries, notifications, support, admin, workers. |
 | Payments | Paystack integration exists (initialize, verify, webhook, refund). **Untested in production; no live keys used.** Payment simulation exists only when `ENABLE_PAYMENT_SIMULATION=true` outside production. See [ADR-0006](adr/ADR-0006-payment-capture-and-refunds.md). |
-| Runner payouts | **Not built.** Earnings are recognised in the ledger at delivery; money is not paid out. See [ADR-0007](adr/ADR-0007-runner-payouts.md). |
+| Runner/vendor payouts | **Built but switched off** (`ENABLE_PAYOUTS=false`). Earnings are recognised in the ledger at delivery; no money is transferred until the owner approves [ADR-0007](adr/ADR-0007-runner-payouts.md). |
 | Buyer wallet credits / top-ups | Not built and not approved (AGENTS.md, ADR-0004). Refunds go to the original payment method. |
 | Pricing | Versioned pricing policy stored in the database with **seed values pending owner approval**. See [business model](product/business-model.md). |
 | Services | Food & Drinks, Groceries & Shops, Send Package, Custom Errand: built, pre-launch. Cooking Gas: disabled unless `ENABLE_GAS_SERVICE=true` and compliance gates pass. Pharmacy: out of scope. Laundry: later. |
@@ -28,10 +28,10 @@
 | Orders (list, cancel with refund) | Live |
 | Pricing policies (draft, approve by a second admin) | Live |
 | Support tickets | Live |
-| Overview / KPIs | Not built (UI disabled) |
-| Dispatch centre | Not built (UI disabled) |
+| Overview / KPIs | Live |
+| Dispatch centre | Live (retry, reassign) |
 | Services & gates | Not built (UI disabled); controlled by server env flags |
-| Finance & payouts | Not built (UI disabled) |
+| Finance & payouts | Live (reconciliation, disputes, payout batches; transfers off) |
 | Wallets | Not built (UI disabled) |
 | Campuses & zones | Not built (UI disabled) |
 | Promotions | Not built (UI disabled) |
@@ -44,10 +44,9 @@ The audit log is append-only by convention in application code; it is **not** cr
 
 ## Known gaps (high level)
 
-- No runner/vendor payouts, settlement reconciliation, or chargeback handling.
+- Payouts, settlement, reconciliation and disputes are built but untested against real Paystack; transfers are off until ADR-0007 is approved.
 - No legal sign-offs (privacy, consumer terms, university permission, gas, VAT) — see [launch gates](operations/launch-gates.md).
 - MinIO in `docker-compose.yml` is optional and not wired: the storage code always targets Cloudflare R2 (S3 API) for private files and ImageKit for public images.
-- API has no ESLint configuration yet, so CI cannot lint the API.
 
 ## Where to look
 

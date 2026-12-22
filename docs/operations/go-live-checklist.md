@@ -1,10 +1,48 @@
 # Go-live checklist: what is still incomplete
 
-Updated 22 December 2026, after the audit fix pass. Status page: [STATUS.md](../STATUS.md). Legal, partner and regulatory gates: [launch-gates.md](launch-gates.md) (not repeated here).
+Updated 22 December 2026, after the go-live engineering pass. Status page: [STATUS.md](../STATUS.md). Legal, partner and regulatory gates: [launch-gates.md](launch-gates.md) (not repeated here).
 
 Size: **S** ≈ under 2 days, **M** ≈ 1–2 weeks, **L** ≈ 3+ weeks, for one engineer.
 
 **Launch rule:** every row in sections 1–4 is closed, and every gate in launch-gates.md is closed or formally waived by the founder in [DECISIONS.md](../DECISIONS.md).
+
+## Status after the go-live engineering pass (22 December 2026)
+
+"Built" means code and tests exist in this repository and pass locally. It does **not** mean tested against real providers, deployed, or approved. Nothing here closes an owner decision or a legal gate.
+
+| Item | Status | Notes |
+|---|---|---|
+| D1–D8 | **Open: owner** | Code has switches waiting for them: pricing policy approval (D1), `ENABLE_PAYOUTS` (D3/D4), `REFUND_REVERSES_RUNNER_EARNINGS` (D7) |
+| E1 runner payouts | Built, **switched off** | Bank verification, holds, maker-checker batches, transfer webhooks, ledger. Transfers refuse to run unless `ENABLE_PAYOUTS=true`, which needs D3 + ADR-0007 approval |
+| E2 vendor settlement | Built, **switched off** | Same pipeline as E1 |
+| E3 reconciliation | Built | Daily job against Paystack; admin Finance → Reconciliation |
+| E4 refund crash-safety | Built | Adopts an existing Paystack refund before retrying |
+| E5 disputes | Built | Evidence upload still happens on the Paystack dashboard |
+| E6 retention | Built | Daily job. Schedule: runner last location 30 days after last online; chat and attachments 180 days after the order closes; runner ID/gas documents 30 days after rejection or account deletion; vendor documents 30 days after rejection; unused quotes 7 days after expiry; OTPs by Redis TTL. **Counsel must confirm these periods** (launch-gates #5) |
+| E7 runner location | Option (b) built: web-only with screen wake lock, "keep screen open" banner and stale-location warnings | Background tracking still needs a native app (option a) |
+| E8 chat socket | Built | |
+| E9 phone change | Built | |
+| E10 email | Built | Provider Resend (`EMAIL_PROVIDER=resend`); untested with a real key |
+| E11 option groups | Built | Ordering and vendor editing |
+| E12 vendor staff | Built | |
+| E13 runner avatar | Built | |
+| E14 in-flight PINs | Built (migration 0014 backfill) | Backfilled PINs show in the app; no SMS is sent |
+| E15 admin modules | Overview, Dispatch centre, Finance built | Campuses, promotions, broadcasts, analytics, team roles, settings remain disabled (not launch-critical) |
+| E16 second admin | Tool built: `pnpm --filter @quickerrand/api admin:grant <email>` | **Ops:** create at least two SUPER_ADMINs |
+| O1 deployment | Built: Dockerfiles, `docker-compose.prod.yml`, `deploy/release.sh` | Images build and boot locally. See [deployment.md](deployment.md) |
+| O2 staging | Documented + manual deploy workflow | **Ops:** pick a host, fill placeholders, create the environment ([staging.md](staging.md)) |
+| O3 managed DB/Redis | **Open: ops** | |
+| O4 error tracking/logs | Built: Sentry (off without DSN), JSON logs with PII redaction, request ids | **Ops:** create Sentry project, set DSNs |
+| O5 alerting | Built: `/health/live`, `/health/ready`, `/health/ops`; rules in [monitoring.md](monitoring.md) | **Ops:** configure the uptime/alert tool and on-call |
+| O6 backups | Scripts built, local drill passed ([backup-restore.md](backup-restore.md)) | **Ops:** schedule backups and run a production restore drill |
+| O7–O11 | Smoke scripts + ordered [runbook](runbook.md) | **Ops:** set secrets, Paystack live keys/webhook, Termii sender ID, VAPID keys, domain/CORS |
+| O12 push + CI | **Blocked:** Claude has no GitHub access to the repository | CI and deploy workflows have never run on GitHub |
+| Q1 browser e2e | Built: 8 Playwright tests (signup → order → pay → vendor → runner delivers with PIN → admin approve/refund, plus the Paystack-return hard load) pass locally ([apps/web/e2e/README.md](../../apps/web/e2e/README.md)) | Found and fixed: runner offers never shown, vendor could not hand over, admin actions rejected, order page hang after payment, sign-out during navigation. CI job not yet run on GitHub |
+| Q2 API lint | Built: 0 errors (54 `no-explicit-any` warnings, allowed by config) | |
+| Q3 load test | Local smoke passed for orders, webhook burst and claim race ([load-test/README.md](../../load-test/README.md)) | Found and fixed a dispatch-claim deadlock. **Ops:** re-run on staging at forecast peak |
+| Q4 security review | **Open:** needs an external reviewer | |
+| Q5 accessibility | Automated axe checks pass on checkout, tracking and runner screens | **Open:** manual screen-reader and colour-contrast pass |
+| Q6 pilot | **Open** | |
 
 ## 1. Decisions only the owner can make (they block engineering)
 

@@ -22,3 +22,7 @@ Thumbs.db
 coverage/
 pnpm-debug.log*
 dump.rdb
+
+# Deploy-host env files (secrets) and local backups
+deploy/*.env
+backups/
