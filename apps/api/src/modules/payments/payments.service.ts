@@ -7,7 +7,11 @@ import {
   ConflictException,
   ServiceUnavailableException,
   Logger,
+  Optional,
+  Inject,
 } from "@nestjs/common";
+import type Redis from "ioredis";
+import { recordWebhookVerificationFailure } from "../health/ops-counters";
 import { InjectRepository } from "@nestjs/typeorm";
 import { ConfigService } from "@nestjs/config";
 import { Repository, DataSource, EntityManager } from "typeorm";
@@ -25,6 +29,8 @@ import { assertTransition, PAYABLE_STATUSES } from "../orders/order-state";
 import { LedgerService } from "../ledger/ledger.service";
 import { DispatchService } from "../dispatch/dispatch.service";
 import { PaystackService, PaystackRefund } from "./paystack.service";
+import { recordReconciliationItem } from "./entities/reconciliation-item.entity";
+import { enqueueEmailIntent } from "../notifications/notification-intents";
 import { PaymentAttempt, PaymentAttemptStatus } from "./entities/payment-attempt.entity";
 import { PaymentRefund, RefundStatus } from "./entities/payment-refund.entity";
 import {
@@ -42,6 +48,17 @@ const SETTLED_ATTEMPT_STATUSES = [
   PaymentAttemptStatus.REFUNDED,
 ];
 
+/**
+ * Pending owner decision D7: whether a full refund after delivery takes back runner earnings already
+ * recognised. Default true (current behaviour); false = the platform absorbs the runner's share.
+ */
+export function refundReversesRunnerEarnings(config: Pick<ConfigService, "get">): boolean {
+  return String(config.get("REFUND_REVERSES_RUNNER_EARNINGS") ?? "true").toLowerCase() !== "false";
+}
+
+/** Handler for verified Paystack webhook events owned by another module (payouts, disputes). */
+export type PaystackEventHandler = (event: string, data: any) => Promise<void>;
+
 export interface SettlementResult {
   orderId: string;
   attempt: PaymentAttempt;
@@ -52,6 +69,7 @@ export interface SettlementResult {
 @Injectable()
 export class PaymentsService {
   private readonly logger = new Logger(PaymentsService.name);
+  private readonly eventHandlers = new Map<string, PaystackEventHandler>();
 
   constructor(
     @InjectRepository(Order)
@@ -67,6 +85,7 @@ export class PaymentsService {
     private readonly dispatchService: DispatchService,
     private readonly configService: ConfigService,
     private readonly dataSource: DataSource,
+    @Optional() @Inject("REDIS_CLIENT") private readonly redisClient?: Redis,
   ) {}
 
   /**
@@ -292,6 +311,7 @@ export class PaymentsService {
       await em.update(Order, { id: order.id }, { status: order.status });
 
       await this.ledgerService.recordOrderPayment(this.allocationFor(order), em);
+      await enqueueEmailIntent(em, "receipt", order.buyerId, { orderNumber: order.orderNumber, totalKobo: order.totalKobo, currency: "NGN" });
 
       if (dispatchOrderId) {
         // Savepoint: a dispatch failure must not abort the capture transaction.
@@ -330,27 +350,50 @@ export class PaymentsService {
     if (refundId) await this.tryExecuteRefund(refundId);
   }
 
-  /** Outbox handler: asks Paystack to refund. Safe to call repeatedly. */
+  /** Lets another module handle verified webhook events whose name starts with `prefix` (e.g. "transfer."). */
+  registerWebhookHandler(prefix: string, handler: PaystackEventHandler): void {
+    this.eventHandlers.set(prefix, handler);
+  }
+
+  /**
+   * Outbox handler: asks Paystack to refund. Safe to call repeatedly and after a crash: the
+   * requested_at marker is saved before the call, and a marked refund first adopts any refund
+   * Paystack already has for the transaction instead of creating a second one.
+   */
   async executeRefund(refundId: string): Promise<void> {
     const refund = await this.refundRepo.findOne({ where: { id: refundId } });
     if (!refund || refund.status !== RefundStatus.PENDING || refund.providerRefundId) return;
 
-    // shortcut: a crash between Paystack accepting and saving the id makes the retry fail at Paystack
-    // ("already reversed") and land in FAILED outbox for ops; look up existing refunds first if that shows up.
-    const providerRefund = await this.paystackService.createRefund(
-      refund.paymentReference,
-      refund.amountKobo,
-      refund.reason,
-    );
+    let providerRefund: PaystackRefund | undefined;
+    if (refund.requestedAt) providerRefund = await this.findExistingProviderRefund(refund.paymentReference);
+    if (!providerRefund) {
+      await this.refundRepo.update({ id: refund.id }, { requestedAt: new Date() });
+      providerRefund = await this.paystackService.createRefund(refund.paymentReference, refund.amountKobo, refund.reason);
+    }
     await this.refundRepo.update({ id: refund.id }, { providerRefundId: providerRefund.id });
     if (providerRefund.status === "processed" || providerRefund.status === "failed") {
       await this.applyRefundOutcome(refund.id, providerRefund);
     }
   }
 
+  /** A non-failed Paystack refund for this transaction, confirmed against the refund's own record. */
+  private async findExistingProviderRefund(reference: string): Promise<PaystackRefund | undefined> {
+    const candidates = await this.paystackService.listRefundsForTransaction(reference);
+    for (const c of candidates) {
+      if (c.status === "failed") continue;
+      if (c.transactionReference === reference) return c;
+      if (!c.transactionReference) {
+        const full = await this.paystackService.fetchRefund(c.id);
+        if (full.transactionReference === reference && full.status !== "failed") return full;
+      }
+    }
+    return undefined;
+  }
+
   async handleWebhook(rawBody: Buffer | string, signature: string, eventPayload: any): Promise<{ received: boolean }> {
     if (!this.paystackService.verifyWebhookSignature(rawBody, signature)) {
       this.logger.warn("Received Paystack webhook with invalid signature");
+      await recordWebhookVerificationFailure(this.redisClient);
       throw new BadRequestException("Invalid webhook signature");
     }
 
@@ -367,6 +410,11 @@ export class PaymentsService {
             // Unknown references cannot become known by retrying; surface for reconciliation instead.
             if (!(err instanceof NotFoundException)) throw err;
             this.logger.error(`Unmatched Paystack capture ${data.reference}; needs reconciliation`);
+            await recordReconciliationItem(this.dataSource.manager, {
+              kind: "CAPTURE_UNMATCHED",
+              reference: String(data.reference),
+              detail: "charge.success for a reference that matches no order",
+            });
           }
         }
         break;
@@ -387,8 +435,11 @@ export class PaymentsService {
         await this.handleRefundWebhook(data);
         break;
 
-      default:
-        this.logger.log(`Ignored unhandled Paystack webhook event: ${event}`);
+      default: {
+        const prefix = [...this.eventHandlers.keys()].find((p) => event?.startsWith(p));
+        if (prefix && event) await this.eventHandlers.get(prefix)!(event, data);
+        else this.logger.log(`Ignored unhandled Paystack webhook event: ${event}`);
+      }
     }
     return { received: true };
   }
@@ -400,7 +451,12 @@ export class PaymentsService {
       (data.transaction_reference &&
         (await this.refundRepo.findOne({ where: { paymentReference: String(data.transaction_reference) } })));
     if (!refund) {
-      this.logger.error(`Refund webhook for unknown refund ${providerId ?? data.transaction_reference}`);
+      this.logger.error(`Refund webhook for unknown refund ${providerId ?? data.transaction_reference}; needs reconciliation`);
+      await recordReconciliationItem(this.dataSource.manager, {
+        kind: "REFUND_UNKNOWN_WEBHOOK",
+        reference: String(providerId ?? data.transaction_reference ?? "unknown"),
+        detail: "Refund webhook matches no local refund",
+      });
       return;
     }
     const refundProviderId = refund.providerRefundId ?? providerId;
@@ -410,6 +466,12 @@ export class PaymentsService {
     const providerRefund = await this.paystackService.fetchRefund(refundProviderId);
     if (providerRefund.transactionReference && providerRefund.transactionReference !== refund.paymentReference) {
       this.logger.error(`Refund ${refundProviderId} belongs to ${providerRefund.transactionReference}, not ${refund.paymentReference}`);
+      await recordReconciliationItem(this.dataSource.manager, {
+        kind: "REFUND_STATUS_MISMATCH",
+        reference: refundProviderId,
+        orderId: refund.orderId,
+        detail: `Provider refund belongs to ${providerRefund.transactionReference}, local refund is for ${refund.paymentReference}`,
+      });
       return;
     }
     if (!refund.providerRefundId) {
@@ -441,6 +503,14 @@ export class PaymentsService {
         this.logger.error(
           `Refund ${refund.id} processed ${providerRefund.amountKobo} kobo, expected ${refund.amountKobo}; needs reconciliation`,
         );
+        await recordReconciliationItem(em, {
+          kind: "REFUND_AMOUNT_MISMATCH",
+          reference: providerRefund.id,
+          orderId: refund.orderId,
+          localAmountKobo: refund.amountKobo,
+          providerAmountKobo: providerRefund.amountKobo,
+          detail: "Processed refund amount differs from the requested amount",
+        });
       }
       refund.status = RefundStatus.PROCESSED;
       refund.processedAt = new Date();
@@ -451,7 +521,9 @@ export class PaymentsService {
         lock: { mode: "pessimistic_write" },
       });
       if (attempt.status === PaymentAttemptStatus.SUCCEEDED) {
-        await this.ledgerService.reverseOrderCapture(em, refund.orderId, refund.reason);
+        await this.ledgerService.reverseOrderCapture(em, refund.orderId, refund.reason, {
+          keepRunnerEarnings: !refundReversesRunnerEarnings(this.configService),
+        });
         await em.update(
           PaymentIntent,
           { orderId: refund.orderId, status: PaymentStatus.PAID },
@@ -462,6 +534,10 @@ export class PaymentsService {
       }
       attempt.status = PaymentAttemptStatus.REFUNDED;
       await em.save(PaymentAttempt, attempt);
+      const order = await em.findOne(Order, { where: { id: refund.orderId }, select: ["id", "buyerId", "orderNumber"] });
+      if (order) {
+        await enqueueEmailIntent(em, "refund", order.buyerId, { orderNumber: order.orderNumber, amountKobo: refund.amountKobo, currency: "NGN" });
+      }
     });
   }
 
@@ -484,6 +560,7 @@ export class PaymentsService {
         status: RefundStatus.PENDING,
         providerRefundId: null,
         failureReason: null,
+        requestedAt: null,
       });
       refundId = existing.id;
     } else {

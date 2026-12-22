@@ -42,6 +42,43 @@ export interface PaystackRefund {
   transactionReference?: string;
 }
 
+export interface PaystackTransactionSummary {
+  reference: string;
+  status: string;
+  amountKobo: number;
+  currency: string;
+}
+
+export interface PaystackDispute {
+  id: string;
+  status: string;
+  resolution: string | null;
+  refundAmountKobo: number;
+  currency: string;
+  transactionReference?: string;
+  transactionAmountKobo?: number;
+  dueAt?: string | null;
+}
+
+export type PaystackTransferStatus =
+  | "pending" | "otp" | "received" | "success" | "failed" | "reversed" | "abandoned" | "blocked" | "rejected";
+
+export interface PaystackTransfer {
+  reference: string;
+  status: PaystackTransferStatus;
+  amountKobo: number;
+  transferCode?: string;
+  failureReason?: string;
+}
+
+export interface PaystackBank {
+  name: string;
+  code: string;
+}
+
+/** Thrown when a lookup returns 404 so callers can tell "not there" from "gateway down". */
+export class PaystackNotFoundError extends Error {}
+
 @Injectable()
 export class PaystackService {
   private readonly logger = new Logger(PaystackService.name);
@@ -179,6 +216,116 @@ export class PaystackService {
     return this.toRefund(body.data);
   }
 
+  /** Refunds already recorded at Paystack for a transaction (crash recovery before creating another). */
+  async listRefundsForTransaction(transactionReference: string): Promise<PaystackRefund[]> {
+    const body = await this.call(`/refund?reference=${encodeURIComponent(transactionReference)}&perPage=50`, { method: "GET" });
+    return (body.data ?? []).map((d: any) => this.toRefund(d));
+  }
+
+  /** One page of refunds created in [from, to]. */
+  async listRefunds(from: Date, to: Date, page: number, perPage = 100): Promise<PaystackRefund[]> {
+    const q = `from=${from.toISOString()}&to=${to.toISOString()}&perPage=${perPage}&page=${page}`;
+    const body = await this.call(`/refund?${q}`, { method: "GET" });
+    return (body.data ?? []).map((d: any) => this.toRefund(d));
+  }
+
+  /** One page of successful transactions created in [from, to]. */
+  async listTransactions(from: Date, to: Date, page: number, perPage = 100): Promise<PaystackTransactionSummary[]> {
+    const q = `status=success&from=${from.toISOString()}&to=${to.toISOString()}&perPage=${perPage}&page=${page}`;
+    const body = await this.call(`/transaction?${q}`, { method: "GET" });
+    return (body.data ?? []).map((d: any) => ({
+      reference: String(d.reference),
+      status: d.status,
+      amountKobo: Number(d.amount),
+      currency: String(d.currency ?? "NGN").toUpperCase(),
+    }));
+  }
+
+  /** Authoritative dispute (chargeback) record; webhook bodies are never trusted. */
+  async fetchDispute(disputeId: string): Promise<PaystackDispute> {
+    const body = await this.call(`/dispute/${encodeURIComponent(disputeId)}`, { method: "GET" });
+    const d = body.data;
+    return {
+      id: String(d.id),
+      status: d.status,
+      resolution: d.resolution ?? null,
+      refundAmountKobo: Number(d.refund_amount) || Number(d.transaction?.amount) || 0,
+      currency: String(d.currency ?? d.transaction?.currency ?? "NGN").toUpperCase(),
+      transactionReference: d.transaction?.reference ?? d.transaction_reference,
+      transactionAmountKobo: d.transaction?.amount != null ? Number(d.transaction.amount) : undefined,
+      dueAt: d.due_at ?? null,
+    };
+  }
+
+  async listBanks(): Promise<PaystackBank[]> {
+    const banks: PaystackBank[] = [];
+    let next: string | null = null;
+    for (let i = 0; i < 10; i++) {
+      const cursor = next ? `&next=${encodeURIComponent(next)}` : "";
+      const body = await this.call(`/bank?country=nigeria&currency=NGN&perPage=100&use_cursor=true${cursor}`, { method: "GET" });
+      for (const b of body.data ?? []) if (b.active !== false && !b.is_deleted) banks.push({ name: b.name, code: String(b.code) });
+      next = body.meta?.next ?? null;
+      if (!next) break;
+    }
+    return banks;
+  }
+
+  /** Bank-verified account holder name for a NUBAN. */
+  async resolveAccount(accountNumber: string, bankCode: string): Promise<{ accountName: string }> {
+    const q = `account_number=${encodeURIComponent(accountNumber)}&bank_code=${encodeURIComponent(bankCode)}`;
+    const body = await this.call(`/bank/resolve?${q}`, { method: "GET" });
+    return { accountName: String(body.data.account_name) };
+  }
+
+  async createTransferRecipient(name: string, accountNumber: string, bankCode: string): Promise<{ recipientCode: string }> {
+    const body = await this.call("/transferrecipient", {
+      method: "POST",
+      body: JSON.stringify({ type: "nuban", name, account_number: accountNumber, bank_code: bankCode, currency: "NGN" }),
+    });
+    return { recipientCode: String(body.data.recipient_code) };
+  }
+
+  /**
+   * Moves money out of the Paystack balance. Fails closed unless ENABLE_PAYOUTS is true (ADR-0007 is
+   * still Proposed). Initiation is not success: only the transfer webhook or verifyTransfer is.
+   */
+  async initiateTransfer(input: { amountKobo: number; recipientCode: string; reference: string; reason: string }): Promise<PaystackTransfer> {
+    if (String(this.configService.get("ENABLE_PAYOUTS") ?? "false").toLowerCase() !== "true") {
+      throw new ServiceUnavailableException("Payouts are disabled (ENABLE_PAYOUTS=false)");
+    }
+    if (!Number.isSafeInteger(input.amountKobo) || input.amountKobo <= 0) {
+      throw new BadRequestException("Transfer amount must be a positive integer in kobo");
+    }
+    const body = await this.call("/transfer", {
+      method: "POST",
+      body: JSON.stringify({
+        source: "balance",
+        amount: input.amountKobo,
+        currency: "NGN",
+        recipient: input.recipientCode,
+        reference: input.reference,
+        reason: input.reason.slice(0, 100),
+      }),
+    });
+    return this.toTransfer(body.data, input.reference);
+  }
+
+  /** Authoritative transfer status; throws PaystackNotFoundError if Paystack has no such reference. */
+  async verifyTransfer(reference: string): Promise<PaystackTransfer> {
+    const body = await this.call(`/transfer/verify/${encodeURIComponent(reference)}`, { method: "GET" });
+    return this.toTransfer(body.data, reference);
+  }
+
+  private toTransfer(data: any, reference: string): PaystackTransfer {
+    return {
+      reference: String(data?.reference ?? reference),
+      status: data?.status,
+      amountKobo: Number(data?.amount),
+      transferCode: data?.transfer_code,
+      failureReason: typeof data?.reason_for_failure === "string" ? data.reason_for_failure : undefined,
+    };
+  }
+
   private toRefund(data: any): PaystackRefund {
     return {
       id: String(data.id),
@@ -202,8 +349,9 @@ export class PaystackService {
       throw new BadGatewayException("Payment gateway is temporarily unavailable. Please retry.");
     }
     const body = (await response.json().catch(() => ({}))) as any;
+    if (response.status === 404) throw new PaystackNotFoundError(body.message || `Paystack ${path} not found`);
     if (!response.ok || !body.status) {
-      this.logger.error(`Paystack ${init.method} ${path} failed: ${body.message ?? response.status}`);
+      this.logger.error(`Paystack ${init.method} ${path.split("?")[0]} failed: ${body.message ?? response.status}`);
       throw new BadGatewayException(body.message || "Payment gateway request failed");
     }
     return body;

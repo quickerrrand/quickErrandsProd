@@ -6,6 +6,7 @@ import { Order, OrderStatus } from "../orders/entities/order.entity";
 import { RunnerAssignment, AssignmentStatus } from "../dispatch/entities/runner-assignment.entity";
 import { VendorMember } from "../vendors/entities/vendor-member.entity";
 import { StorageService, isOwnedUploadKey } from "../../common/storage/storage.service";
+import { TrackingGateway } from "../dispatch/tracking.gateway";
 
 export type ChatRole = "buyer" | "vendor" | "runner";
 
@@ -36,6 +37,7 @@ export class ChatService {
     @InjectRepository(RunnerAssignment)
     private readonly assignmentRepo: Repository<RunnerAssignment>,
     private readonly storageService?: StorageService,
+    private readonly trackingGateway?: TrackingGateway,
   ) {}
 
   /** Returns the order and the caller's role in it, or throws 404/403. */
@@ -76,7 +78,10 @@ export class ChatService {
       this.chatRepo.create({ orderId, senderId, messageText: text.trim(), attachmentKey: attachmentKey ?? null, isRead: false }),
     );
     const withSender = (await this.chatRepo.findOne({ where: { id: saved.id }, relations: ["sender"] })) ?? saved;
-    return this.toView(withSender, role);
+    const view = await this.toView(withSender, role);
+    // Only authorized participants are in the order room (join is checked by TrackingGateway); REST stays the write path.
+    this.trackingGateway?.emitToOrder(orderId, "chat:message", view);
+    return view;
   }
 
   async getMessages(actorId: string, orderId: string): Promise<ChatMessageView[]> {

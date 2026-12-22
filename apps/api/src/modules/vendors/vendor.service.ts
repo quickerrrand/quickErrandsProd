@@ -1,5 +1,6 @@
 import {
   Injectable,
+  Optional,
   NotFoundException,
   BadRequestException,
   ForbiddenException,
@@ -14,8 +15,10 @@ import { VendorMember, VendorMemberRole, VENDOR_ROLE_PERMISSIONS } from "./entit
 import { Campus } from "../campus/entities/campus.entity";
 import { AccountRole, AccountRoleType } from "../auth/entities/account-role.entity";
 import { Account } from "../auth/entities/account.entity";
-import { OutboxMessage } from "../../common/outbox/entities/outbox-message.entity";
 import { isOpenAt } from "./opening-hours";
+import { PaystackService } from "../payments/paystack.service";
+import { savePayoutAccount, verifyBankAccount } from "../payouts/payout-accounts";
+import { enqueuePayoutAccountChanged } from "../notifications/notification-intents";
 import {
   ChangeBankAccountDto,
   CreateVendorDto,
@@ -79,6 +82,8 @@ export class VendorService {
     private readonly campusRepo: Repository<Campus>,
     @InjectRepository(AccountRole)
     private readonly roleRepo: Repository<AccountRole>,
+    @Optional()
+    private readonly paystack?: PaystackService,
   ) {}
 
   /** Any user may apply; the vendor starts PENDING and closed, and cannot sell until an admin approves it. */
@@ -265,39 +270,46 @@ export class VendorService {
   }
 
   /**
-   * Owner-only, password re-authenticated bank change. Only bank code + last 4 digits are stored;
-   * payouts are held for 48h and the owner is notified (outbox) so a hijacked session can't drain earnings silently.
+   * Owner-only, password re-authenticated bank change. The account is verified with the bank (Paystack
+   * resolve) and registered as a transfer recipient; only bank code, last 4 digits and the bank-verified
+   * name are stored. Payouts are held for 48h and the owner is notified (outbox) so a hijacked session
+   * can't drain earnings silently.
    */
   async changeBankAccount(vendorId: string, accountId: string, dto: ChangeBankAccountDto): Promise<Vendor> {
-    return this.vendorRepo.manager.transaction(async (em) => {
-      await resolveVendorMember(em, vendorId, accountId, "payouts:write");
-      const account = await em
-        .createQueryBuilder(Account, "a")
-        .addSelect("a.passwordHash")
-        .where("a.id = :id", { id: accountId })
-        .getOne();
-      const ok = account?.passwordHash ? await argon2.verify(account.passwordHash, dto.password).catch(() => false) : false;
-      if (!ok) throw new UnauthorizedException("Password confirmation failed");
+    const manager = this.vendorRepo.manager;
+    const { vendor: current } = await resolveVendorMember(manager, vendorId, accountId, "payouts:write");
+    const account = await manager
+      .createQueryBuilder(Account, "a")
+      .addSelect("a.passwordHash")
+      .where("a.id = :id", { id: accountId })
+      .getOne();
+    const ok = account?.passwordHash ? await argon2.verify(account.passwordHash, dto.password).catch(() => false) : false;
+    if (!ok) throw new UnauthorizedException("Password confirmation failed");
 
+    // Network calls happen before the transaction so no row lock is held while Paystack answers.
+    if (!this.paystack) throw new Error("PaystackService is not available");
+    const verified = await verifyBankAccount(
+      this.paystack,
+      dto.bankCode,
+      dto.accountNumber,
+      current.name,
+      account?.fullName,
+    );
+
+    return manager.transaction(async (em) => {
       const vendor = await em.findOne(Vendor, { where: { id: vendorId }, lock: { mode: "pessimistic_write" } });
       if (!vendor) throw new NotFoundException("Vendor not found");
       vendor.bankCode = dto.bankCode;
       vendor.bankAccountLast4 = dto.accountNumber.slice(-4);
       vendor.bankAccountChangedAt = new Date();
       const saved = await em.save(vendor);
-      await em.save(OutboxMessage, em.create(OutboxMessage, {
-        eventType: "notification.vendor_bank_account_changed",
-        aggregateType: "vendor",
-        aggregateId: vendor.id,
-        payload: {
-          userId: vendor.ownerId,
-          vendorId: vendor.id,
-          bankCode: dto.bankCode,
-          accountLast4: saved.bankAccountLast4,
-          payoutsHeldUntil: new Date(saved.bankAccountChangedAt!.getTime() + PAYOUT_HOLD_AFTER_BANK_CHANGE_MS).toISOString(),
-        },
-      }));
-      return saved;
+      await savePayoutAccount(em, "VENDOR", vendor.id, { bankCode: dto.bankCode, accountNumber: dto.accountNumber, ...verified });
+      await enqueuePayoutAccountChanged(em, vendor.ownerId, {
+        vendorId: vendor.id,
+        accountLast4: saved.bankAccountLast4!,
+        payoutsHeldUntil: new Date(saved.bankAccountChangedAt!.getTime() + PAYOUT_HOLD_AFTER_BANK_CHANGE_MS).toISOString(),
+      });
+      return Object.assign(saved, { bankAccountName: verified.accountName, bankAccountNameMatches: verified.nameMatches });
     });
   }
 

@@ -107,7 +107,7 @@ describe("Auth E2E Workflow", () => {
     await request(app.getHttpServer()).get("/api/v1/auth/me").expect(401);
   });
 
-  it("POST /api/v1/auth/refresh rotates via cookie; replaying the old token revokes the session", async () => {
+  it("POST /api/v1/auth/refresh rotates via cookie; reusing the old token beyond one resend revokes the session", async () => {
     const res = await request(app.getHttpServer())
       .post("/api/v1/auth/refresh")
       .set("Cookie", [`quickerrand_refresh_token=${refreshToken}`])
@@ -116,6 +116,9 @@ describe("Auth E2E Workflow", () => {
     expect(rotated).toBeTruthy();
     expect(rotated).not.toBe(refreshToken);
 
+    // One immediate resend is tolerated (a navigation can abort the response that carried the new cookie)...
+    await request(app.getHttpServer()).post("/api/v1/auth/refresh").set("Cookie", [`quickerrand_refresh_token=${refreshToken}`]).expect(200);
+    // ...any further reuse is treated as theft and ends the whole session.
     await request(app.getHttpServer()).post("/api/v1/auth/refresh").set("Cookie", [`quickerrand_refresh_token=${refreshToken}`]).expect(401);
     await request(app.getHttpServer()).post("/api/v1/auth/refresh").set("Cookie", [`quickerrand_refresh_token=${rotated}`]).expect(401);
     // The access token of the revoked session stops working immediately.

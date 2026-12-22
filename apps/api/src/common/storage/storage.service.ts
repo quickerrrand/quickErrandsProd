@@ -1,6 +1,6 @@
 import { Injectable, BadRequestException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { randomUUID } from "node:crypto";
 // ImageKit uses CommonJS `export =`, so this import form preserves its constructor
@@ -170,5 +170,10 @@ export class StorageService {
     });
 
     return getSignedUrl(this.s3Client, command, { expiresIn });
+  }
+
+  /** Permanently deletes a private object (retention purges). Deleting a missing key succeeds. */
+  async deletePrivateObject(fileKey: string): Promise<void> {
+    await this.s3Client.send(new DeleteObjectCommand({ Bucket: this.privateBucket, Key: fileKey }));
   }
 }

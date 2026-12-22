@@ -36,6 +36,10 @@ export class PaymentRefund {
   @Column({ name: "failure_reason", type: "text", nullable: true })
   failureReason?: string | null;
 
+  /** Set before asking Paystack; if set and no provider id is known, look for an existing refund first. */
+  @Column({ name: "requested_at", type: "timestamptz", nullable: true })
+  requestedAt?: Date | null;
+
   @Column({ name: "processed_at", type: "timestamptz", nullable: true })
   processedAt?: Date | null;
 

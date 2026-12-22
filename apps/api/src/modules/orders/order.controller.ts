@@ -23,6 +23,7 @@ import {
   ConfirmPriceRevisionDto,
   CreateOrderDto,
   CreatePricingPolicyDto,
+  PricingReasonDto,
   HandoverPinDto,
   OrderQuoteRequestDto,
   OrderQuoteResponseDto,
@@ -207,12 +208,17 @@ export class AdminOrderController {
 
   @Post("pricing-policies")
   async createPolicy(@CurrentUser("id") adminId: string, @Body() dto: CreatePricingPolicyDto) {
-    return this.pricingService.createDraft(adminId, dto);
+    const { reasonCode, note, ...input } = dto;
+    return this.pricingService.createDraft(adminId, input, { reasonCode, note });
   }
 
   @Post("pricing-policies/:id/approve")
   @HttpCode(HttpStatus.OK)
-  async approvePolicy(@CurrentUser("id") adminId: string, @Param("id", ParseUUIDPipe) id: string) {
-    return this.pricingService.approve(adminId, id);
+  async approvePolicy(
+    @CurrentUser("id") adminId: string,
+    @Param("id", ParseUUIDPipe) id: string,
+    @Body() reason: PricingReasonDto,
+  ) {
+    return this.pricingService.approve(adminId, id, reason);
   }
 }

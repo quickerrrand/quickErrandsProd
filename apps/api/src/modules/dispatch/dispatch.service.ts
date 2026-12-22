@@ -27,6 +27,7 @@ import { LedgerService } from "../ledger/ledger.service";
 import { applyTransition } from "../orders/order-state";
 import { runnerEarningsKobo } from "../orders/pricing.service";
 import { resolveVendorMember } from "../vendors/vendor.service";
+import { avatarPublicUrl } from "../auth/auth.service";
 import { MAX_PIN_ATTEMPTS, derivePin, hashPin, newPinNonce, pinMatches, PinPurpose } from "./handover-pin";
 
 export interface RunnerCapacityResult {
@@ -75,6 +76,7 @@ export interface AssignedRunnerView {
   id: string;
   name: string;
   vehicle?: string;
+  avatarUrl?: string | null;
   phone?: string;
   status?: string;
   jobStatus?: string;
@@ -291,6 +293,10 @@ export class DispatchService {
   ): Promise<{ assignment: Pick<RunnerAssignment, "id" | "jobId" | "status" | "assignedAt">; job: RunnerJobView }> {
     try {
       const assignmentId = await this.dataSource.transaction(async (em) => {
+        // Lock the job before the offer: every claimant of this job then queues on the same row instead of deadlocking.
+        const target = await em.findOne(DispatchOffer, { where: { id: offerId }, select: { id: true, jobId: true } });
+        if (!target) throw new NotFoundException(`Offer ${offerId} not found`);
+        await em.findOne(FulfillmentJob, { where: { id: target.jobId }, lock: { mode: "pessimistic_write" } });
         const offer = await em.findOne(DispatchOffer, { where: { id: offerId }, lock: { mode: "pessimistic_write" } });
         if (!offer) throw new NotFoundException(`Offer ${offerId} not found`);
         if (offer.runnerId !== runnerId) throw new ForbiddenException("This dispatch offer was not addressed to you");
@@ -360,7 +366,7 @@ export class DispatchService {
         job,
       };
     } catch (err: any) {
-      if (err?.code === "23505" || err?.message?.includes("idx_runner_assignment_single_winner")) {
+      if (["23505", "40P01", "55P03"].includes(err?.code) || err?.message?.includes("idx_runner_assignment_single_winner")) {
         throw new ConflictException("Offer already claimed by another runner");
       }
       throw err;
@@ -510,6 +516,96 @@ export class DispatchService {
     }
   }
 
+  // ---------------------------------------------------------------- admin dispatch centre
+
+  /**
+   * Admin "retry matching": expires the current wave's open offers and sends a new wave now.
+   * Runs in the caller's transaction (the caller writes the audit row). Returns the offers sent.
+   */
+  async adminRetryJob(em: EntityManager, jobId: string): Promise<{ job: FulfillmentJob; offers: DispatchOffer[] }> {
+    const job = await em.findOne(FulfillmentJob, { where: { id: jobId }, lock: { mode: "pessimistic_write" } });
+    if (!job) throw new NotFoundException("Dispatch job not found");
+    if (job.status !== JobStatus.SEARCHING_RUNNER) throw new ConflictException("Only jobs still searching for a runner can be retried");
+    const order = await em.findOne(Order, { where: { id: job.orderId } });
+    if (!order || order.status !== OrderStatus.READY_FOR_PICKUP) throw new ConflictException("The order is not waiting for a runner");
+    await this.expireOpenOffers(em, job.id);
+    return { job, offers: await this.sendWave(em, job, order) };
+  }
+
+  /**
+   * Admin reassignment before pickup: releases the current runner (assignment UNASSIGNED), puts the order
+   * back to READY_FOR_PICKUP, rotates the PIN nonce so the released runner's PINs stop working, then either
+   * offers the job directly to `runnerId` or sends a new wave. Returns the released runner's account so the
+   * caller can evict it from the order room after commit.
+   */
+  async adminReassignJob(
+    em: EntityManager,
+    jobId: string,
+    runnerId?: string,
+  ): Promise<{ job: FulfillmentJob; offers: DispatchOffer[]; releasedAccountId: string | null; releasedRunnerId: string | null }> {
+    const job = await em.findOne(FulfillmentJob, { where: { id: jobId }, lock: { mode: "pessimistic_write" } });
+    if (!job) throw new NotFoundException("Dispatch job not found");
+    if (job.status !== JobStatus.RUNNER_ASSIGNED && job.status !== JobStatus.ARRIVED_AT_PICKUP) {
+      throw new ConflictException("Only jobs assigned but not yet picked up can be reassigned; after pickup handle it through support");
+    }
+    const order = await em.findOne(Order, { where: { id: job.orderId }, lock: { mode: "pessimistic_write" } });
+    if (!order) throw new NotFoundException("Order not found");
+    applyTransition("DISPATCH", order, OrderStatus.READY_FOR_PICKUP);
+
+    const active = await em.findOne(RunnerAssignment, { where: { jobId, status: AssignmentStatus.ACCEPTED }, lock: { mode: "pessimistic_write" } });
+    let released: RunnerProfile | null = null;
+    if (active) {
+      active.status = AssignmentStatus.UNASSIGNED;
+      await em.save(RunnerAssignment, active);
+      released = await em.findOne(RunnerProfile, { where: { id: active.runnerId } });
+    }
+    if (runnerId && runnerId === released?.id) throw new BadRequestException("Choose a different runner than the one being released");
+
+    const pinNonce = newPinNonce();
+    Object.assign(job, {
+      status: JobStatus.SEARCHING_RUNNER,
+      pinNonce,
+      pickupPinHash: hashPin(order.id, derivePin(order.id, "pickup", pinNonce)),
+      deliveryPinHash: hashPin(order.id, derivePin(order.id, "delivery", pinNonce)),
+      pinAttempts: 0,
+      pinLockedAt: null,
+      needsSupport: false,
+    });
+    await em.save(FulfillmentJob, job);
+    await em.save(Order, order);
+    await this.expireOpenOffers(em, job.id);
+
+    const offers = runnerId ? [await this.directOffer(em, job, order, runnerId)] : await this.sendWave(em, job, order);
+    return { job, offers, releasedAccountId: released?.accountId ?? null, releasedRunnerId: released?.id ?? null };
+  }
+
+  /** One offer to an admin-chosen runner; the same eligibility rules as claimOffer apply. */
+  private async directOffer(em: EntityManager, job: FulfillmentJob, order: Order, runnerId: string): Promise<DispatchOffer> {
+    const runner = await em.findOne(RunnerProfile, { where: { id: runnerId }, relations: ["presence"] });
+    if (!runner || runner.status !== RunnerStatus.APPROVED || !runner.isVerified) throw new BadRequestException("Runner is not approved");
+    if (!runner.presence?.isOnline) throw new BadRequestException("Runner is offline");
+    if (runner.accountId === order.buyerId) throw new BadRequestException("A runner cannot deliver their own order");
+    if (!isRunnerEligibleFor(runner, order.serviceType)) throw new BadRequestException("Runner is not eligible for this service");
+    if (runner.campusId !== order.campusId) throw new BadRequestException("Runner is on a different campus");
+    job.wave = (job.wave ?? 0) + 1;
+    await em.save(FulfillmentJob, job);
+    const offer = await em.save(
+      DispatchOffer,
+      em.create(DispatchOffer, { jobId: job.id, runnerId, status: OfferStatus.OFFERED, expiresAt: new Date(Date.now() + offerTtlMs()), wave: job.wave }),
+    );
+    this.trackingGateway?.broadcastRunnerOffer(runnerId, this.toOfferView(offer, order, runner.presence));
+    return offer;
+  }
+
+  private async expireOpenOffers(em: EntityManager, jobId: string): Promise<void> {
+    await em
+      .createQueryBuilder()
+      .update(DispatchOffer)
+      .set({ status: OfferStatus.EXPIRED })
+      .where("job_id = :jobId AND status = :status", { jobId, status: OfferStatus.OFFERED })
+      .execute();
+  }
+
   /** Pure read: offers the dispatcher already sent to this runner that are still open. */
   async listOffersForRunner(runnerId: string): Promise<OfferView[]> {
     const offers = await this.offerRepo.find({
@@ -650,6 +746,7 @@ export class DispatchService {
       id: runner.id,
       name: maskedName,
       vehicle: vehicleMap[runner.vehicleType] || runner.vehicleType,
+      avatarUrl: avatarPublicUrl(runner.account?.avatarKey),
       // Contact details only while the delivery is in progress.
       phone: active ? runner.account?.phone || undefined : undefined,
       status: job.status === JobStatus.PICKED_UP ? "IN_TRANSIT" : job.status === JobStatus.DELIVERED ? "DELIVERED" : assignment.status,

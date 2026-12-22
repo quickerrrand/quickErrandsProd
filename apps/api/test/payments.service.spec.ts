@@ -9,7 +9,7 @@ describe("PaymentsService trust boundaries", () => {
   let paystack: Record<string, ReturnType<typeof vi.fn>>;
   let attemptRepo: Record<string, ReturnType<typeof vi.fn>>;
   let orderRepo: Record<string, ReturnType<typeof vi.fn>>;
-  let dataSource: { transaction: ReturnType<typeof vi.fn> };
+  let dataSource: { transaction: ReturnType<typeof vi.fn>; manager: { query: ReturnType<typeof vi.fn> } };
   let service: PaymentsService;
 
   beforeEach(() => {
@@ -19,7 +19,7 @@ describe("PaymentsService trust boundaries", () => {
     };
     attemptRepo = { findOne: vi.fn().mockResolvedValue(null), update: vi.fn() };
     orderRepo = { findOne: vi.fn() };
-    dataSource = { transaction: vi.fn() };
+    dataSource = { transaction: vi.fn(), manager: { query: vi.fn().mockResolvedValue([{ id: "r1" }]) } };
     service = new PaymentsService(
       orderRepo as any,
       attemptRepo as any,
@@ -46,6 +46,8 @@ describe("PaymentsService trust boundaries", () => {
       service.handleWebhook("raw", "sig", { event: "charge.success", data: { reference: "QE-x", amount: 999999 } }),
     ).resolves.toEqual({ received: true });
     expect(paystack.verifyTransaction).toHaveBeenCalledWith("QE-x");
+    // The unmatched capture becomes a reconciliation item instead of only a log line.
+    expect(dataSource.manager.query.mock.calls[0][1].slice(0, 2)).toEqual(["CAPTURE_UNMATCHED", "QE-x"]);
   });
 
   it("refuses a verification response for a different reference", async () => {

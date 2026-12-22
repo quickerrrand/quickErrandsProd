@@ -37,7 +37,7 @@ describe("DispatchService", () => {
       assignment: null as any,
     };
     em = {
-      findOne: vi.fn(async (cls: any, opts: any) => {
+      findOne: vi.fn(async (cls: any, _opts: any) => {
         if (cls === Order) return s.order;
         if (cls === FulfillmentJob) return s.job;
         if (cls === DispatchOffer) return s.offer;

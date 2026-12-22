@@ -28,6 +28,7 @@ import { WorkerModule } from "./modules/workers/worker.module";
 import { LedgerModule } from "./modules/ledger/ledger.module";
 import { InquiryModule } from "./modules/inquiries/inquiry.module";
 import { PaymentsModule } from "./modules/payments/payments.module";
+import { PayoutsModule } from "./modules/payouts/payouts.module";
 import { NotificationModule } from "./modules/notifications/notification.module";
 import { SupportModule } from "./modules/support/support.module";
 
@@ -61,6 +62,7 @@ import { SupportModule } from "./modules/support/support.module";
     LedgerModule,
     InquiryModule,
     PaymentsModule,
+    PayoutsModule,
     NotificationModule,
     SupportModule,
     BullModule.forRootAsync({

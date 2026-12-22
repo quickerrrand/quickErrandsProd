@@ -77,4 +77,18 @@ describe("ChatService (Order-Scoped Messaging)", () => {
     orderRepo.findOne.mockResolvedValue(order({ status: OrderStatus.DELIVERED, updatedAt: new Date(Date.now() - 3600_000) }));
     await expect(chatService.sendMessage(BUYER, "order-1", "thanks")).resolves.toBeDefined();
   });
+
+  it("emits the saved message DTO to the order room over the socket", async () => {
+    const gateway = { emitToOrder: vi.fn() };
+    const svc = new ChatService(chatRepo, orderRepo, assignmentRepo, storage, gateway as any);
+    const sent = await svc.sendMessage(BUYER, "order-1", "On my way down");
+    expect(gateway.emitToOrder).toHaveBeenCalledWith("order-1", "chat:message", sent);
+  });
+
+  it("does not emit when the send is rejected", async () => {
+    const gateway = { emitToOrder: vi.fn() };
+    const svc = new ChatService(chatRepo, orderRepo, assignmentRepo, storage, gateway as any);
+    await expect(svc.sendMessage("intruder", "order-1", "x")).rejects.toThrow(ForbiddenException);
+    expect(gateway.emitToOrder).not.toHaveBeenCalled();
+  });
 });

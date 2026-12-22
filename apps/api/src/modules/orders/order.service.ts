@@ -24,6 +24,7 @@ import { applyTransition, PAYABLE_STATUSES } from "./order-state";
 import { assertServiceEnabled, serviceTypeForVendorCategory } from "./service-availability";
 import { Vendor, VendorStatus } from "../vendors/entities/vendor.entity";
 import { resolveVendorMember } from "../vendors/vendor.service";
+import { avatarPublicUrl } from "../auth/auth.service";
 import { isOpenAt, CAMPUS_TIMEZONE } from "../vendors/opening-hours";
 import { CatalogItem } from "../catalog/entities/catalog-item.entity";
 import { Campus } from "../campus/entities/campus.entity";
@@ -961,6 +962,7 @@ export class OrderService {
               id: r.id,
               name: parts.length > 1 ? `${parts[0]} ${parts[1][0]}.` : parts[0],
               vehicle: r.vehicleType,
+              avatarUrl: avatarPublicUrl(r.account?.avatarKey),
               phone: assignment!.status === AssignmentStatus.ACCEPTED ? r.account?.phone || undefined : undefined,
               status: assignment!.status,
               jobStatus: job!.status,

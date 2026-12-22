@@ -9,10 +9,18 @@ import cookieParser = require("cookie-parser");
 import { AppModule } from "./app.module";
 import { createCorsOriginValidator, parseAllowedOrigins } from "./config/cors.policy";
 import { TrackingIoAdapter } from "./common/adapters/tracking-io.adapter";
+import { createAppLogger } from "./common/logging/json-logger";
+import { requestIdMiddleware } from "./common/logging/request-context";
+import { initSentry } from "./common/logging/sentry";
+
+initSentry("api");
 
 async function bootstrap() {
   const logger = new Logger("Bootstrap");
-  const app = await NestFactory.create<NestExpressApplication>(AppModule, { rawBody: true });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { rawBody: true, bufferLogs: true });
+  app.useLogger(createAppLogger("api"));
+  app.enableShutdownHooks();
+  app.use(requestIdMiddleware);
   const config = app.get(ConfigService);
 
   // Behind the load balancer req.ip must be the client address, or rate limits key on the proxy.

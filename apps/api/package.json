@@ -16,7 +16,12 @@
     "migration:generate": "pnpm typeorm migration:generate",
     "migration:run": "pnpm typeorm migration:run",
     "migration:revert": "pnpm typeorm migration:revert",
-    "seed": "ts-node src/database/seeds/dev.seed.ts"
+    "migration:show": "pnpm typeorm migration:show",
+    "migration:run:prod": "node node_modules/typeorm/cli.js migration:run -d dist/database/data-source.js",
+    "start:worker": "node dist/worker",
+    "lint": "eslint src test",
+    "seed": "ts-node src/database/seeds/dev.seed.ts",
+    "admin:grant": "ts-node src/scripts/admin-grant.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.750.0",
@@ -33,6 +38,7 @@
     "@nestjs/throttler": "^6.4.0",
     "@nestjs/typeorm": "^11.0.0",
     "@nestjs/websockets": "^11.0.10",
+    "@sentry/node": "^11.29.0",
     "argon2": "^0.41.1",
     "bullmq": "^5.41.0",
     "class-transformer": "^0.5.1",
@@ -51,6 +57,7 @@
     "web-push": "^4.0.0"
   },
   "devDependencies": {
+    "@eslint/js": "^9.39.5",
     "@nestjs/cli": "^11.0.4",
     "@nestjs/schematics": "^11.0.1",
     "@nestjs/testing": "^11.0.10",
@@ -61,9 +68,11 @@
     "@types/pg": "^8.11.11",
     "@types/supertest": "^6.0.2",
     "@types/web-push": "^3.6.4",
+    "eslint": "^9.39.5",
     "supertest": "^7.0.0",
     "ts-node": "^10.9.2",
     "typescript": "^5.7.3",
+    "typescript-eslint": "^8.72.0",
     "unplugin-swc": "^1.5.1",
     "vitest": "^3.0.5"
   }

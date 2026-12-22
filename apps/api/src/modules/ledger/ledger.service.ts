@@ -6,10 +6,10 @@ import {
   Logger,
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { Repository, DataSource, IsNull } from "typeorm";
+import { Repository, DataSource, IsNull, In } from "typeorm";
 import { EntityManager } from "typeorm";
 import { Order } from "../orders/entities/order.entity";
-import { PaymentIntent, PaymentStatus } from "../orders/entities/payment-intent.entity";
+import { PaymentStatus } from "../orders/entities/payment-intent.entity";
 import { Vendor } from "../vendors/entities/vendor.entity";
 import { RunnerProfile } from "../runners/entities/runner-profile.entity";
 import {
@@ -40,6 +40,8 @@ export const DEFAULT_SPLIT_RATES = { vendorCommissionBps: 1000, platformDelivery
 
 export const ORDER_REF = "ORDER";
 export const PAYMENT_ATTEMPT_REF = "PAYMENT_ATTEMPT";
+export const PAYOUT_REF = "PAYOUT";
+export const DISPUTE_REF = "DISPUTE";
 
 type Line = { accountId: string; signedKobo: number }; // + debit, - credit
 const NULL_OWNER = "00000000-0000-0000-0000-000000000000";
@@ -155,12 +157,118 @@ export class LedgerService {
     ]);
   }
 
-  /** Mirrors the order's capture (and any recognized runner earnings). Idempotent; no-op if never captured. */
-  async reverseOrderCapture(em: EntityManager, orderId: string, reason: string): Promise<void> {
+  /**
+   * Mirrors the order's capture (and any recognized runner earnings). Idempotent; no-op if never captured.
+   * keepRunnerEarnings (owner decision D7): the runner keeps recognised earnings and PLATFORM_REVENUE
+   * absorbs that share instead of the runner's payable.
+   */
+  async reverseOrderCapture(
+    em: EntityManager,
+    orderId: string,
+    reason: string,
+    opts: { keepRunnerEarnings?: boolean } = {},
+  ): Promise<void> {
     const net = await this.netByAccount(em, orderId, ["CAPTURE", "RUNNER_EARNING"]);
     if (net.size === 0) return;
     const lines = [...net].map(([accountId, signedKobo]) => ({ accountId, signedKobo: -signedKobo }));
+    if (opts.keepRunnerEarnings) {
+      const runnerPayables = await em.find(LedgerAccount, {
+        where: { id: In(lines.map((l) => l.accountId)), accountType: LedgerAccountType.RUNNER_PAYABLE },
+      });
+      const platform = await this.getOrCreateAccount(LedgerAccountType.PLATFORM_REVENUE, undefined, em);
+      for (const line of lines) {
+        if (runnerPayables.some((a) => a.id === line.accountId)) line.accountId = platform.id;
+      }
+    }
     await this.post(em, ORDER_REF, orderId, "CAPTURE_REVERSAL", `Refund of order ${orderId}: ${reason}`, lines);
+  }
+
+  /**
+   * Lost chargeback (ADR-0006 extension). Paystack takes `amountKobo` from our balance.
+   * Choice: a full-amount loss is treated like a refund (capture portions reversed: vendor, runner per D7,
+   * platform, tax); a partial loss is absorbed by PLATFORM_REVENUE, because claiming a partial amount back
+   * from a vendor or runner is a policy decision ops makes manually. Idempotent per dispute.
+   */
+  async recordDisputeLoss(
+    em: EntityManager,
+    disputeId: string,
+    orderId: string | null,
+    amountKobo: number,
+    opts: { keepRunnerEarnings?: boolean } = {},
+  ): Promise<void> {
+    if (amountKobo <= 0) return;
+    const cash = await this.getOrCreateAccount(LedgerAccountType.CASH_GATEWAY_RECEIVABLE, undefined, em);
+    const captured = orderId ? await this.netByAccount(em, orderId, ["CAPTURE"]) : new Map<string, number>();
+    const capturedKobo = captured.get(cash.id) ?? 0;
+    if (orderId && capturedKobo > 0 && amountKobo === capturedKobo) {
+      if (await this.findTransaction(em, ORDER_REF, orderId, "CAPTURE_REVERSAL")) {
+        this.logger.error(`Dispute ${disputeId} lost on already-refunded order ${orderId}; absorbing as platform loss`);
+      } else {
+        await this.reverseOrderCapture(em, orderId, `chargeback ${disputeId} lost`, opts);
+        return;
+      }
+    }
+    const platform = await this.getOrCreateAccount(LedgerAccountType.PLATFORM_REVENUE, undefined, em);
+    await this.post(em, DISPUTE_REF, disputeId, "DISPUTE_LOSS", `Chargeback ${disputeId} lost`, [
+      { accountId: platform.id, signedKobo: amountKobo },
+      { accountId: cash.id, signedKobo: -amountKobo },
+    ]);
+  }
+
+  /** Paid transfer: the payee's payable is settled from gateway cash. Idempotent per payout. */
+  async recordPayout(
+    em: EntityManager,
+    payoutId: string,
+    payable: LedgerAccountType.RUNNER_PAYABLE | LedgerAccountType.VENDOR_PAYABLE,
+    ownerId: string,
+    amountKobo: number,
+  ): Promise<void> {
+    const account = await this.getOrCreateAccount(payable, ownerId, em);
+    const cash = await this.getOrCreateAccount(LedgerAccountType.CASH_GATEWAY_RECEIVABLE, undefined, em);
+    await this.post(em, PAYOUT_REF, payoutId, "PAYOUT", `Payout ${payoutId}`, [
+      { accountId: account.id, signedKobo: amountKobo },
+      { accountId: cash.id, signedKobo: -amountKobo },
+    ]);
+  }
+
+  /** Failed/reversed transfer after it was posted: the money is owed to the payee again. No-op if never posted. */
+  async reversePayout(em: EntityManager, payoutId: string, reason: string): Promise<void> {
+    const payout = await this.findTransaction(em, PAYOUT_REF, payoutId, "PAYOUT");
+    if (!payout) return;
+    const postings = await em.find(JournalPosting, { where: { transactionId: payout.id } });
+    await this.post(
+      em,
+      PAYOUT_REF,
+      payoutId,
+      "PAYOUT_REVERSAL",
+      `Payout ${payoutId} ${reason}`,
+      postings.map((p) => ({ accountId: p.accountId, signedKobo: p.entryType === EntryType.DEBIT ? -p.amountKobo : p.amountKobo })),
+    );
+  }
+
+  /** Credit-normal balances of every payable account of a type, keyed by owner id. */
+  async payableBalances(em: EntityManager, accountType: LedgerAccountType): Promise<Map<string, number>> {
+    const rows: Array<{ owner_id: string; balance: string }> = await em.query(
+      `SELECT a.owner_id, COALESCE(SUM(CASE WHEN p.entry_type = 'CREDIT' THEN p.amount_kobo ELSE -p.amount_kobo END), 0) AS balance
+       FROM ledger_accounts a JOIN journal_postings p ON p.account_id = a.id
+       WHERE a.account_type = $1 AND a.owner_id IS NOT NULL
+       GROUP BY a.owner_id`,
+      [accountType],
+    );
+    return new Map(rows.map((r) => [r.owner_id, Number(r.balance)]));
+  }
+
+  /** Sum of credit-normal balances per account type (debit-normal for CASH_GATEWAY_RECEIVABLE). */
+  async totalsByType(): Promise<Record<string, number>> {
+    const rows: Array<{ account_type: string; net: string }> = await this.dataSource.query(
+      `SELECT a.account_type, COALESCE(SUM(CASE WHEN p.entry_type = 'CREDIT' THEN p.amount_kobo ELSE -p.amount_kobo END), 0) AS net
+       FROM ledger_accounts a JOIN journal_postings p ON p.account_id = a.id GROUP BY a.account_type`,
+    );
+    const out: Record<string, number> = {};
+    for (const r of rows) {
+      out[r.account_type] = r.account_type === LedgerAccountType.CASH_GATEWAY_RECEIVABLE ? -Number(r.net) : Number(r.net);
+    }
+    return out;
   }
 
   /** Captured money that cannot be applied to its order is owed back to the buyer. */

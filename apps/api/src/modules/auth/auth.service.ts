@@ -36,6 +36,8 @@ import { Order } from "../orders/entities/order.entity";
 import { TERMINAL_STATUSES } from "../orders/order-state";
 import { Vendor } from "../vendors/entities/vendor.entity";
 import { TrackingGateway } from "../dispatch/tracking.gateway";
+import { EmailService } from "../notifications/services/email.service";
+import { enqueueEmailIntent } from "../notifications/notification-intents";
 
 export interface AuthUserView {
   id: string;
@@ -43,6 +45,7 @@ export interface AuthUserView {
   phone: string;
   fullName: string;
   phoneVerified: boolean;
+  emailVerified: boolean;
   avatarUrl: string | null;
   roles: string[];
   activeRole: string;
@@ -59,6 +62,12 @@ export interface AuthTokensResult {
 
 export type AuthResponseBody = Omit<AuthTokensResult, "refreshToken">;
 
+/** Public CDN URL for an AVATAR upload key (public bucket), or null. */
+export function avatarPublicUrl(key: string | null | undefined, domain = process.env.R2_PUBLIC_DOMAIN): string | null {
+  if (!key) return null;
+  return `${(domain || "https://cdn.quickerrand.app").replace(/\/$/, "")}/${key}`;
+}
+
 /** Deterministic fallback when no stored default role applies. */
 const ROLE_PRIORITY: AccountRoleType[] = [
   AccountRoleType.BUYER,
@@ -68,6 +77,8 @@ const ROLE_PRIORITY: AccountRoleType[] = [
   AccountRoleType.SUPER_ADMIN,
 ];
 
+/** How long a just-rotated refresh token may be resent once (aborted-response race) before it counts as theft. */
+const REFRESH_REUSE_GRACE_SECONDS = 30;
 const GENERIC_LOGIN_ERROR = "Invalid credentials";
 const MIN_AGE_YEARS = 18;
 const ADMIN_REFRESH_TTL_SECONDS = 12 * 60 * 60;
@@ -82,6 +93,7 @@ interface RefreshRecord {
  *  refresh:<sha256(token)>      -> {accountId, familyId}     live token, consumed atomically with GETDEL
  *  refresh_used:<sha256(token)> -> familyId                   rotated token marker (reuse detection)
  *  refresh_family:<familyId>    -> accountId                  session; access tokens carry it as `sid`
+ *  refresh_grace:<sha256(token)> -> {accountId, familyId}  one resend allowed for REFRESH_REUSE_GRACE_SECONDS
  *  account_sessions:<accountId> -> set of familyIds           for revoke-all
  */
 @Injectable()
@@ -102,6 +114,7 @@ export class AuthService {
     private readonly otpService: OtpService,
     private readonly smsService: SmsService,
     private readonly moduleRef: ModuleRef,
+    private readonly emailService?: EmailService,
   ) {}
 
   // ---------------------------------------------------------------- registration & login
@@ -167,6 +180,17 @@ export class AuthService {
     const raw = await this.redisClient.getdel(`refresh:${tokenHash}`);
 
     if (!raw) {
+      // A navigation can abort the response that carried the rotated cookie, so the browser resends the old token
+      // seconds later. Allow that once within the grace window (as Auth0's reuse interval does) instead of logging out.
+      const grace = await this.redisClient.getdel(`refresh_grace:${tokenHash}`);
+      if (grace) {
+        const { accountId, familyId } = JSON.parse(grace) as RefreshRecord;
+        const account =
+          (await this.redisClient.get(`refresh_family:${familyId}`)) === accountId
+            ? await this.accountRepo.findOne({ where: { id: accountId }, relations: ["roles"] })
+            : null;
+        if (account && this.isUsable(account)) return this.issueSession(account, this.rolesOf(account), familyId);
+      }
       const reusedFamily = await this.redisClient.get(`refresh_used:${tokenHash}`);
       if (reusedFamily) {
         // A rotated token came back: assume theft and end the whole session family.
@@ -191,6 +215,7 @@ export class AuthService {
 
     const ttl = this.refreshTtlFor(this.rolesOf(account));
     await this.redisClient.set(`refresh_used:${tokenHash}`, record.familyId, "EX", ttl);
+    await this.redisClient.set(`refresh_grace:${tokenHash}`, raw, "EX", REFRESH_REUSE_GRACE_SECONDS);
     return this.issueSession(account, this.rolesOf(account), record.familyId);
   }
 
@@ -220,6 +245,19 @@ export class AuthService {
     for (const familyId of families) pipeline.del(`refresh_family:${familyId}`);
     pipeline.del(sessionsKey);
     await pipeline.exec();
+    this.disconnectSockets(accountId);
+  }
+
+  /** Revokes every refresh session except `keepSessionId` (the caller's own). */
+  async revokeOtherSessions(accountId: string, keepSessionId?: string): Promise<void> {
+    const sessionsKey = `account_sessions:${accountId}`;
+    const families = (await this.redisClient.smembers(sessionsKey)).filter((f) => f !== keepSessionId);
+    if (families.length === 0) return;
+    const pipeline = this.redisClient.pipeline();
+    for (const familyId of families) pipeline.del(`refresh_family:${familyId}`);
+    pipeline.srem(sessionsKey, ...families);
+    await pipeline.exec();
+    // Live sockets re-authenticate on reconnect; revoked sessions then fail.
     this.disconnectSockets(accountId);
   }
 
@@ -300,6 +338,109 @@ export class AuthService {
       { passwordHash, phoneVerifiedAt: account.phoneVerifiedAt ?? new Date(), isPhoneVerified: true },
     );
     await this.revokeAllSessions(account.id);
+    // Delivered only if the account has a verified email (checked at delivery).
+    await enqueueEmailIntent(this.accountRepo.manager, "password_changed", account.id).catch((err) =>
+      this.logger.warn(`Could not queue password-changed email: ${(err as Error).message}`),
+    );
+  }
+
+  // ---------------------------------------------------------------- phone & email change
+
+  /** Sends a code to the NEW number. The code is bound to this account and that number. */
+  async sendPhoneChangeOtp(accountId: string, newPhoneInput: string): Promise<void> {
+    const newPhone = this.requirePhone(newPhoneInput);
+    const account = await this.accountRepo.findOne({ where: { id: accountId } });
+    if (!account || !this.isUsable(account)) throw new UnauthorizedException("Session is no longer valid");
+    if (account.phone === newPhone) throw new BadRequestException("That is already your phone number");
+    if (await this.accountRepo.findOne({ where: { phone: newPhone } })) {
+      throw new ConflictException("That phone number is already in use");
+    }
+    const code = await this.otpService.issue("change_phone", `${accountId}:${newPhone}`);
+    const res = await this.smsService.sendSms(newPhone, `Your QuickErrand code to change your phone number is ${code}. It expires in 10 minutes.`);
+    if (!res.success) throw new BadRequestException("We could not send a code to that number");
+  }
+
+  /** Password re-check, then code; on success the number changes and every other session is signed out. */
+  async verifyPhoneChange(
+    accountId: string,
+    sessionId: string | undefined,
+    input: { newPhone: string; code: string; password: string },
+    meta: { ip?: string; userAgent?: string } = {},
+  ): Promise<void> {
+    const newPhone = this.requirePhone(input.newPhone);
+    const account = await this.findWithPasswordHash({ id: accountId });
+    if (!account || !this.isUsable(account) || !(await this.passwordService.verify(input.password, account.passwordHash))) {
+      throw new UnauthorizedException("Password is incorrect");
+    }
+    if (!(await this.otpService.verify("change_phone", `${accountId}:${newPhone}`, input.code))) {
+      throw new BadRequestException("Invalid or expired code");
+    }
+    const oldPhone = account.phone;
+    try {
+      await this.accountRepo.manager.transaction(async (em) => {
+        await em.update(Account, { id: accountId }, { phone: newPhone, phoneVerifiedAt: new Date(), isPhoneVerified: true });
+        await em.save(AuditLog, em.create(AuditLog, {
+          actorId: accountId,
+          actorRole: "SELF",
+          action: "PHONE_CHANGED",
+          resourceType: "ACCOUNT",
+          resourceId: accountId,
+          // Last digits only: audit rows must not become a phone-number history.
+          beforeState: { phoneLast4: oldPhone.slice(-4) },
+          afterState: { phoneLast4: newPhone.slice(-4) },
+          ipAddress: meta.ip,
+          userAgent: meta.userAgent,
+        }));
+      });
+    } catch (err) {
+      if (err instanceof QueryFailedError && (err.driverError as { code?: string })?.code === "23505") {
+        throw new ConflictException("That phone number is already in use");
+      }
+      throw err;
+    }
+    await this.revokeOtherSessions(accountId, sessionId);
+    // Best effort heads-up to the old number in case the change was not the owner's doing.
+    await this.smsService
+      .sendSms(oldPhone, "Your QuickErrand phone number was just changed. If this was not you, contact support immediately.")
+      .catch(() => undefined);
+  }
+
+  /** Stores the new address as pending and emails it a 6-digit code; the account email changes on verify. */
+  async requestEmailChange(accountId: string, emailInput: string): Promise<void> {
+    const email = emailInput.toLowerCase().trim();
+    const account = await this.accountRepo.findOne({ where: { id: accountId } });
+    if (!account || !this.isUsable(account)) throw new UnauthorizedException("Session is no longer valid");
+    if (account.email === email && account.isEmailVerified) return;
+    const owner = await this.accountRepo.findOne({ where: { email } });
+    if (owner && owner.id !== accountId) throw new ConflictException("That email is already in use");
+    if (!this.emailService) throw new BadRequestException("Email is not available right now");
+    const code = await this.otpService.issue("verify_email", accountId);
+    await this.redisClient.set(`email_pending:${accountId}`, email, "EX", 600);
+    // Sent inline, not via the outbox, so the code is never persisted in the database.
+    await this.emailService.send({
+      to: email,
+      subject: "Confirm your QuickErrand email",
+      text: `Your QuickErrand email confirmation code is ${code}. It expires in 10 minutes.`,
+    });
+  }
+
+  async verifyEmailChange(accountId: string, code: string): Promise<AuthUserView> {
+    const email = await this.redisClient.get(`email_pending:${accountId}`);
+    if (!email || !(await this.otpService.verify("verify_email", accountId, code))) {
+      throw new BadRequestException("Invalid or expired code");
+    }
+    try {
+      await this.accountRepo.update({ id: accountId }, { email, isEmailVerified: true });
+    } catch (err) {
+      if (err instanceof QueryFailedError && (err.driverError as { code?: string })?.code === "23505") {
+        throw new ConflictException("That email is already in use");
+      }
+      throw err;
+    }
+    await this.redisClient.del(`email_pending:${accountId}`);
+    const account = await this.accountRepo.findOne({ where: { id: accountId }, relations: ["roles"] });
+    if (!account) throw new NotFoundException("Account not found");
+    return this.userView(account, this.rolesOf(account));
   }
 
   // ---------------------------------------------------------------- data rights (NDPA)
@@ -436,6 +577,7 @@ export class AuthService {
       phone: account.phone,
       fullName: account.fullName,
       phoneVerified: Boolean(account.phoneVerifiedAt),
+      emailVerified: Boolean(account.isEmailVerified),
       avatarUrl: this.avatarUrl(account.avatarKey),
       roles,
       activeRole: this.resolveActiveRole(account, roles),
@@ -443,15 +585,15 @@ export class AuthService {
   }
 
   avatarUrl(key: string | null | undefined): string | null {
-    if (!key) return null;
-    const domain = (this.configService.get<string>("R2_PUBLIC_DOMAIN") || "https://cdn.quickerrand.app").replace(/\/$/, "");
-    return `${domain}/${key}`;
+    return avatarPublicUrl(key, this.configService.get<string>("R2_PUBLIC_DOMAIN"));
   }
 
-  async updateProfile(accountId: string, fullName: string): Promise<AuthUserView> {
-    const name = fullName.trim();
-    if (!name) throw new BadRequestException("Full name is required");
-    await this.accountRepo.update({ id: accountId }, { fullName: name });
+  async updateProfile(accountId: string, fullName?: string): Promise<AuthUserView> {
+    if (fullName !== undefined) {
+      const name = fullName.trim();
+      if (!name) throw new BadRequestException("Full name is required");
+      await this.accountRepo.update({ id: accountId }, { fullName: name });
+    }
     const account = await this.accountRepo.findOne({ where: { id: accountId }, relations: ["roles"] });
     if (!account) throw new NotFoundException("Account not found");
     return this.userView(account, this.rolesOf(account));

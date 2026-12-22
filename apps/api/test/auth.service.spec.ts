@@ -26,6 +26,7 @@ function fakeRedis() {
       sadd: (k: string, m: string) => { ops.push(() => { if (!sets.has(k)) sets.set(k, new Set()); sets.get(k)!.add(m); }); return c; },
       expire: () => c,
       del: (k: string) => { ops.push(() => { kv.delete(k); sets.delete(k); }); return c; },
+      srem: (k: string, ...m: string[]) => { ops.push(() => m.forEach((x) => sets.get(k)?.delete(x))); return c; },
       exec: async () => { ops.forEach((op) => op()); return []; },
     };
     return c;
@@ -88,6 +89,7 @@ describe("AuthService", () => {
       { issue: vi.fn().mockResolvedValue("123456"), verify: vi.fn() } as any,
       { sendSms: vi.fn().mockResolvedValue({ success: true }) } as any,
       { get: vi.fn(() => gateway) } as any,
+      { send: vi.fn() } as any,
     );
   });
 
@@ -151,9 +153,22 @@ describe("AuthService", () => {
     const second = await service.refresh(first.refreshToken);
     expect(second.refreshToken).not.toBe(first.refreshToken);
 
-    // Replaying the first token is treated as theft: 401 and the session family is gone.
+    // Outside the grace window, replaying the first token is treated as theft: 401 and the session family is gone.
+    for (const key of [...redis.kv.keys()]) if (String(key).startsWith("refresh_grace:")) redis.kv.delete(key);
     await expect(service.refresh(first.refreshToken)).rejects.toThrow(UnauthorizedException);
     await expect(service.refresh(second.refreshToken)).rejects.toThrow(UnauthorizedException);
+  });
+
+  it("allows one resend of a just-rotated token (aborted response), then treats further reuse as theft", async () => {
+    passwordService.verify.mockResolvedValue(true);
+    const first = await service.login({ identifier: "student@abu.edu.ng", password: "p" });
+    const second = await service.refresh(first.refreshToken);
+
+    const resent = await service.refresh(first.refreshToken);
+    expect(resent.refreshToken).not.toBe(second.refreshToken);
+
+    await expect(service.refresh(first.refreshToken)).rejects.toThrow(UnauthorizedException);
+    await expect(service.refresh(resent.refreshToken)).rejects.toThrow(UnauthorizedException);
   });
 
   it("never stores raw refresh tokens in Redis", async () => {
@@ -226,5 +241,86 @@ describe("AuthService", () => {
       await expect(validate({ fullName: "Amina Yusuf", phone: "+2348099999999" })).rejects.toThrow(BadRequestException);
       await expect(validate({ fullName: "" })).rejects.toThrow(BadRequestException);
     });
+  });
+
+  describe("phone change", () => {
+    const NEW = "+2348099999999";
+
+    it("sends the code to the NEW number, bound to the account, and refuses numbers in use", async () => {
+      accountRepo.findOne.mockImplementation(async ({ where }: any) => (where.id ? account : null));
+      await service.sendPhoneChangeOtp(account.id, "08099999999");
+      const otp = (service as any).otpService;
+      expect(otp.issue).toHaveBeenCalledWith("change_phone", `${account.id}:${NEW}`);
+      expect((service as any).smsService.sendSms).toHaveBeenCalledWith(NEW, expect.stringContaining("123456"));
+
+      accountRepo.findOne.mockImplementation(async ({ where }: any) => (where.id ? account : { id: "someone-else" }));
+      await expect(service.sendPhoneChangeOtp(account.id, NEW)).rejects.toThrow(ConflictException);
+      await expect(service.sendPhoneChangeOtp(account.id, account.phone)).rejects.toThrow(BadRequestException);
+    });
+
+    it("re-checks the password before spending the code", async () => {
+      passwordService.verify.mockResolvedValue(false);
+      const otp = (service as any).otpService;
+      await expect(service.verifyPhoneChange(account.id, "sid-1", { newPhone: NEW, code: "123456", password: "bad" })).rejects.toThrow(UnauthorizedException);
+      expect(otp.verify).not.toHaveBeenCalled();
+    });
+
+    it("changes the number, audits last digits only and revokes other sessions but not the current one", async () => {
+      passwordService.verify.mockResolvedValue(true);
+      (service as any).otpService.verify.mockResolvedValue(true);
+      redis.sets.set(`account_sessions:${account.id}`, new Set(["sid-1", "sid-2"]));
+      redis.kv.set("refresh_family:sid-1", account.id);
+      redis.kv.set("refresh_family:sid-2", account.id);
+
+      await service.verifyPhoneChange(account.id, "sid-1", { newPhone: NEW, code: "123456", password: "ok" });
+
+      expect(em.update).toHaveBeenCalledWith(expect.anything(), { id: account.id }, expect.objectContaining({ phone: NEW }));
+      const audit = em.save.mock.calls.find(([, v]: any) => v.action === "PHONE_CHANGED")[1];
+      expect(audit.afterState).toEqual({ phoneLast4: "9999" });
+      expect(JSON.stringify(audit)).not.toContain(account.phone);
+      expect(redis.kv.has("refresh_family:sid-1")).toBe(true);
+      expect(redis.kv.has("refresh_family:sid-2")).toBe(false);
+      expect(gateway.disconnectAccount).toHaveBeenCalledWith(account.id);
+    });
+
+    it("maps a unique race to 409", async () => {
+      passwordService.verify.mockResolvedValue(true);
+      (service as any).otpService.verify.mockResolvedValue(true);
+      const dup = new QueryFailedError("update", [], Object.assign(new Error("dup"), { code: "23505" }));
+      em.update.mockRejectedValueOnce(dup);
+      await expect(service.verifyPhoneChange(account.id, "sid-1", { newPhone: NEW, code: "123456", password: "ok" })).rejects.toThrow(ConflictException);
+    });
+  });
+
+  describe("email change", () => {
+    it("emails a code to the pending address and only switches after verification", async () => {
+      accountRepo.findOne.mockImplementation(async ({ where }: any) => (where.id ? account : null));
+      await service.requestEmailChange(account.id, " New@Example.com ");
+      const email = (service as any).emailService;
+      expect(email.send).toHaveBeenCalledWith(expect.objectContaining({ to: "new@example.com", text: expect.stringContaining("123456") }));
+      expect(accountRepo.update).not.toHaveBeenCalled();
+      expect(redis.kv.get(`email_pending:${account.id}`)).toBe("new@example.com");
+
+      const otp = (service as any).otpService;
+      otp.verify.mockResolvedValue(false);
+      await expect(service.verifyEmailChange(account.id, "000000")).rejects.toThrow(BadRequestException);
+      otp.verify.mockResolvedValue(true);
+      await service.verifyEmailChange(account.id, "123456");
+      expect(accountRepo.update).toHaveBeenCalledWith({ id: account.id }, { email: "new@example.com", isEmailVerified: true });
+      expect(redis.kv.has(`email_pending:${account.id}`)).toBe(false);
+    });
+
+    it("refuses an email owned by another account", async () => {
+      accountRepo.findOne.mockImplementation(async ({ where }: any) => (where.id ? account : { id: "other" }));
+      await expect(service.requestEmailChange(account.id, "taken@example.com")).rejects.toThrow(ConflictException);
+    });
+  });
+
+  it("password reset queues a password-changed email intent", async () => {
+    (service as any).otpService.verify.mockResolvedValue(true);
+    accountRepo.manager.save = vi.fn();
+    accountRepo.manager.create = vi.fn((_e: any, v: any) => v);
+    await service.resetPassword("08012345678", "123456", "NewPassword1!");
+    expect(accountRepo.manager.save).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ eventType: "notification.email.password_changed", aggregateId: account.id }));
   });
 });

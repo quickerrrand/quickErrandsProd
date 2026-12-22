@@ -1,6 +1,7 @@
 import { plainToInstance } from "class-transformer";
 import {
   IsBoolean,
+  IsIn,
   IsEnum,
   IsInt,
   Min,
@@ -188,6 +189,58 @@ export class EnvironmentVariables {
   @IsString()
   @IsOptional()
   CORS_ORIGIN?: string;
+
+  // Money (agent P). Paystack transfers stay off until ADR-0007 is approved by the owner.
+  @IsBoolean()
+  @IsOptional()
+  ENABLE_PAYOUTS: boolean = false;
+
+  @IsInt()
+  @Min(0)
+  @IsOptional()
+  PAYOUT_HOLD_HOURS_NEW_RUNNER: number = 72;
+
+  @IsInt()
+  @Min(0)
+  @IsOptional()
+  PAYOUT_MIN_KOBO: number = 100_000;
+
+  // Pending owner decision D7: does a full refund after delivery take back recognised runner earnings?
+  @IsBoolean()
+  @IsOptional()
+  REFUND_REVERSES_RUNNER_EARNINGS: boolean = true;
+
+  @IsInt()
+  @Min(1)
+  @IsOptional()
+  RECONCILIATION_LOOKBACK_DAYS: number = 3;
+
+  @IsIn(["none", "resend"])
+  @IsOptional()
+  EMAIL_PROVIDER: "none" | "resend" = "none";
+
+  @IsString()
+  @IsOptional()
+  RESEND_API_KEY?: string;
+
+  @IsString()
+  @IsOptional()
+  EMAIL_FROM?: string;
+
+  // Observability (agent O): Sentry is off unless a DSN is set; JSON logs by default in production.
+  @IsString()
+  @IsOptional()
+  SENTRY_DSN?: string;
+
+  @IsIn(["pretty", "json"])
+  @IsOptional()
+  LOG_FORMAT?: "pretty" | "json";
+
+  // Shared secret for GET /health/ops from the monitoring system (header X-Ops-Token).
+  @IsString()
+  @MinLength(32, { message: "OPS_TOKEN must be at least 32 characters long" })
+  @IsOptional()
+  OPS_TOKEN?: string;
 }
 
 /** Secrets that must be explicitly configured in production; there are no safe defaults. */
@@ -204,7 +257,7 @@ export const PRODUCTION_REQUIRED_SECRETS = [
   "R2_SECRET_ACCESS_KEY",
 ] as const;
 
-const BOOLEAN_KEYS = ["ENABLE_PAYMENT_SIMULATION", "ENABLE_GAS_SERVICE", "ENABLE_SWAGGER"] as const;
+const BOOLEAN_KEYS = ["ENABLE_PAYMENT_SIMULATION", "ENABLE_GAS_SERVICE", "ENABLE_SWAGGER", "ENABLE_PAYOUTS", "REFUND_REVERSES_RUNNER_EARNINGS"] as const;
 
 export function validateConfig(config: Record<string, unknown>): EnvironmentVariables {
   // Implicit conversion turns any non-empty string (including "false") into true, so parse flags explicitly.
@@ -236,6 +289,9 @@ export function validateConfig(config: Record<string, unknown>): EnvironmentVari
     const missing = PRODUCTION_REQUIRED_SECRETS.filter((key) => !String(validatedConfig[key] ?? "").trim());
     if (missing.length > 0) {
       throw new Error(`Config validation error: missing required production secrets: ${missing.join(", ")}`);
+    }
+    if (validatedConfig.ENABLE_PAYOUTS) {
+      console.warn("WARNING: ENABLE_PAYOUTS=true in production: Paystack transfers to runners and vendors are live (ADR-0007).");
     }
     if (validatedConfig.ENABLE_PAYMENT_SIMULATION) {
       throw new Error("Config validation error: ENABLE_PAYMENT_SIMULATION must be false in production");

@@ -1,4 +1,4 @@
-import { IsNotEmpty, IsOptional, IsString, IsUrl, Matches, MaxLength, MinLength } from "class-validator";
+import { IsEmail, IsNotEmpty, IsOptional, IsString, IsUrl, Matches, MaxLength, MinLength } from "class-validator";
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
 
 export class LoginDto {
@@ -60,13 +60,49 @@ export class DeleteAccountDto {
   password!: string;
 }
 
-/** Profile edit: name only. Phone changes go through the OTP flow, so `phone` here is rejected by the whitelist. */
+/**
+ * Profile edit: name and/or email. A new email only takes effect after the emailed code is confirmed
+ * (POST /auth/email/verify). Phone changes go through the OTP flow, so `phone` here is rejected by the whitelist.
+ */
 export class UpdateProfileDto {
-  @ApiProperty({ example: "Ibrahim Musa" })
+  @ApiPropertyOptional({ example: "Ibrahim Musa" })
+  @IsOptional()
   @IsString()
   @IsNotEmpty()
   @MaxLength(120)
-  fullName!: string;
+  fullName?: string;
+
+  @ApiPropertyOptional({ example: "ibrahim@example.com" })
+  @IsOptional()
+  @IsEmail()
+  @MaxLength(255)
+  email?: string;
+}
+
+export class CodeDto {
+  @ApiProperty({ example: "123456" })
+  @Matches(/^\d{6}$/, { message: "code must be 6 digits" })
+  code!: string;
+}
+
+export class PhoneChangeOtpDto {
+  @ApiProperty({ example: "08012345678" })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(20)
+  newPhone!: string;
+}
+
+export class PhoneChangeVerifyDto extends PhoneChangeOtpDto {
+  @ApiProperty({ example: "123456" })
+  @Matches(/^\d{6}$/, { message: "code must be 6 digits" })
+  code!: string;
+
+  @ApiProperty({ description: "Current password, re-checked before the number changes" })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(128)
+  password!: string;
 }
 
 export class SetAvatarDto {

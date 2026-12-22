@@ -145,6 +145,26 @@ describe("OrderService", () => {
       await expect(service.calculateOrderQuote("b", bad([OPT_BEEF, OPT_FISH]) as any)).rejects.toThrow(/between 1 and 1/);
     });
 
+    it("enforces every group independently on multi-group items (protein + extras)", async () => {
+      const EXTRA_EGG = "77777777-7777-4777-8777-777777777771";
+      const EXTRA_PLANTAIN = "77777777-7777-4777-8777-777777777772";
+      const EXTRA_SALAD = "77777777-7777-4777-8777-777777777773";
+      state.items = [makeItem({ optionGroups: [
+        ...makeItem().optionGroups,
+        { id: "g2", name: "Extras", minSelectable: 0, maxSelectable: 2, options: [
+          { id: EXTRA_EGG, name: "Egg", priceDeltaKobo: 20000, isAvailable: true },
+          { id: EXTRA_PLANTAIN, name: "Plantain", priceDeltaKobo: 30000, isAvailable: true },
+          { id: EXTRA_SALAD, name: "Salad", priceDeltaKobo: 10000, isAvailable: false },
+        ] },
+      ] })];
+      const req = (optionIds: string[]) => ({ ...quoteReq, items: [{ catalogItemId: ITEM_ID, quantity: 1, optionIds }] });
+      const q = await service.calculateOrderQuote("b", req([OPT_FISH, EXTRA_EGG, EXTRA_PLANTAIN]) as any);
+      expect(q.subtotalKobo).toBe(250000 + 70000 + 20000 + 30000);
+      await expect(service.calculateOrderQuote("b", req([EXTRA_EGG]) as any)).rejects.toThrow(/"Protein".*between 1 and 1/);
+      await expect(service.calculateOrderQuote("b", req([OPT_BEEF, EXTRA_EGG, EXTRA_PLANTAIN, EXTRA_SALAD]) as any)).rejects.toThrow(/unavailable/);
+      await expect(service.calculateOrderQuote("b", req([OPT_BEEF, OPT_FISH, EXTRA_EGG]) as any)).rejects.toThrow(/"Protein"/);
+    });
+
     it("only APPROVED, open vendors can sell", async () => {
       state.vendor = makeVendor({ status: "PENDING" as any });
       await expect(service.calculateOrderQuote("b", quoteReq as any)).rejects.toThrow(ForbiddenException);

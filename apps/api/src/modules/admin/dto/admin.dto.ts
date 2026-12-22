@@ -8,6 +8,7 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
+  IsUUID,
   Max,
   MaxLength,
   Min,
@@ -27,6 +28,20 @@ export const ADMIN_REASON_CODES = [
   "CUSTOMER_COMPLAINTS",
   "USER_REQUEST",
   "REINSTATED_AFTER_REVIEW",
+  "RUNNER_UNRESPONSIVE",
+  "NO_RUNNER_FOUND",
+  "RUNNER_REQUEST",
+  // Finance (payouts, reconciliation)
+  "PROVIDER_CONFIRMED",
+  "LEDGER_CORRECTED",
+  "DUPLICATE",
+  "BANK_DETAILS_CHANGED",
+  "DISPUTE_OPEN",
+  "CHECKS_PASSED",
+  "ISSUE_RESOLVED",
+  "SCHEDULED_PAYOUT_RUN",
+  "MANUAL_PAYOUT_RUN",
+  "REVIEWED_AND_APPROVED",
   "OTHER",
 ] as const;
 export type AdminReasonCode = (typeof ADMIN_REASON_CODES)[number];
@@ -122,4 +137,31 @@ export class IdentityDocumentQueryDto {
   @IsOptional()
   @IsIn(["studentId", "nationalId"])
   type?: "studentId" | "nationalId";
+}
+
+export class DispatchJobsQueryDto extends PageQueryDto {
+  @IsOptional()
+  @IsIn(["DISPATCH_PENDING", "SEARCHING_RUNNER", "RUNNER_ASSIGNED", "ARRIVED_AT_PICKUP", "PICKED_UP", "ARRIVED_AT_DROPOFF", "DELIVERED", "FAILED"])
+  status?: string;
+
+  @IsOptional()
+  @IsIn(["true", "false"])
+  stuck?: "true" | "false";
+}
+
+export class ReassignJobDto extends AdminReasonDto {
+  @ApiPropertyOptional({ description: "Offer directly to this runner profile id; omit to send a new wave" })
+  @IsOptional()
+  @IsUUID()
+  runnerId?: string;
+}
+
+export class AdminRunnersQueryDto extends PageQueryDto {
+  @IsOptional()
+  @IsIn(Object.values(RunnerStatus))
+  status?: RunnerStatus;
+
+  @IsOptional()
+  @IsIn(["true", "false"])
+  online?: "true" | "false";
 }

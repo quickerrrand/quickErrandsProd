@@ -14,6 +14,7 @@ import { JwtAuthGuard } from "../../common/guards/jwt-auth.guard";
 import { RolesGuard } from "../../common/guards/roles.guard";
 import { OtpService } from "./otp.service";
 import { SmsService } from "../notifications/services/sms.service";
+import { EmailService } from "../notifications/services/email.service";
 import { PushSubscription } from "../notifications/entities/push-subscription.entity";
 import { parseDurationSeconds } from "../../config/duration";
 
@@ -31,7 +32,7 @@ import { parseDurationSeconds } from "../../config/duration";
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, PasswordService, OtpService, SmsService, JwtStrategy, JwtAuthGuard, RolesGuard],
+  providers: [AuthService, PasswordService, OtpService, SmsService, EmailService, JwtStrategy, JwtAuthGuard, RolesGuard],
   exports: [AuthService, JwtAuthGuard, RolesGuard, PassportModule, JwtModule],
 })
 export class AuthModule {}

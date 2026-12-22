@@ -4,6 +4,11 @@ import { InventorySweeperService } from "./inventory-sweeper.service";
 import { DispatchSweeperService } from "./dispatch-sweeper.service";
 import { OutboxProcessorService } from "./outbox-processor.service";
 import { DispatchService } from "../../dispatch/dispatch.service";
+import { ReconciliationService } from "../../payments/reconciliation.service";
+import { PayoutsService } from "../../payouts/payouts.service";
+import { RetentionService } from "../../retention/retention.service";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 interface Job {
   name: string;
@@ -26,6 +31,9 @@ export class WorkerSchedulerService implements OnApplicationShutdown {
     private readonly dispatchSweeper: DispatchSweeperService,
     private readonly outboxProcessor: OutboxProcessorService,
     private readonly dispatchService: DispatchService,
+    private readonly reconciliation: ReconciliationService,
+    private readonly payouts: PayoutsService,
+    private readonly retention: RetentionService,
   ) {}
 
   start(): void {
@@ -36,9 +44,15 @@ export class WorkerSchedulerService implements OnApplicationShutdown {
         await this.dispatchService.redispatchStalledJobs();
       } },
       { name: "inventory-reservations", lockKey: 7_301_003, intervalMs: 30_000, run: () => this.inventorySweeper.sweepExpiredReservations() },
+      { name: "retention", lockKey: 7_301_010, intervalMs: DAY_MS, run: () => this.retention.runOnce() },
+      { name: "paystack-reconciliation", lockKey: 7_301_011, intervalMs: DAY_MS, run: () => this.reconciliation.runDaily() },
+      // Sends transfers only when ENABLE_PAYOUTS=true; otherwise it only re-verifies in-flight ones.
+      { name: "payouts", lockKey: 7_301_012, intervalMs: 5 * 60_000, run: () => this.payouts.runPayoutCycle() },
     ];
     for (const job of jobs) {
       this.timers.push(setInterval(() => void this.tick(job), job.intervalMs));
+      // Daily jobs also run shortly after boot, so frequent deploys never postpone them indefinitely (all are idempotent).
+      if (job.intervalMs >= DAY_MS) this.timers.push(setTimeout(() => void this.tick(job), 60_000));
       this.logger.log(`Scheduled ${job.name} every ${job.intervalMs} ms`);
     }
   }

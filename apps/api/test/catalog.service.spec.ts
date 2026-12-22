@@ -98,4 +98,56 @@ describe("CatalogService", () => {
     expect(result).toHaveProperty("id", "opt-1");
     expect(result.priceDeltaKobo).toBe(60000);
   });
+
+  describe("option group / option edits", () => {
+    const group = (over: any = {}) => ({
+      id: "g1", name: "Protein", minSelectable: 1, maxSelectable: 1, sortOrder: 0,
+      catalogItem: { id: "item-1", vendorId: "vendor-1" }, options: [{ id: "o1" }, { id: "o2" }], ...over,
+    });
+    beforeEach(() => {
+      (groupRepo as any).save = vi.fn(async (g: any) => g);
+      (groupRepo as any).delete = vi.fn();
+      (optionRepo as any).findOne = vi.fn();
+      (optionRepo as any).count = vi.fn();
+      (optionRepo as any).delete = vi.fn();
+      (optionRepo as any).save = vi.fn(async (o: any) => o);
+    });
+
+    it("validates rules: min <= max, required => min >= 1, optional => min 0", async () => {
+      (groupRepo.findOne as any).mockResolvedValue(group());
+      await expect(service.updateOptionGroup("vendor-1", "g1", { minSelections: 3, maxSelections: 2 })).rejects.toThrow(BadRequestException);
+      await expect(service.updateOptionGroup("vendor-1", "g1", { isRequired: true, minSelections: 0 })).rejects.toThrow(/at least 1/);
+      await expect(service.updateOptionGroup("vendor-1", "g1", { isRequired: false, minSelections: 1 })).rejects.toThrow(/minimum of 0/);
+      const optional = await service.updateOptionGroup("vendor-1", "g1", { isRequired: false, maxSelections: 3, sortOrder: 2, name: " Extras " });
+      expect(optional).toMatchObject({ name: "Extras", minSelectable: 0, maxSelectable: 3, sortOrder: 2, isRequired: false });
+      (groupRepo.findOne as any).mockResolvedValue(group({ minSelectable: 0 }));
+      await expect(service.updateOptionGroup("vendor-1", "g1", { isRequired: true })).resolves.toMatchObject({ minSelectable: 1, isRequired: true });
+    });
+
+    it("POST accepts contract names (and the legacy aliases) and returns the rule fields", async () => {
+      (itemRepo.findOne as any).mockResolvedValue({ id: "item-1", vendorId: "vendor-1" });
+      (groupRepo.create as any).mockImplementation((v: any) => v);
+      const g = await service.addOptionGroup("vendor-1", "item-1", { name: "Drink", isRequired: true, maxSelections: 2, sortOrder: 3 } as any);
+      expect(g).toMatchObject({ minSelectable: 1, maxSelectable: 2, minSelections: 1, maxSelections: 2, isRequired: true, sortOrder: 3 });
+      await expect(service.addOptionGroup("vendor-1", "item-1", { name: "x", minSelectable: 0, maxSelectable: 1 } as any)).resolves.toMatchObject({ isRequired: false });
+      await expect(service.addOptionGroup("vendor-1", "item-1", { name: "x", isRequired: true, minSelections: 0 } as any)).rejects.toThrow(BadRequestException);
+    });
+
+    it("scopes groups and options to the vendor", async () => {
+      (groupRepo.findOne as any).mockResolvedValue(group({ catalogItem: { vendorId: "other" } }));
+      await expect(service.deleteOptionGroup("vendor-1", "g1")).rejects.toThrow(NotFoundException);
+      (optionRepo as any).findOne.mockResolvedValue({ id: "o1", group: { ...group(), catalogItem: { vendorId: "other" } } });
+      await expect(service.updateOption("vendor-1", "o1", { name: "x" })).rejects.toThrow(NotFoundException);
+    });
+
+    it("updates option price/availability and refuses to drop a group below its minimum", async () => {
+      (optionRepo as any).findOne.mockResolvedValue({ id: "o1", groupId: "g1", name: "Beef", priceDeltaKobo: 100, isAvailable: true, group: group() });
+      await expect(service.updateOption("vendor-1", "o1", { priceDeltaKobo: 500, isAvailable: false })).resolves.toMatchObject({ priceDeltaKobo: 500, isAvailable: false });
+      (optionRepo as any).count.mockResolvedValue(1);
+      await expect(service.deleteOption("vendor-1", "o1")).rejects.toThrow(/lower its minimum/);
+      (optionRepo as any).count.mockResolvedValue(2);
+      await service.deleteOption("vendor-1", "o1");
+      expect((optionRepo as any).delete).toHaveBeenCalledWith({ id: "o1" });
+    });
+  });
 });

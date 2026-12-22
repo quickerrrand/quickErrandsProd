@@ -180,4 +180,57 @@ describe("NotificationService", () => {
   it("rejects unknown outbox types", async () => {
     await expect(service.deliverOutboxMessage("notification.nope", {})).rejects.toThrow("Unknown notification");
   });
+
+  describe("email intents", () => {
+    it("enqueueEmail writes a notification.email.* outbox row without the address", async () => {
+      const em = { create: vi.fn((_e: unknown, v: unknown) => v), save: vi.fn() } as any;
+      await service.enqueueEmail(em, "receipt", mockUserId, { orderNumber: "QE-1", totalKobo: 250000, currency: "NGN" });
+      const row = em.save.mock.calls[0][1];
+      expect(row).toMatchObject({ eventType: "notification.email.receipt", aggregateId: mockUserId, status: "PENDING" });
+      expect(JSON.stringify(row.payload)).not.toContain("@");
+    });
+
+    it("delivers only to verified, live addresses", async () => {
+      const email = { send: vi.fn() };
+      const svc = new NotificationService(pushRepo as any, notificationRepo, accountRepo as any, outboxRepo as any, webPushService as any, smsService as any, trackingGateway as any, email as any);
+      await svc.deliverOutboxMessage("notification.email.receipt", { accountId: mockUserId, orderNumber: "QE-1", totalKobo: 250000 });
+      expect(email.send).not.toHaveBeenCalled(); // unverified
+
+      accountRepo.findOne = vi.fn().mockResolvedValue({ id: mockUserId, email: "a@b.ng", isEmailVerified: true, status: "ACTIVE" });
+      await svc.deliverOutboxMessage("notification.email.refund", { accountId: mockUserId, orderNumber: "QE-1", amountKobo: 150050 });
+      expect(email.send).toHaveBeenCalledWith(expect.objectContaining({ to: "a@b.ng", subject: expect.stringContaining("QE-1"), text: expect.stringContaining("1,500.50") }));
+    });
+
+    it("rejects unknown email kinds so the processor surfaces them", async () => {
+      await expect(service.deliverOutboxMessage("notification.email.nope", { accountId: mockUserId })).rejects.toThrow("Unknown email kind");
+    });
+  });
+
+  describe("payout account change alerts", () => {
+    it("delivers SMS + push for both the generic and the legacy vendor type, email only when verified", async () => {
+      const email = { send: vi.fn() };
+      (pushRepo as any).find = vi.fn().mockResolvedValue([]);
+      accountRepo.findOne = vi.fn().mockResolvedValue({ id: mockUserId, phone: "08012345678", email: "a@b.ng", isEmailVerified: true, status: "ACTIVE" });
+      const svc = new NotificationService(pushRepo as any, notificationRepo, accountRepo as any, outboxRepo as any, webPushService as any, smsService as any, trackingGateway as any, email as any);
+      const payload = { userId: mockUserId, accountLast4: "4321", payoutsHeldUntil: "2026-12-24T10:00:00.000Z" };
+      await svc.deliverOutboxMessage("notification.payout_account_changed", payload);
+      await svc.deliverOutboxMessage("notification.vendor_bank_account_changed", { ...payload, vendorId: "v1" });
+      expect(smsService.sendSms).toHaveBeenCalledTimes(2);
+      expect((smsService.sendSms as any).mock.calls[0][1]).toContain("4321");
+      expect(email.send).toHaveBeenCalledWith(expect.objectContaining({ to: "a@b.ng", text: expect.stringContaining("4321") }));
+    });
+
+    it("retries (throws) when the SMS provider rejects", async () => {
+      (pushRepo as any).find = vi.fn().mockResolvedValue([]);
+      smsService.sendSms = vi.fn().mockResolvedValue({ success: false });
+      await expect(service.deliverOutboxMessage("notification.payout_account_changed", { userId: mockUserId, accountLast4: "1" })).rejects.toThrow(/SMS/);
+    });
+
+    it("enqueuePayoutAccountChanged writes the outbox row in the caller's transaction", async () => {
+      const { enqueuePayoutAccountChanged } = await import("../src/modules/notifications/notification.service");
+      const em = { create: vi.fn((_e: unknown, v: unknown) => v), save: vi.fn() } as any;
+      await enqueuePayoutAccountChanged(em, mockUserId, { accountLast4: "4321", payoutsHeldUntil: "x" });
+      expect(em.save.mock.calls[0][1]).toMatchObject({ eventType: "notification.payout_account_changed", aggregateId: mockUserId, payload: { userId: mockUserId, accountLast4: "4321" } });
+    });
+  });
 });

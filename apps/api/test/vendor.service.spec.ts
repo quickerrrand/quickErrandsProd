@@ -5,7 +5,7 @@ import { VendorService } from "../src/modules/vendors/vendor.service";
 import { Vendor, VendorCategory } from "../src/modules/vendors/entities/vendor.entity";
 import { VendorHours } from "../src/modules/vendors/entities/vendor-hours.entity";
 import { Campus } from "../src/modules/campus/entities/campus.entity";
-import { AccountRole, AccountRoleType } from "../src/modules/auth/entities/account-role.entity";
+import { AccountRole } from "../src/modules/auth/entities/account-role.entity";
 
 describe("VendorService", () => {
   let service: VendorService;

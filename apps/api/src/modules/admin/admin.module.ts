@@ -11,15 +11,19 @@ import { AdminService } from "./admin.service";
 import { AdminController } from "./admin.controller";
 import { StorageModule } from "../../common/storage/storage.module";
 import { AuthModule } from "../auth/auth.module";
+import { DispatchModule } from "../dispatch/dispatch.module";
+import { AdminOpsController } from "./admin-ops.controller";
+import { AdminOpsService } from "./admin-ops.service";
 
 @Module({
   imports: [
     StorageModule,
     AuthModule,
+    DispatchModule,
     TypeOrmModule.forFeature([AuditLog, Campus, Vendor, RunnerProfile, RunnerPresence, Order, Account]),
   ],
-  controllers: [AdminController],
-  providers: [AdminService],
+  controllers: [AdminController, AdminOpsController],
+  providers: [AdminService, AdminOpsService],
   exports: [AdminService],
 })
 export class AdminModule {}

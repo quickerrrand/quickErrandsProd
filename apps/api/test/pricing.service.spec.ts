@@ -70,4 +70,13 @@ describe("PricingService policy maker-checker", () => {
     await expect(svc.approve("a1", "p1")).rejects.toThrow(ForbiddenException);
     await expect(svc.approve("a2", "p1")).resolves.toMatchObject({ status: "APPROVED", approvedBy: "a2" });
   });
+
+  it("records the admin's reason on the audit row", async () => {
+    const em = { save: vi.fn(async (a: any, b?: any) => ({ id: "p9", ...(b ?? a) })), create: vi.fn((_c: any, v: any) => v) };
+    const svc = new PricingService({ transaction: (cb: any) => cb(em) } as any);
+    await svc.createDraft("a1", input, { reasonCode: "SCHEDULED_REVIEW", note: "Quarterly fee review" });
+    const audit = em.create.mock.calls.map((c: any[]) => c[1]).find((v: any) => v.action === "PRICING_POLICY_DRAFTED");
+    expect(audit).toMatchObject({ reasonCode: "SCHEDULED_REVIEW", note: "Quarterly fee review" });
+    expect(em.create.mock.calls.some((c: any[]) => "reasonCode" in c[1] && !("action" in c[1]))).toBe(false);
+  });
 });

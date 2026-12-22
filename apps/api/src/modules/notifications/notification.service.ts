@@ -7,6 +7,11 @@ import { Account } from "../auth/entities/account.entity";
 import { OutboxMessage } from "../../common/outbox/entities/outbox-message.entity";
 import { WebPushService, PushNotificationPayload, isAllowedPushEndpoint } from "./services/web-push.service";
 import { SmsService } from "./services/sms.service";
+import { EmailService } from "./services/email.service";
+import { EmailKind, NOTIFICATION_OUTBOX_PREFIX, enqueueEmailIntent } from "./notification-intents";
+
+export { enqueueEmailIntent, enqueuePayoutAccountChanged } from "./notification-intents";
+export type { EmailKind } from "./notification-intents";
 import { TrackingGateway } from "../dispatch/tracking.gateway";
 import { SubscribePushDto } from "./dto/notification.dto";
 
@@ -22,9 +27,32 @@ export interface RunnerOfferAlertData {
   expiresAt: string;
 }
 
-export const NOTIFICATION_OUTBOX_PREFIX = "notification.";
+export { NOTIFICATION_OUTBOX_PREFIX } from "./notification-intents";
 
 type NotificationKind = "runner_offer" | "handover_pin" | "order_status";
+
+function naira(kobo: unknown): string {
+  return `NGN ${(Number(kobo) / 100).toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+const EMAIL_TEMPLATES: Record<EmailKind, (d: Record<string, unknown>) => { subject: string; text: string }> = {
+  receipt: (d) => ({
+    subject: `Receipt for order #${d.orderNumber}`,
+    text: `Thanks for your QuickErrand order #${d.orderNumber}.\nAmount paid: ${naira(d.totalKobo)}.\nYou can view the full breakdown in the app.`,
+  }),
+  refund: (d) => ({
+    subject: `Refund processed for order #${d.orderNumber}`,
+    text: `Your refund of ${naira(d.amountKobo)} for order #${d.orderNumber} has been processed to your original payment method. Banks can take a few working days to show it.`,
+  }),
+  payout_account_changed: (d) => ({
+    subject: "Your QuickErrand payout account was changed",
+    text: `Your payout bank account was changed to one ending in ${d.accountLast4}. Payouts are held until ${d.payoutsHeldUntil}. If this was not you, contact support immediately.`,
+  }),
+  password_changed: () => ({
+    subject: "Your QuickErrand password was changed",
+    text: "Your QuickErrand password was just changed and all devices were signed out. If this was not you, contact support immediately.",
+  }),
+};
 
 export interface NotificationView {
   id: string;
@@ -69,7 +97,13 @@ export class NotificationService {
     private readonly webPushService: WebPushService,
     private readonly smsService: SmsService,
     private readonly trackingGateway: TrackingGateway,
+    private readonly emailService?: EmailService,
   ) {}
+
+  /** Queues a transactional email (see enqueueEmailIntent). */
+  enqueueEmail(em: EntityManager, kind: EmailKind, accountId: string, data: Record<string, unknown> = {}): Promise<void> {
+    return enqueueEmailIntent(em, kind, accountId, data);
+  }
 
   // ---------------------------------------------------------------- subscriptions
 
@@ -167,6 +201,9 @@ export class NotificationService {
   /** Performs the actual delivery for a `notification.*` outbox message. Throws to let the processor retry. */
   async deliverOutboxMessage(type: string, payload: Record<string, unknown>): Promise<void> {
     const kind = type.startsWith(NOTIFICATION_OUTBOX_PREFIX) ? type.slice(NOTIFICATION_OUTBOX_PREFIX.length) : type;
+    if (kind.startsWith("email.")) return this.deliverEmail(kind.slice("email.".length) as EmailKind, payload);
+    // Vendor bank changes were queued as vendor_bank_account_changed before the generic type existed.
+    if (kind === "payout_account_changed" || kind === "vendor_bank_account_changed") return this.deliverPayoutAccountChanged(payload);
     switch (kind as NotificationKind) {
       case "runner_offer":
         return this.deliverRunnerOffer(payload.runnerId as string, payload.offer as RunnerOfferAlertData);
@@ -272,6 +309,37 @@ export class NotificationService {
   ): Promise<void> {
     this.trackingGateway.broadcastUserNotification(userId, { title, body, orderNumber, ...data });
     await this.pushToUser(userId, { title, body, tag: `order-${orderNumber}`, data: { orderNumber, ...data } });
+  }
+
+  private async deliverPayoutAccountChanged(payload: Record<string, unknown>): Promise<void> {
+    const userId = payload.userId as string;
+    const account = await this.accountRepo.findOne({ where: { id: userId } });
+    if (!account) return;
+    const message = `QuickErrand security alert: your payout bank account was changed to one ending in ${payload.accountLast4}. Payouts are held for 48 hours. Not you? Contact support now.`;
+    if (account.phone) {
+      const res = await this.smsService.sendSms(account.phone, message);
+      if (!res.success) throw new Error("Payout-account alert SMS was not accepted by the provider");
+    }
+    await this.pushToUser(userId, {
+      title: "Payout account changed",
+      body: `Payouts now go to the account ending ${payload.accountLast4}. Not you? Contact support.`,
+      tag: `payout-account-${userId}`,
+      data: { type: "PAYOUT_ACCOUNT_CHANGED" },
+    });
+    // Email is best effort here: SMS already reached the owner, so an email outage must not resend the SMS on retry.
+    await this.deliverEmail("payout_account_changed", { ...payload, accountId: userId }).catch((err) =>
+      this.logger.warn(`Payout-account alert email failed: ${(err as Error).message}`),
+    );
+  }
+
+  private async deliverEmail(kind: EmailKind, payload: Record<string, unknown>): Promise<void> {
+    const template = EMAIL_TEMPLATES[kind];
+    if (!template) throw new Error(`Unknown email kind: ${kind}`);
+    const account = await this.accountRepo.findOne({ where: { id: payload.accountId as string } });
+    // Only verified, live addresses get mail; anything else is a deliberate no-op, not a retryable failure.
+    if (!account?.email || !account.isEmailVerified || account.status === "DELETED") return;
+    if (!this.emailService) throw new Error("EmailService is not configured");
+    await this.emailService.send({ to: account.email, ...template(payload) });
   }
 
   private async pushToUser(userId: string, payload: PushNotificationPayload): Promise<void> {

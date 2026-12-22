@@ -66,6 +66,11 @@ export function runnerEarningsKobo(order: {
   return delivery - platformDeliveryKobo(order, share) + (order.tipKobo || 0);
 }
 
+interface AuditReason {
+  reasonCode?: string;
+  note?: string;
+}
+
 export interface CreatePricingPolicyInput extends Omit<PricingRates, "serviceFeeAppliesToPickup" | "urgencyFeeKobo" | "maxTipKobo" | "maxDeclaredItemCostKobo"> {
   serviceFeeAppliesToPickup?: boolean;
   urgencyFeeKobo?: number;
@@ -148,7 +153,7 @@ export class PricingService {
     return { data, total };
   }
 
-  async createDraft(adminId: string, input: CreatePricingPolicyInput): Promise<PricingPolicy> {
+  async createDraft(adminId: string, input: CreatePricingPolicyInput, reason: AuditReason = {}): Promise<PricingPolicy> {
     const effectiveAt = new Date(input.effectiveAt);
     if (Number.isNaN(effectiveAt.getTime()) || effectiveAt.getTime() <= Date.now()) {
       throw new BadRequestException("effectiveAt must be a valid future instant");
@@ -176,13 +181,13 @@ export class PricingService {
         PricingPolicy,
         em.create(PricingPolicy, { ...rates, status: PricingPolicyStatus.DRAFT, effectiveAt, createdBy: adminId }),
       );
-      await this.audit(em, adminId, "PRICING_POLICY_DRAFTED", policy.id, null, { ...rates, effectiveAt });
+      await this.audit(em, adminId, "PRICING_POLICY_DRAFTED", policy.id, null, { ...rates, effectiveAt }, reason);
       return policy;
     });
   }
 
   /** Maker-checker: a different admin approves; the policy must still be scheduled in the future. */
-  async approve(adminId: string, policyId: string): Promise<PricingPolicy> {
+  async approve(adminId: string, policyId: string, reason: AuditReason = {}): Promise<PricingPolicy> {
     return this.dataSource.transaction(async (em) => {
       const policy = await em.findOne(PricingPolicy, { where: { id: policyId }, lock: { mode: "pessimistic_write" } });
       if (!policy) throw new NotFoundException("Pricing policy not found");
@@ -195,15 +200,17 @@ export class PricingService {
       policy.approvedBy = adminId;
       policy.approvedAt = new Date();
       const saved = await em.save(policy);
-      await this.audit(em, adminId, "PRICING_POLICY_APPROVED", policy.id, { status: PricingPolicyStatus.DRAFT }, { status: saved.status });
+      await this.audit(em, adminId, "PRICING_POLICY_APPROVED", policy.id, { status: PricingPolicyStatus.DRAFT }, { status: saved.status }, reason);
       return saved;
     });
   }
 
-  private async audit(em: EntityManager, adminId: string, action: string, id: string, before: unknown, after: unknown) {
+  private async audit(
+    em: EntityManager, adminId: string, action: string, id: string, before: unknown, after: unknown, reason: AuditReason = {},
+  ) {
     await em.save(AuditLog, em.create(AuditLog, {
       actorId: adminId, actorRole: "SUPER_ADMIN", action, resourceType: "pricing_policy", resourceId: id,
-      beforeState: before, afterState: after,
+      beforeState: before, afterState: after, ...reason,
     }));
   }
 }

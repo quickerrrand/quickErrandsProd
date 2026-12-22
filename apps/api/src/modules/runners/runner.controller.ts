@@ -10,7 +10,7 @@ import {
 } from "@nestjs/common";
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from "@nestjs/swagger";
 import { RunnerService } from "./runner.service";
-import { RunnerProfile, RunnerStatus } from "./entities/runner-profile.entity";
+import { RunnerProfile } from "./entities/runner-profile.entity";
 import {
   OnboardRunnerDto,
   UpdateRunnerLocationDto,

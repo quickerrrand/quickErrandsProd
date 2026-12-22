@@ -5,10 +5,7 @@ import {
   DispatchOffer,
   OfferStatus,
 } from "../../dispatch/entities/dispatch-offer.entity";
-import {
-  FulfillmentJob,
-  JobStatus,
-} from "../../dispatch/entities/fulfillment-job.entity";
+import { FulfillmentJob } from "../../dispatch/entities/fulfillment-job.entity";
 
 @Injectable()
 export class DispatchSweeperService {

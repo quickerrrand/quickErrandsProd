@@ -101,6 +101,7 @@ describe("canonical auth session identity", () => {
       phone: "+2348012345678",
       fullName: "Amina Yusuf",
       phoneVerified: false,
+      emailVerified: false,
       roles: [AccountRoleType.BUYER],
       activeRole: AccountRoleType.BUYER,
     });

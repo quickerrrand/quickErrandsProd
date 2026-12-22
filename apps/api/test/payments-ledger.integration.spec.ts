@@ -123,6 +123,8 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  // The test campus overlaps real campuses; deactivate it so campus/locate e2e suites are unaffected.
+  if (campusId) await ds.query(`UPDATE campuses SET is_active = false WHERE id = $1`, [campusId]);
   if (ds?.isInitialized) await ds.destroy();
 });
 

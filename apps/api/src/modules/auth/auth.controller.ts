@@ -19,7 +19,10 @@ import type { Request, Response } from "express";
 import { AuthResponseBody, AuthService, AuthTokensResult } from "./auth.service";
 import { RegisterDto } from "./dto/register.dto";
 import {
+  CodeDto,
   DeleteAccountDto,
+  PhoneChangeOtpDto,
+  PhoneChangeVerifyDto,
   LoginDto,
   LogoutDto,
   PasswordResetDto,
@@ -134,6 +137,7 @@ export class AuthController {
       phone: user.phone,
       fullName: user.fullName,
       phoneVerified: Boolean(user.phoneVerifiedAt),
+      emailVerified: Boolean(user.isEmailVerified),
       roles: user.roles,
       activeRole: user.activeRole,
     };
@@ -146,9 +150,46 @@ export class AuthController {
   @Patch("me")
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
-  @ApiOperation({ summary: "Edit own profile (full name only; phone changes require OTP verification)" })
-  updateProfile(@CurrentUser("id") accountId: string, @Body() dto: UpdateProfileDto) {
-    return this.authService.updateProfile(accountId, dto.fullName);
+  @Throttle(OTP)
+  @ApiOperation({ summary: "Edit own profile (name; a new email is pending until POST /auth/email/verify; phone via OTP)" })
+  async updateProfile(@CurrentUser("id") accountId: string, @Body() dto: UpdateProfileDto) {
+    const view = await this.authService.updateProfile(accountId, dto.fullName);
+    if (dto.email !== undefined) await this.authService.requestEmailChange(accountId, dto.email);
+    return view;
+  }
+
+  @Post("email/verify")
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @Throttle(STRICT)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: "Confirm a pending email change with the emailed 6-digit code" })
+  verifyEmail(@CurrentUser("id") accountId: string, @Body() dto: CodeDto) {
+    return this.authService.verifyEmailChange(accountId, dto.code);
+  }
+
+  @Post("phone/change/otp")
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @Throttle(OTP)
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: "Send a code to the NEW phone number" })
+  async sendPhoneChangeOtp(@CurrentUser("id") accountId: string, @Body() dto: PhoneChangeOtpDto): Promise<void> {
+    await this.authService.sendPhoneChangeOtp(accountId, dto.newPhone);
+  }
+
+  @Post("phone/change/verify")
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @Throttle(STRICT)
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: "Change the phone number (code + current password); signs out other sessions" })
+  async verifyPhoneChange(
+    @CurrentUser() user: { id: string; sessionId?: string },
+    @Body() dto: PhoneChangeVerifyDto,
+    @Req() req: Request,
+  ): Promise<void> {
+    await this.authService.verifyPhoneChange(user.id, user.sessionId, dto, { ip: req.ip, userAgent: req.get("user-agent") });
   }
 
   @Patch("me/avatar")

@@ -300,6 +300,11 @@ export class TrackingGateway implements OnGatewayConnection, OnGatewayDisconnect
     this.server.to(room).emit("live_runner_position", payload);
   }
 
+  /** Generic event to everyone authorized into the order room (e.g. chat:message). */
+  emitToOrder(orderId: string, event: string, payload: unknown): void {
+    this.server?.to(`order:${orderId}`).emit(event, payload);
+  }
+
   /**
    * Programmatic broadcast for order status changes
    */

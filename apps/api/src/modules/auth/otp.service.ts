@@ -3,7 +3,7 @@ import { ConfigService } from "@nestjs/config";
 import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
 import Redis from "ioredis";
 
-export type OtpPurpose = "verify_phone" | "reset_password";
+export type OtpPurpose = "verify_phone" | "reset_password" | "change_phone" | "verify_email";
 
 const OTP_TTL_SECONDS = 600;
 const OTP_MAX_ATTEMPTS = 5;

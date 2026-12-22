@@ -368,6 +368,11 @@ export class AdminOrdersQueryDto extends PaginationQueryDto {
   status?: OrderStatus;
 }
 
+export class PricingReasonDto {
+  @IsOptional() @IsString() @MaxLength(64) reasonCode?: string;
+  @IsOptional() @IsString() @MaxLength(2000) note?: string;
+}
+
 export class CreatePricingPolicyDto {
   @IsInt() @Min(0) baseDeliveryFeeKobo!: number;
   @IsInt() @Min(0) perStepFeeKobo!: number;
@@ -386,4 +391,7 @@ export class CreatePricingPolicyDto {
   @ApiProperty({ description: "Future ISO 8601 instant" })
   @IsISO8601({ strict: true })
   effectiveAt!: string;
+  // Audit reason from the admin confirm dialog (recorded on the audit row, not on the policy).
+  @IsOptional() @IsString() @MaxLength(64) reasonCode?: string;
+  @IsOptional() @IsString() @MaxLength(2000) note?: string;
 }

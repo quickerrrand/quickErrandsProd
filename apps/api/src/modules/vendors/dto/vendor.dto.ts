@@ -169,7 +169,7 @@ export class ChangeBankAccountDto {
   @Matches(/^\d{10}$/)
   accountNumber!: string;
 
-  @ApiPropertyOptional({ description: "Account holder name (verified with the bank by the payout provider; not stored)" })
+  @ApiPropertyOptional({ description: "Ignored: the account holder name is taken from the bank via Paystack resolve" })
   @IsOptional()
   @IsString()
   @MaxLength(128)
